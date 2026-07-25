@@ -2,10 +2,12 @@
 name: spec-review
 description: "Reviews and enriches story specifications with codebase-verified technical sub-tasks, architecture alignment checks, design simplification suggestions, and API test plans. Dynamically discovers project architecture at runtime. Use when: (1) a new story spec needs review before implementation, (2) a spec has high-level tasks but lacks implementation-ready detail, (3) need to verify spec assumptions against actual codebase, (4) a spec references API changes but has no test plan, (5) reviewing specs that reference data shapes or pipeline ordering, (6) spec subtasks mention add field X to object Y or call function at line N."
 metadata:
-  version: 2.2.0
+  version: 2.2.1
 ---
 
 # Spec Review
+
+> **Path convention:** `./scripts/…` and `./references/…` below are relative to this skill's own base directory — announced as "Base directory for this skill" when the skill is invoked. A Bash tool call's working directory is the user's project, not the skill directory, so prefix these with that base directory when running them. Paths written without the leading `./` (for example `scripts/` or `tests/` inside a search over the codebase) refer to the **target project** being worked on, not to this skill.
 
 Comprehensive spec review combining codebase verification and implementation planning.
 Discovers project architecture at runtime — works with any codebase structure.
@@ -98,20 +100,20 @@ After applying the checklist, the spec should have:
 
 ```bash
 # Discover project architecture (layers, services, test tools)
-~/.claude/skills/spec-review/scripts/discover-project-architecture.sh "$(git rev-parse --show-toplevel)"
-~/.claude/skills/spec-review/scripts/discover-project-architecture.sh "$(git rev-parse --show-toplevel)" --json
+./scripts/discover-project-architecture.sh "$(git rev-parse --show-toplevel)"
+./scripts/discover-project-architecture.sh "$(git rev-parse --show-toplevel)" --json
 
 # Extract spec sections for analysis
-~/.claude/skills/spec-review/scripts/extract-spec-sections.sh <spec-file>
-~/.claude/skills/spec-review/scripts/extract-spec-sections.sh <spec-file> --json
+./scripts/extract-spec-sections.sh <spec-file>
+./scripts/extract-spec-sections.sh <spec-file> --json
 
 # Task checklist for full review
-~/.claude/skills/spec-review/scripts/task-manifest.sh full-review
+./scripts/task-manifest.sh full-review
 ```
 
 ### Progress Tracking (MANDATORY)
 
-Before starting a full review, create the task checklist from `scripts/task-manifest.sh full-review`:
+Before starting a full review, create the task checklist from `./scripts/task-manifest.sh full-review`:
 
 | # | subject | activeForm |
 |---|---------|------------|
@@ -133,7 +135,7 @@ Before starting a full review, create the task checklist from `scripts/task-mani
 **1.1 Discover project architecture:**
 ```bash
 PROJECT_ROOT="$(git rev-parse --show-toplevel)"
-ARCH=$(~/.claude/skills/spec-review/scripts/discover-project-architecture.sh "$PROJECT_ROOT" --json)
+ARCH=$(./scripts/discover-project-architecture.sh "$PROJECT_ROOT" --json)
 ```
 
 This returns: packages with layer classification (frontend/backend/mcp/tooling),
@@ -142,7 +144,7 @@ E2E framework, data flow patterns, i18n approach, and security patterns.
 
 **1.2 Extract spec sections:**
 ```bash
-SPEC_DATA=$(~/.claude/skills/spec-review/scripts/extract-spec-sections.sh "$SPEC_FILE" --json)
+SPEC_DATA=$(./scripts/extract-spec-sections.sh "$SPEC_FILE" --json)
 ```
 
 This returns: title, acceptance criteria counts, referenced files and endpoints,
@@ -159,6 +161,8 @@ These provide project-specific context that the discovery script can't capture
 ### Phase 2: Parallel Analysis (4 Agents)
 
 Launch ALL four agents in a SINGLE Task tool message.
+
+> The `feature-dev:*` agent types below require the separately-installed `feature-dev` plugin. If it is not available, dispatch `general-purpose` instead and note the substitution in your output.
 
 | Agent | Type | Purpose | Key Output |
 |-------|------|---------|------------|
@@ -234,7 +238,7 @@ SUB-TASK COUNT: [N]
 NEW FILES PROPOSED: [list]
 
 SIMPLIFICATION PATTERNS:
-[Include the 15 patterns from references/design-simplification-checklist.md]
+[Paste the full contents of ./references/design-simplification-checklist.md here — inline the content; do not pass the file path to the sub-agent]
 
 YOUR TASK:
 1. For each sub-task, ask: "Can this be done more simply?"
@@ -374,8 +378,8 @@ Ask the user whether to:
 ## Notes
 
 - This skill is a PRE-implementation review. It enriches specs, not code.
-- Feature-dev's code-explorer agents are reused for codebase verification.
-- Feature-dev's code-architect agents are reused for design analysis.
+- Feature-dev's code-explorer agents are reused for codebase verification when the `feature-dev` plugin is installed; otherwise `general-purpose` agents are substituted.
+- Feature-dev's code-architect agents are reused for design analysis when the `feature-dev` plugin is installed; otherwise `general-purpose` agents are substituted.
 - The test plan produced here is a SPECIFICATION — use appropriate tooling
   during implementation to create actual test files.
 - Always verify spec claims with `grep`/`read` — never trust assumed file paths.

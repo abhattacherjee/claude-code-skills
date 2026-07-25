@@ -2,10 +2,12 @@
 name: spec-creator
 description: "Creates detailed story specification files from various inputs (Claude plan, requirement file, prompt, GitHub issue). Discovers project spec conventions at runtime, brainstorms approaches with vertical splitting recommendations for large stories, generates template-compliant specs, checks for over-engineering, and optionally chains to spec-review. Use when: (1) user wants to write a new story spec, (2) converting a plan or requirements into a formal spec, (3) creating specs from GitHub issues, (4) breaking a large feature into shippable vertical slices."
 metadata:
-  version: 2.4.0
+  version: 2.4.1
 ---
 
 # Spec Creator
+
+> **Path convention:** `./scripts/…` and `./references/…` below are relative to this skill's own base directory — announced as "Base directory for this skill" when the skill is invoked. A Bash tool call's working directory is the user's project, not the skill directory, so prefix these with that base directory when running them. Paths written without the leading `./` (for example `scripts/` or `tests/` inside a search over the codebase) refer to the **target project** being worked on, not to this skill.
 
 ## Problem
 
@@ -17,8 +19,8 @@ formatting. Each project has its own spec conventions that must be discovered an
 
 ```bash
 # Discover project spec conventions
-~/.claude/skills/spec-creator/scripts/discover-conventions.sh .           # Report
-~/.claude/skills/spec-creator/scripts/discover-conventions.sh . --json    # JSON
+./scripts/discover-conventions.sh .           # Report
+./scripts/discover-conventions.sh . --json    # JSON
 ```
 
 ## Progress Tracking (MANDATORY)
@@ -26,8 +28,8 @@ formatting. Each project has its own spec conventions that must be discovered an
 Before starting, determine the workflow and create the task checklist:
 
 ```bash
-~/.claude/skills/spec-creator/scripts/task-manifest.sh single-story    # Default
-~/.claude/skills/spec-creator/scripts/task-manifest.sh vertical-split   # If splitting
+./scripts/task-manifest.sh single-story    # Default
+./scripts/task-manifest.sh vertical-split   # If splitting
 ```
 
 **Single-story workflow (default):**
@@ -77,7 +79,7 @@ Before starting, determine the workflow and create the task checklist:
 **1.2 Discover project conventions** by running the discovery script:
 
 ```bash
-CONVENTIONS=$(~/.claude/skills/spec-creator/scripts/discover-conventions.sh "$(git rev-parse --show-toplevel)" --json)
+CONVENTIONS=$(./scripts/discover-conventions.sh "$(git rev-parse --show-toplevel)" --json)
 ```
 
 This returns: spec directory, naming pattern, epic structure, next available story
@@ -98,6 +100,7 @@ infer from the requirement's domain or ask. Use the `nextStory` value from disco
 
 Launch 3 agents in a SINGLE Task tool message:
 
+> `feature-dev:code-explorer` requires the separately-installed `feature-dev` plugin; substitute `general-purpose` if unavailable.
 **Agent 1: Feature Scout** (`feature-dev:code-explorer`)
 > Research the codebase to find: (1) existing code related to [requirement],
 > (2) services, utilities, and patterns that should be reused, (3) relevant file
@@ -278,7 +281,7 @@ After user selects an approach, generate the spec file(s).
 #### Path A: Single Story (user chose a single-story option)
 
 **4.1 Build spec content** using:
-- The template structure from **[references/spec-template.md](references/spec-template.md)**
+- The template structure from **[./references/spec-template.md](./references/spec-template.md)**
 - The formatting style extracted by Convention Scanner (Phase 2)
 - The codebase facts from Feature Scout (Phase 2)
 - The scope/approach from user selection (Phase 3)
@@ -299,87 +302,20 @@ After user selects an approach, generate the spec file(s).
 | Testing Checklist | Inferred from tasks (unit, Bruno, E2E as applicable) |
 | Definition of Done | Standard template + project-specific items |
 
-**4.3 Codebase State verification gate** (MANDATORY):
-
-Before writing the spec, verify every name in the "Current Codebase State" section against
-the actual codebase. This prevents the #1 spec quality issue: **fabricated module names**.
-
-**What to verify:**
-```bash
-# Every file path listed under "What EXISTS" — must return a result
-ls -la path/to/claimed/file.ts
-
-# Every module/hook/context/service name — must exist as an export
-grep -r "export.*ClaimedName" frontend/src/ backend/src/
-
-# Every directory structure claim — must match reality
-ls frontend/src/components/screens/    # Does this dir exist?
-
-# Every type definition — must match actual values
-grep -A5 "type ClaimedType" frontend/src/App.tsx
-
-# Item counts — must be accurate
-ls frontend/src/components/*.tsx | wc -l
-```
-
-**Common fabrication patterns to catch** (from Epic 15 post-mortems):
-
-| Pattern | Example (fabricated → actual) | How to catch |
-|---------|-------------------------------|--------------|
-| Plausible module names | `apiService.ts` → `api.ts`, `mcpClient.js` → `mcpEventsClient.js` | `ls` + `grep` the actual directory |
-| Assumed directory structure | `components/screens/` → screens are flat in `components/` | `ls` the parent dir |
-| Wrong file extensions | `locales/en.json` → `en.ts` | `ls` the directory |
-| Guessed type values | `'long'` → `'extended'`, `'first_time'` → month abbreviations | `grep -A5 "type TypeName"` |
-| Inflated counts | "10+ screens" → 5 screens, "10+ MCP endpoints" → 0 | Count with `ls | wc -l` |
-| Assumed endpoints/routes | `/api/mcp/*` proxy routes → no such routes exist | `grep -r "router\." src/routes/` |
-
-**Rule: If you cannot verify a claim with a command, do NOT include it in the spec.**
-Write "TBD — verify during implementation" instead of guessing.
+**4.3 Codebase State verification gate** (MANDATORY): before writing the spec, verify
+every name in the "Current Codebase State" section against the actual codebase — this
+prevents the #1 spec quality issue, fabricated module names. Verification commands,
+common fabrication patterns, and the "don't include unverifiable claims" rule are in
+**[./references/codebase-verification.md](./references/codebase-verification.md)**.
 
 **4.3b Dependency Upgrade Pre-Flight** (MANDATORY for dependency upgrade stories):
-
-When the story involves upgrading a package to a new major version, verify module
-system compatibility BEFORE writing the spec. This catches the #2 spec quality issue:
-**assuming a major version bump is a drop-in replacement when it actually changes
-the module system (CJS→ESM).**
-
-```bash
-# 1. Check project's module system
-grep '"type"' package.json  # "module" = ESM, absent = CJS
-
-# 2. Check how the package is imported
-grep -rn "require.*<pkg>\|from ['\"]<pkg>" src/ --include="*.ts" --include="*.js"
-# If require() is used → project NEEDS CJS support from the package
-
-# 3. Check target version's exports field
-npm view <pkg>@<target> exports type --json
-# Look for "require" or "node.require" entry — if missing, CJS is NOT supported
-
-# 4. Search for existing compatibility scripts
-grep -rl "verify.*compat\|ERR_REQUIRE_ESM\|require.*<pkg>" scripts/ tests/
-```
-
-**Decision matrix:**
-
-| Project uses | Target has `require` entry | Action |
-|-------------|--------------------------|--------|
-| `require()` | Yes | Safe to upgrade |
-| `require()` | No (ESM-only) | **STOP** — upgrade infeasible without ESM migration |
-| `import` (ESM) | N/A | Safe to upgrade |
-
-**Common ESM-only packages** (post-2024): `chalk` v5+, `ora` v6+, `got` v12+,
-`node-fetch` v3+, `execa` v6+, `uuid` v12+.
-
-**Jest/Babel trap:** `require()` calls that fail in production Node.js can PASS in
-Jest because Babel transpiles ESM→CJS at test time. If you find existing
-compatibility guard scripts (step 4), they exist for a reason — read them.
-
-If the target version is ESM-only and the project uses CJS, **do not write the spec**.
-Instead, recommend closing the issue with a technical explanation and suggest the
-prerequisite ESM migration scope.
+before writing a spec for a major-version package upgrade, verify module system
+compatibility (CJS vs ESM) — this catches the #2 spec quality issue, assuming a major
+bump is a drop-in replacement. Compatibility check commands and the decision matrix are
+in **[./references/codebase-verification.md](./references/codebase-verification.md#43b-dependency-upgrade-pre-flight-mandatory-for-dependency-upgrade-stories)**.
 
 **4.4 UX design gate** — if the story touches frontend UI (new screens, layout changes,
-visual components), the first implementation task MUST be a Figma mockup step:
+visual components), the first implementation task MUST be a Figma mockup step. Skip this step and note the skip if `figma-ui-designer` is not installed.
 
 ```markdown
 ### Task X.Y.0: Create Figma Mockups (UX Design)
@@ -413,7 +349,7 @@ Break into **bite-sized TDD steps** (2-5 minutes each) following this pattern:
 - **Checkbox syntax** (`- [ ]`) for each step so implementers track progress
 - **TDD sequence** — test first, run to confirm fail, implement, run to confirm pass
 
-See **[references/spec-template.md](references/spec-template.md)** Section 8 for the
+See **[./references/spec-template.md](./references/spec-template.md)** Section 8 for the
 full task structure template with examples.
 
 **4.6 Simplification self-check** before writing:
@@ -524,7 +460,7 @@ Also update the summary table at the top of the tracking file with the new epic 
 
 After writing the spec, ask the user:
 
-1. **Run `/review-spec`** — Full 4-agent review (codebase verification, architecture,
+1. **Run `/spec-review`** — Full 4-agent review (codebase verification, architecture,
    simplification, Bruno test plan). Recommended for complex stories (M/L).
 2. **Run `/simplify`** — Quick simplification pass on the spec's design.
 3. **Done** — Spec is ready as-is.
@@ -560,11 +496,9 @@ If user selects option 1 or 2, invoke the corresponding skill with the spec file
 | `simplify` | Phase 5 — optional simplification pass |
 | `feature-dev:code-explorer` | Phase 2 — codebase research for accurate paths |
 | `figma-ui-designer` | Phase 4.4 — Figma mockup as Task 0 for UI-touching stories |
-| `excursion-pipeline` | Referenced in sub-tasks if spec touches the pipeline |
-| `test-engineering` | Bruno test plan conventions used in Testing Checklist |
 
 ## See Also
 
 - `spec-review` — reviews and enriches existing specs (post-creation step)
 - `skill-authoring` — how this skill was built
-- `implement-story` — implements a spec (the next step after creation + review)
+- `spec-implement` — implements a spec (the next step after creation + review)
