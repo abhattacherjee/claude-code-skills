@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.2.0] - 2026-07-30
+
+### Added
+
+- Red Flags now cover the hardcoded-FALSE direction: an "expect nothing" assertion with no positive control cannot distinguish a detector that correctly reports nothing from one stuck OFF. Requires both directions, prefers mutation over inspection, and adds the fixture-reachability check — an assertion whose fixture cannot express the failure is a passing badge on an uncovered path.
+
 ## [1.1.1] - 2026-07-25
 
 ### Fixed
