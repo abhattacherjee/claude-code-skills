@@ -2,10 +2,17 @@
 name: deep-review
 description: "Use when the user wants a thorough, high-assurance review of code changes — phrases like \"review this until it's clean\", \"converge to zero issues\", \"adversarial review\", \"have Gemini and Claude review\", \"deep review this PR\", or \"make this change ironclad\". Runs TWO phases on a PR or working-tree diff: (1) iterative multi-reviewer review that loops fix->re-review until a round finds zero actionable issues, then (2) a multi-round Gemini-primary adversarial cross-examination (Gemini finds -> Claude judges -> Gemini counters), fixing every confirmed finding. Repeatable across any project/PR. Use when: (1) the user wants a thorough, high-assurance review that converges to zero actionable issues, (2) the user asks for an adversarial or Gemini-and-Claude cross-examination review of a code diff, (3) deep-reviewing a PR or working-tree diff before merge, (4) the user wants to make a change ironclad."
 metadata:
-  version: 1.2.0
+  version: 1.2.1
 ---
 
 # Deep Review
+
+> **Path convention:** `./references/…` below is relative to this skill's own base directory —
+> announced as "Base directory for this skill" when the skill is invoked. A Bash tool call's working
+> directory is the user's project, not the skill directory, so prefix these with that base directory
+> when reading them. Paths written without the leading `./` refer to the **target project** being
+> reviewed, or — where the text names the owning plugin, as with `adversarial-review`'s
+> `scripts/gemini-review.sh` — to that plugin's own directory, not to this skill.
 
 A two-phase convergence harness for high-assurance review of a changeset. Phase 1 drives
 specialized reviewers in fix->re-review rounds until they stop finding actionable issues. Phase 2
@@ -92,7 +99,7 @@ dimension** AND the previous round's fixes introduced nothing new.
    noise. The implementer must **verify empirically** — run the tests, and for any new guard/check,
    **prove it fails-first** (a planted-regression that would pass even when the code is broken is a
    silent defect; see Red Flags). Do not commit per-round by default — checkpoint at phase end to
-   avoid preflight churn. Before advancing to the re-review, verify the implementer's claims against ground truth in *your own* context per `references/delegated-verification.md` — a sub-agent can report "done" without writing, or "committed" with only a subset of files. A failed verification is a failure, not a silent retry.
+   avoid preflight churn. Before advancing to the re-review, verify the implementer's claims against ground truth in *your own* context per `./references/delegated-verification.md` — a sub-agent can report "done" without writing, or "committed" with only a subset of files. A failed verification is a failure, not a silent retry.
 4. **Re-review (next round).** Re-query the same reviewers (continuing them via SendMessage
    preserves their codebase context) with TWO asks: (a) verify each prior finding is *actually*
    resolved against the new diff — not assumed; (b) check whether the fixes **introduced** any new
@@ -140,7 +147,7 @@ In one message, launch (none seeing the others):
 - Claude convention-reviewer (sonnet) — convention/maintainability/doc-drift.
 - Gemini finder — run a direct `gemini -m gemini-2.5-pro -p "<brief + diff>"` call (build a
   prompt file combining the review brief and the diff; parse the JSON findings array from stdout).
-  NOTE: `scripts/gemini-review.sh` is R2-**judge-only** (`--diff <file> --findings <r1.json>
+  NOTE: the adversarial-review plugin's `scripts/gemini-review.sh` is R2-**judge-only** (`--diff <file> --findings <r1.json>
   [--model <m>] [--out <r2.json>]`) — it has NO discovery/`--mode find` mode, so do NOT use it for
   R1.
 
@@ -192,7 +199,7 @@ by hand and print `survivors / unconfirmed / rejected` counts.
 ### Step 2.5 — Fix survivors + finalize
 
 Fix all survivors via an implementer sub-agent (same verify-empirically discipline as Phase 1).
-Before finalizing, verify the implementer's fixes against ground truth in *your own* context per `references/delegated-verification.md` — never trust the sub-agent's narration that the survivors were fixed.
+Before finalizing, verify the implementer's fixes against ground truth in *your own* context per `./references/delegated-verification.md` — never trust the sub-agent's narration that the survivors were fixed.
 Then finalize:
 - Re-run the full test/build suite; confirm green.
 - **Sync any deployed/derived artifacts** the change affects (e.g. re-run an installer that copies
