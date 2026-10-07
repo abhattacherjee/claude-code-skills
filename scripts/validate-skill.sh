@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # validate-skill.sh — Validate a Claude Code skill directory against quality rules
-# NOTE: This validator is duplicated across skills (each <skill>/scripts/, the monorepo
-# root scripts/, and plugin bundles). Keep all copies byte-identical when editing.
+# NOTE: Copies of this validator ship in the monorepo root scripts/ and in the scripts/
+# of these plugin skills: context:search, dev-flow:changelog, dev-flow:worktree,
+# skill-kit:author, skill-kit:extract and skill-kit:publish. Keep those copies
+# byte-identical when editing.
 # Exit codes: 0 = pass, 1 = fail, 2 = usage error
 set -eu
 
@@ -26,7 +28,7 @@ Options:
 Examples:
   validate-skill.sh ~/.claude/skills/my-skill    # Individual skill
   validate-skill.sh .                            # Current directory as skill
-  validate-skill.sh changelog-keeper/            # Monorepo subdirectory
+  validate-skill.sh plugins/dev-flow/skills/changelog/   # Skill inside a plugin
 
 Exit codes:
   0  All checks passed
@@ -88,7 +90,7 @@ pass "SKILL.md exists"
 # 2. Frontmatter extraction helpers
 # ============================================================
 # Extract ONLY the first frontmatter block (between first pair of --- delimiters)
-# This avoids matching example frontmatter in the body of skills like skill-authoring
+# This avoids matching example frontmatter in the body of skills like skill-kit:author
 get_frontmatter() {
   awk '/^---$/{n++; if(n==2) exit; next} n==1{print}' "$SKILL_MD"
 }
