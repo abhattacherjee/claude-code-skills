@@ -7,6 +7,10 @@ Format: Monorepo-level events only. For per-skill change details, see `plugins/<
 
 ## [Unreleased]
 
+### Added
+
+- **CI: Dependabot keeps the GitHub Actions in `.github/workflows/` up to date (#356).** New `.github/dependabot.yml` opens one grouped weekly PR against `develop`, labelled `dependencies`. Dependabot alerts and security updates are now on for the repo.
+
 ### Security
 
 - **CI: workflow actions are pinned to commit SHAs, and the workflow token is read-only (#358).** `validate-skill.yml` pins `actions/checkout` (v4.4.0) and `actions/setup-python` (v5.6.0) by SHA and sets `permissions: contents: read`. New `SECURITY.md` asks for private vulnerability reports.
