@@ -93,15 +93,38 @@ def release_history(repo, branch):
     return dict(last_tag=tag, tag_date=date, branch=branch, commits_since=ahead, behind_by=behind)
 
 
-# Same non-text regex as CLOSING_RE's in plan-week: GitHub ignores keywords in these.
-NON_TEXT_RE = re.compile(r"<!--.*?-->|```.*?```|~~~.*?~~~|`[^`\n]*`", re.S)
+# Non-text GitHub ignores for closing keywords: comments, fenced blocks, code spans of any
+# backtick width (a run of N to the next run of exactly N) and indented code blocks.
+NON_TEXT_RE = re.compile(r"<!--.*?-->|```.*?```|~~~.*?~~~"
+                         r"|(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)", re.S)
+# A stripped region becomes this token, which the keyword regex cannot cross, so
+# "Fixes `#1` #44" does not join into "Fixes   #44".
+GAP = " \x00 "
+
+
+def strip_indented_code(text):
+    out, prev_blank, in_code = [], True, False
+    for line in text.split("\n"):
+        blank = not line.strip()
+        indented = line.startswith(("    ", "\t"))
+        if in_code and (indented or blank):
+            out.append(line if blank else GAP)
+            continue
+        in_code = prev_blank and indented and not blank
+        out.append(GAP if in_code else line)
+        prev_blank = blank
+    return "\n".join(out)
+
+
+def strip_non_text(body):
+    return strip_indented_code(NON_TEXT_RE.sub(GAP, body))
 
 
 def closing_issues(repo, prs):
     # Port of CLOSE_RE in release-reconcile.sh. A dot in the repo name is literal.
     name = re.escape(repo)
     closes = re.compile(r"(^|[^A-Za-z0-9_])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)"
-                        rf"(?::\s*|\s+)(?:(?:{name})?#|https://github\.com/{name}/issues/)"
+                        rf"(?::\s*|\s+)(?:(?:{name})?#|https?://github\.com/{name}/issues/)"
                         r"(?P<number>[0-9]+)\b", re.I)
     numbers = set()
     for pr in prs:
@@ -115,7 +138,7 @@ def closing_issues(repo, prs):
                 same_repo = ref["url"].casefold() == issue_url.casefold()
             if same_repo:
                 numbers.add(ref["number"])
-        numbers.update(int(m["number"]) for m in closes.finditer(NON_TEXT_RE.sub(" ", pr["body"] or "")))
+        numbers.update(int(m["number"]) for m in closes.finditer(strip_non_text(pr["body"] or "")))
     return numbers
 
 
@@ -157,7 +180,8 @@ def read_issues(repo, notes):
 
 
 def below_current(m, current):
-    return m is not current and gbconfig.numbered_key(m["title"]) < gbconfig.numbered_key(current["title"])
+    # At or below: an equal version (v1.7.0 beside v1.7) ships with the current one too.
+    return m is not current and gbconfig.numbered_key(m["title"]) <= gbconfig.numbered_key(current["title"])
 
 
 def numbered_milestones(rows, by_title, tag, configured, limit, notes):
@@ -183,7 +207,7 @@ def numbered_milestones(rows, by_title, tag, configured, limit, notes):
                 numbered.append(dict(row, in_progress=progress))
             if gbconfig._version_key(title) is None:
                 text = (f"{label}: text after the version; release-reconcile and move-card "
-                        "read only titles that are exactly vX.Y or vX.Y.Z (#325).")
+                        "read only titles that are exactly X.Y or X.Y.Z, with or without a leading v (#325).")
                 milestone_flags.append(dict(kind="VERSION-TITLE", milestone=title, text=text))
         # A milestone paused on purpose says so in its title; only a stray mention is noise.
         if "paused" in (row["description"] or "").casefold() and "paused" not in title.casefold():
@@ -197,7 +221,7 @@ def numbered_milestones(rows, by_title, tag, configured, limit, notes):
 
     def order(m):
         key = gbconfig.numbered_key(m["title"])
-        below = pinned_key is not None and m is not pinned and key < pinned_key
+        below = pinned_key is not None and m is not pinned and key <= pinned_key
         return (m is not pinned, below, key, m["number"])
 
     numbered.sort(key=order)
@@ -220,11 +244,12 @@ def numbered_milestones(rows, by_title, tag, configured, limit, notes):
         text = (f"{len(titles)} numbered milestones open, limit {limit}: "
                 f"unnumber {', '.join(titles[limit:])} (rename each to a theme).")
         flags.append(dict(kind="TOO-MANY-NUMBERED", milestone=None, text=text))
-    if pinned:
+    if numbered:
+        first = numbered[0]
         for m in numbered:
-            if below_current(m, pinned):
-                text = (f"{m['title']} #{m['number']} is below the current release {pinned['title']}: "
-                        f"it ships with or before it; move its issues into {pinned['title']} "
+            if below_current(m, first):
+                text = (f"{m['title']} #{m['number']} is at or below the current release {first['title']}: "
+                        f"it ships with or before it; move its issues into {first['title']} "
                         "or unnumber it.")
                 flags.append(dict(kind="BELOW-CURRENT", milestone=m["title"], text=text))
     return numbered, flags + milestone_flags
@@ -267,9 +292,9 @@ def release_focus(repo, branch, cfg):
     numbered, flags = numbered_milestones(rows, by_title, history["last_tag"],
                                           gbconfig.configured_next_release(cfg, repo), limit, notes)
     focus = numbered[:min(limit, 2)]
-    titles = [m["title"] for m in focus]
     current = focus[0] if focus else None
     following = focus[1] if len(focus) == 2 and not below_current(focus[1], current) else None
+    titles = [m["title"] for m in (current, following) if m]
     pull_in = []
     for issue in issues:
         if issue["milestone"] not in titles:

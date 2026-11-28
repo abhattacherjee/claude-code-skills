@@ -74,6 +74,8 @@ MILESTONES=$(gh api "repos/$REPO/milestones?state=all&per_page=100" --paginate 2
 ISSUES=$(gh issue list --repo "$REPO" --state all --limit 1000 \
            --json number,title,state,labels,milestone,createdAt 2>/dev/null) \
   || { echo "ERROR: could not read issues for $REPO" >&2; exit 1; }
+# Empty output with exit 0 is not an issue list: "input" would take a milestone page for it.
+[ -n "$ISSUES" ] || { echo "ERROR: could not read issues for $REPO" >&2; exit 1; }
 
 report_jq() {
   local filter="$1"

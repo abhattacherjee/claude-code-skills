@@ -139,19 +139,23 @@ section above the per-milestone report:
   come last and are never `[NEXT]`.
   An issue is in progress when an open PR closes it (`closingIssuesReferences`, or a closing
   keyword in the PR body: GitHub records no link for a PR into a non-default base) or its
-  board Status is In Progress. Keywords inside HTML comments, code fences and inline code
-  are ignored, as GitHub ignores them.
+  board Status is In Progress. Keywords are `close`, `closes`, `closed`, `fix`, `fixes`,
+  `fixed`, `resolve`, `resolves` and `resolved`, followed by `#N`, `owner/repo#N` or an
+  `http(s)` issue URL. Keywords inside HTML comments, code fences, code spans (any
+  backtick width) and indented code blocks are ignored, as GitHub ignores them, and the
+  text on each side of a stripped region is never joined into a reference.
 - Flags:
   - `[PARALLEL]`: two or more numbered milestones have work in progress. Finish the
     current one first.
   - `[TOO-MANY-NUMBERED]`: more numbered milestones are open than the limit. It names the
     ones to unnumber.
   - `[SHIPPED]`: a numbered milestone at or below the last tag. Close it once it is empty.
-  - `[BELOW-CURRENT]`: a numbered milestone is below the configured current release. It
+  - `[BELOW-CURRENT]`: a numbered milestone is at or below the current release (a lower
+    version, or the same version under another title, such as `v1.7.0` beside `v1.7`). It
     ships with or before the current one, so move its issues into the current one or
-    unnumber it.
+    unnumber it. Its P1s still show under the pull-in list.
   - `[VERSION-TITLE]`: text after the version (`v1.6 — Fitness`). `release-reconcile.sh` and
-    `move-card` read only titles that are exactly `vX.Y` or `vX.Y.Z` (#325).
+    `move-card` read only titles that are exactly `X.Y` or `X.Y.Z`, with or without a leading `v` (#325).
   - `[PAUSED-WORDING]`: the description mentions "paused" and the title does not.
 - `current milestone <title>, open issues:` with priority, labels and `[IN PROGRESS]` for
   each.

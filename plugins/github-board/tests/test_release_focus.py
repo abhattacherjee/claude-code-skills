@@ -132,11 +132,14 @@ def test_release_section_and_handoff(tmp_path):
 
 
 def test_handoff_for_another_owners_repo_prints_one_line(tmp_path):
-    data = dict(milestones=[milestone("v1.6", 12, 1)], issues=[issue(1)])
+    data = dict(milestones=[milestone("v1.6", 12, 1), milestone("v1.7", 13, 1)],
+                issues=[issue(1), issue(2, ms="v1.7")])
     report = json.loads(output(run(tmp_path, "--json", config={}, owner="Other-Org", **data)))
+    assert report["next"] == "v1.7"
     assert report["handoff"] == [
         f"plan-week tracks Other-Org's repos; {REPO} belongs to octo-user, so set its cards by hand.",
         "/release once v1.6 has no open issues (open now: 1)"]
+    assert not any(" set Next" in line or ' set "This week"' in line for line in report["handoff"])
 
 
 def test_handoff_owner_match_ignores_case_and_no_config_keeps_set_lines(tmp_path):
@@ -176,9 +179,35 @@ def test_each_closing_keyword_counts(keyword):
     assert load_focus().closing_issues(REPO, [pr]) == {5}
 
 
-def test_full_issue_url_counts():
-    pr = dict(number=1, body=f"Fixes https://github.com/{REPO}/issues/7", closingIssuesReferences=[])
+@pytest.mark.parametrize("word", ["close", "closes", "closed", "fix", "fixes", "fixed",
+                                  "resolve", "resolves", "resolved"])
+def test_every_keyword_form_counts(word):
+    pr = dict(number=1, body=f"{word} #5", closingIssuesReferences=[])
+    assert load_focus().closing_issues(REPO, [pr]) == {5}
+
+
+@pytest.mark.parametrize("scheme", ["https", "http"])
+def test_full_issue_url_counts(scheme):
+    pr = dict(number=1, body=f"Fixes {scheme}://github.com/{REPO}/issues/7", closingIssuesReferences=[])
     assert load_focus().closing_issues(REPO, [pr]) == {7}
+
+
+@pytest.mark.parametrize("body, expected", [
+    ("Fixes `#1` #44", set()),
+    ("Fixes <!-- note --> #44", set()),
+    ("Closes ```x``` #44", set()),
+    ("``Closes #42`` and Closes #43", {43}),
+    ("`` `Closes #42` `` ok", set()),
+    ("```` Closes #42 ````", set()),
+    ("Closes #1 `x` and `y`", {1}),
+    ("Intro\n\n    Closes #42\n    Fixes #43\n\nFixes #44", {44}),
+    ("    Closes #42\nFixes #43", {43}),
+    ("\tCloses #42\n\nFixes #43", {43}),
+    ("Intro\n    Closes #42", {42}),
+])
+def test_stripped_regions_never_join_into_a_reference(body, expected):
+    pr = dict(number=1, body=body, closingIssuesReferences=[])
+    assert load_focus().closing_issues(REPO, [pr]) == expected
 
 
 def test_dot_in_repo_name_is_literal():
@@ -229,7 +258,7 @@ def test_shipped_themed_and_paused_flags(tmp_path):
     assert "[SHIPPED] v1.5 #11 is at or below v1.5.0 (open=0): close it." in text
     assert "[SHIPPED] 1.4.2 #6 is at or below v1.5.0 (open=3): move its 3 open issues, then close it." in text
     assert ("[VERSION-TITLE] v1.6 — Fitness #12: text after the version; release-reconcile and "
-            "move-card read only titles that are exactly vX.Y or vX.Y.Z (#325).") in text
+            "move-card read only titles that are exactly X.Y or X.Y.Z, with or without a leading v (#325).") in text
     assert "[PAUSED-WORDING] v1.6 — Fitness #12:" in text
     assert "[PAUSED-WORDING] Backlog #3:" in text
     assert "v1.7" not in text
@@ -246,6 +275,36 @@ def test_paused_title_is_not_flagged(tmp_path):
     assert "[PAUSED-WORDING] Meal planner" not in text
     assert "[PAUSED-WORDING] Cooking PAUSED" not in text
     assert text.count("[PAUSED-WORDING]") == 1
+
+
+def test_below_current_milestones_p1s_are_pulled_in(tmp_path):
+    report = json.loads(output(run(tmp_path, "--json", config={"next_release": {REPO: "v1.8"}},
+                                   milestones=[milestone("v1.6", 6, 1), milestone("v1.8", 8, 1)],
+                                   issues=[issue(5, ms="v1.6", labels=["P1"]), issue(6, ms="v1.8")])))
+    assert (report["current"], report["next"]) == ("v1.8", None)
+    assert [i["number"] for i in report["pull_in"]] == [5]
+
+
+def test_equal_version_is_below_current_never_next(tmp_path):
+    rows = [milestone("v1.7", 7), milestone("v1.7.0", 8)]
+    report = json.loads(output(run(tmp_path, "--json", milestones=rows,
+                                   config={"next_release": {REPO: "v1.7"}})))
+    assert (report["current"], report["next"]) == ("v1.7", None)
+    below = [f for f in report["flags"] if f["kind"] == "BELOW-CURRENT"]
+    assert [f["milestone"] for f in below] == ["v1.7.0"]
+    assert "at or below the current release v1.7" in below[0]["text"]
+    # No configured current: the lowest is current and its twin is flagged, not Next.
+    report = json.loads(output(run(tmp_path, "--json", milestones=rows)))
+    assert report["next"] is None
+    assert [f["milestone"] for f in report["flags"] if f["kind"] == "BELOW-CURRENT"] == ["v1.7.0"]
+
+
+@pytest.mark.parametrize("change", [dict(state="draft"), dict(closed_issues=None),
+                                    dict(open_issues=-1), dict(open_issues=True)])
+def test_malformed_milestone_row_exits_one_without_report(tmp_path, change):
+    result = run(tmp_path, "--json", milestones=[dict(milestone("v1.6", 12, 1), **change)])
+    assert (result.returncode, result.stdout) == (1, "")
+    assert result.stderr.startswith("ERROR: ")
 
 
 def test_no_p1s_prints_none_under_the_header(tmp_path):
@@ -265,7 +324,7 @@ def test_lower_milestones_are_never_next_after_a_higher_configured_current(tmp_p
     assert "unnumber v1.7 " in report["flags"][0]["text"]
     below = [f for f in report["flags"] if f["kind"] == "BELOW-CURRENT"]
     assert [f["milestone"] for f in below] == ["v1.6", "v1.7"]
-    assert below[0]["text"] == ("v1.6 #6 is below the current release v1.8: it ships with or before it; "
+    assert below[0]["text"] == ("v1.6 #6 is at or below the current release v1.8: it ships with or before it; "
                                 "move its issues into v1.8 or unnumber it.")
     assert report["notes"] == []
 
@@ -277,7 +336,7 @@ def test_next_is_the_lowest_version_above_a_configured_current(tmp_path):
     order = [line.split()[0] for line in text.splitlines() if line.startswith("  v1.")]
     assert order == ["v1.7", "v1.8", "v1.9", "v1.6"]
     assert "v1.8  #8  open=0 closed=0  in progress=0  [NEXT]" in text
-    assert "[BELOW-CURRENT] v1.6 #6 is below the current release v1.7:" in text
+    assert "[BELOW-CURRENT] v1.6 #6 is at or below the current release v1.7:" in text
     assert text.count("[BELOW-CURRENT]") == 1 and "[TOO-MANY-NUMBERED]" not in text
 
 
@@ -419,3 +478,12 @@ def test_milestone_report_propagates_failure(tmp_path, code, args):
     assert (result.returncode, result.stdout) == (code, "")
     assert result.stderr.startswith("ERROR: ")
     assert len(gh_calls(tmp_path / "gh.log")) == (2 if code == 1 else 0)
+
+
+@needs_jq
+def test_milestone_report_empty_issue_read_is_an_error(tmp_path):
+    # Exit 0 with no output must not let jq's "input" take a milestone page as the issue list.
+    result = run(tmp_path, script=REPORT, milestones=[milestone("v1.6", 12)],
+                 overrides=[{"match": ["--state all"], "stdout": ""}])
+    assert (result.returncode, result.stdout) == (1, "")
+    assert "could not read issues" in result.stderr

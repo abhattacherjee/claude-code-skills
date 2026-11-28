@@ -57,6 +57,7 @@ def test_invalid_max_numbered_open_exits_two_without_next_release(gb_config, cap
     ("v1.6 — Fitness", (1, 6, 0)),
     ("1.6.2\tFitness", (1, 6, 2)),
     ("v1.6: Fitness", None),
+    ("v1.6, Fitness", None),
     ("v1.6—Fitness", None),
     ("V1.6", None),
     ("v1.6\n", (1, 6, 0)),
