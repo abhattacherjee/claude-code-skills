@@ -1,11 +1,7 @@
-"""prune-branches must not delete on a failed lookup, and must group/match exactly.
-
-Covers: a failed open-PR lookup is not "0 open PRs"; a squash-merged branch is force-deleted
-only when its tip is the merged PR's head commit; root Dependabot deps group by bare name; the
-exact PR URL is found anywhere in an issue body.
-"""
+"""Exercise confirmed cleanup against real Git refs and a stubbed GitHub CLI."""
 import json
 import os
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -20,9 +16,10 @@ pytestmark = pytest.mark.skipif(shutil.which("jq") is None or shutil.which("git"
 
 _STUB = r'''#!/usr/bin/env bash
 echo "$*" >> "$GH_LOG"
-jqf=""; prev=""
+jqf=""; fields=""; prev=""
 for a in "$@"; do
-  [ "$prev" = "--jq" ] && jqf="$a"; [ "$prev" = "-q" ] && jqf="$a"; prev="$a"
+  [ "$prev" = "--jq" ] && jqf="$a"; [ "$prev" = "-q" ] && jqf="$a"
+  [ "$prev" = "--json" ] && fields="$a"; prev="$a"
 done
 out() { if [ -n "$jqf" ]; then printf '%s' "$1" | jq -r "$jqf"; else printf '%s\n' "$1"; fi; }
 case "$1 $2" in
@@ -30,13 +27,18 @@ case "$1 $2" in
   "pr list")
     case "$*" in
       *app/dependabot*) printf '%s\n' "${PRS:-}"; exit 0 ;;
-      *"--state open"*) [ "${OPEN_RC:-0}" != 0 ] && exit "$OPEN_RC"; out '[]'; exit 0 ;;
-      *"--state all"*) [ "${ALL_RC:-0}" != 0 ] && exit "$ALL_RC"; out "${ALL_JSON:-[]}"; exit 0 ;;
+      *"--state open"*) [ "${OPEN_RC:-0}" != 0 ] && exit "$OPEN_RC"; out "${OPEN_JSON:-[]}"; exit $? ;;
+      *"--state all"*)
+        [ "${ALL_RC:-0}" != 0 ] && exit "$ALL_RC"
+        # gh exposes only requested fields to its --jq filter.
+        jq -r --arg fields "$fields" \
+          '($fields | split(",")) as $keys | map(with_entries(select(.key as $k | $keys | index($k)))) | '"$jqf" \
+          <<< "${ALL_JSON:-[]}"
+        exit $? ;;
     esac
     out '[]'; exit 0 ;;
   "issue list") out "${PR_ISSUES:-[]}"; exit 0 ;;
   "pr close") exit 0 ;;
-  "api repos"*) exit 0 ;;
 esac
 exit 1
 '''
@@ -58,7 +60,15 @@ def _setup(tmp_path):
     return repo
 
 
-def _run(tmp_path, repo, **env_extra):
+def _token(run):
+    return next((line.removeprefix("Plan token: ") for line in run.stdout.splitlines()
+                 if line.startswith("Plan token: ")), None)
+
+
+_AUTO = object()
+
+
+def _run(tmp_path, repo, *, dry_run=False, token=_AUTO, equals=False, **env_extra):
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok=True)
     (bindir / "gh").write_text(_STUB)
@@ -66,8 +76,22 @@ def _run(tmp_path, repo, **env_extra):
     log = tmp_path / "gh.log"
     env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", GH_LOG=str(log),
                XDG_CONFIG_HOME=str(tmp_path / "xdg-config"), **env_extra)
-    done = subprocess.run(["bash", str(SCRIPT), "--delete"], capture_output=True, text=True,
-                          env=env, cwd=str(repo), timeout=60)
+
+    def invoke(args):
+        return subprocess.run(["bash", str(SCRIPT), *args], capture_output=True, text=True,
+                              env=env, cwd=repo, timeout=60)
+
+    def confirm(value):
+        return [f"--confirm={value}"] if equals else ["--confirm", value]
+
+    done = invoke(confirm(token) if dry_run and isinstance(token, str) else [])
+    dry_token = _token(done)
+    if not dry_run and (dry_token is not None or token is not _AUTO):
+        if token is _AUTO:
+            token = dry_token
+        done = invoke(["--delete", *(confirm(token) if token is not None else [])])
+    elif not dry_run:
+        assert "Nothing to clean up!" in done.stdout, done.stdout + done.stderr
     calls = log.read_text().splitlines() if log.exists() else []
     return done, calls
 
@@ -85,6 +109,33 @@ def _gone_branch(tmp_path, repo):
 
 def _branches(repo):
     return _git("branch", "--format=%(refname:short)", cwd=repo).split()
+
+
+def _origin_tip(tmp_path, branch):
+    ref = _git("ls-remote", str(tmp_path / "origin.git"), f"refs/heads/{branch}")
+    return ref.split()[0] if ref else None
+
+
+def _unmerged_temp(repo, branch="temp-x"):
+    """Include a merged release so keep/unknown cases run a confirmed cleanup."""
+    _git("checkout", "-qb", branch, cwd=repo)
+    _git("commit", "-q", "--allow-empty", "-m", "unmerged work", cwd=repo)
+    tip = _git("rev-parse", "HEAD", cwd=repo)
+    _git("push", "-q", "origin", branch, "main:release/merged", cwd=repo)
+    _git("checkout", "-q", "main", cwd=repo)
+    return tip
+
+
+def _merged_pr(tip, cross=False):
+    return json.dumps([{"state": "MERGED", "headRefOid": tip, "isCrossRepository": cross}])
+
+
+def _wrap_git(tmp_path, body):
+    real_git = shlex.quote(shutil.which("git"))
+    wrapper = tmp_path / "bin" / "git"
+    wrapper.parent.mkdir(exist_ok=True)
+    wrapper.write_text(f'#!/bin/sh\n{body}\nexec {real_git} "$@"\n')
+    wrapper.chmod(0o755)
 
 
 def test_unknown_argument_exits_with_usage_error():
@@ -108,8 +159,9 @@ def test_help_exits_successfully(flag):
 def test_failed_open_pr_lookup_does_not_queue_a_temp_branch_for_deletion(tmp_path):
     repo = _setup(tmp_path)
     _git("push", "-q", "origin", "main:temp-x", cwd=repo)
-    done, calls = _run(tmp_path, repo, OPEN_RC="1")
-    assert not [c for c in calls if "-X DELETE" in c], done.stdout + done.stderr
+    done, _ = _run(tmp_path, repo, OPEN_RC="1")
+    assert done.returncode == 3
+    assert _origin_tip(tmp_path, "temp-x") == _git("rev-parse", "main", cwd=repo)
     assert "ORPHAN" not in done.stdout
     assert "temp-x" in done.stderr
 
@@ -117,16 +169,16 @@ def test_failed_open_pr_lookup_does_not_queue_a_temp_branch_for_deletion(tmp_pat
 def test_orphan_temp_branch_is_still_deleted_when_the_lookup_says_zero(tmp_path):
     repo = _setup(tmp_path)
     _git("push", "-q", "origin", "main:temp-x", cwd=repo)
-    done, calls = _run(tmp_path, repo)
-    assert [c for c in calls if "-X DELETE" in c], done.stdout + done.stderr
+    done, _ = _run(tmp_path, repo)
+    assert done.returncode == 0, done.stderr
+    assert _origin_tip(tmp_path, "temp-x") is None
 
 
 def test_squash_merged_branch_with_extra_local_commits_is_kept(tmp_path):
     repo = _setup(tmp_path)
     tip = _gone_branch(tmp_path, repo)
     merged_head = "0" * 40  # the PR merged an older head than the local tip
-    done, _ = _run(tmp_path, repo,
-                   ALL_JSON=json.dumps([{"state": "MERGED", "headRefOid": merged_head}]))
+    done, _ = _run(tmp_path, repo, ALL_JSON=_merged_pr(merged_head))
     assert "feat" in _branches(repo), done.stdout + done.stderr
     assert "Deleted local" not in done.stdout
     assert tip
@@ -135,8 +187,7 @@ def test_squash_merged_branch_with_extra_local_commits_is_kept(tmp_path):
 def test_squash_merged_branch_is_deleted_when_the_tip_is_the_merged_head(tmp_path):
     repo = _setup(tmp_path)
     tip = _gone_branch(tmp_path, repo)
-    done, _ = _run(tmp_path, repo,
-                   ALL_JSON=json.dumps([{"state": "MERGED", "headRefOid": tip}]))
+    done, _ = _run(tmp_path, repo, ALL_JSON=_merged_pr(tip))
     assert "feat" not in _branches(repo), done.stdout + done.stderr
 
 
@@ -165,3 +216,311 @@ def test_exact_pr_url_is_found_after_a_longer_url_with_the_same_prefix(tmp_path)
                        PRS="12|dependabot/npm_and_yarn/lodash-4.17.21|Bump lodash",
                        PR_ISSUES=json.dumps([issue]))
     assert [c for c in calls if c.startswith("pr close 12")], done.stdout + done.stderr
+
+
+def test_delete_without_token_changes_nothing(tmp_path):
+    repo = _setup(tmp_path)
+    tip = _gone_branch(tmp_path, repo)
+    _git("push", "-q", "origin", "main:temp-x", cwd=repo)
+    done, calls = _run(tmp_path, repo, token=None, ALL_JSON=_merged_pr(tip),
+                       PRS="1|dependabot/npm_and_yarn/pkg-1.0.0|old\n2|dependabot/npm_and_yarn/pkg-2.0.0|new")
+    assert done.returncode == 4, done.stdout + done.stderr
+    assert ("Refusing to delete: --delete needs --confirm <token> from a dry run of this same plan. "
+            "Nothing was changed.") in done.stderr
+    assert _token(done)
+    assert _origin_tip(tmp_path, "temp-x") == _git("rev-parse", "main", cwd=repo)
+    assert _git("rev-parse", "feat", cwd=repo) == tip
+    assert not any(c.startswith("pr close") for c in calls)
+
+
+def test_stale_token_changes_nothing(tmp_path):
+    repo = _setup(tmp_path)
+    _git("push", "-q", "origin", "main:temp-x", cwd=repo)
+    dry, _ = _run(tmp_path, repo, dry_run=True)
+    token = _token(dry)
+    assert token
+    _git("push", "-q", "origin", "main:temp-y", cwd=repo)
+    done, _ = _run(tmp_path, repo, token=token)
+    assert done.returncode == 4
+    assert ("Refusing to delete: the plan changed since the dry run (token mismatch). "
+            "Nothing was changed.") in done.stderr
+    for branch in ("temp-x", "temp-y"):
+        assert _origin_tip(tmp_path, branch) == _git("rev-parse", "main", cwd=repo)
+
+
+def test_audit_plans_from_fresh_remote_state_and_unconfirmed_run_changes_origin_nothing(tmp_path):
+    repo = _setup(tmp_path)
+    _git("push", "-q", "origin", "main:temp-gone", cwd=repo)
+    origin = tmp_path / "origin.git"
+    _git("update-ref", "-d", "refs/heads/temp-gone", cwd=origin)
+    _git("update-ref", "refs/heads/temp-new", "main", cwd=origin)
+    dry, _ = _run(tmp_path, repo, dry_run=True)
+    assert _token(dry)
+    assert "remote temp-new " in dry.stdout and "remote temp-gone " not in dry.stdout
+    done, _ = _run(tmp_path, repo, token=None)
+    assert done.returncode == 4
+    assert _origin_tip(tmp_path, "temp-new") == _git("rev-parse", "main", cwd=repo)
+
+
+@pytest.mark.parametrize("args", [["--confirm"], ["--confirm="], ["--confirm", "--help"]])
+def test_confirm_without_value_is_a_usage_error(args):
+    done = subprocess.run(["bash", str(SCRIPT), *args], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 2
+    assert "Usage: cleanup-branches.sh" in done.stderr
+
+
+def test_temp_branch_with_no_pr_and_unmerged_commits_is_kept(tmp_path):
+    repo = _setup(tmp_path)
+    tip = _unmerged_temp(repo)
+    done, _ = _run(tmp_path, repo)
+    assert done.returncode == 0
+    assert "KEPT (unmerged work, no open PR): temp-x" in done.stdout
+    assert _origin_tip(tmp_path, "temp-x") == tip
+
+
+def test_local_replacement_commit_cannot_prove_remote_ancestry(tmp_path):
+    repo = _setup(tmp_path)
+    tip = _unmerged_temp(repo)
+    _git("replace", "--graft", "main", tip, cwd=repo)
+    done, _ = _run(tmp_path, repo)
+    assert done.returncode == 0
+    assert "KEPT (unmerged work, no open PR): temp-x" in done.stdout
+    assert _origin_tip(tmp_path, "temp-x") == tip
+
+
+def test_local_branch_cannot_stand_in_for_a_missing_remote_base(tmp_path):
+    repo = _setup(tmp_path)
+    tip = _unmerged_temp(repo)
+    _git("branch", "refs/remotes/origin/develop", tip, cwd=repo)
+    done, _ = _run(tmp_path, repo)
+    assert _origin_tip(tmp_path, "temp-x") == tip, done.stdout
+    assert "KEPT (unmerged work, no open PR): temp-x" in done.stdout
+
+
+def test_relative_origin_url_from_a_subdirectory(tmp_path):
+    repo = _setup(tmp_path)
+    _git("push", "-q", "origin", "main:temp-x", cwd=repo)
+    _git("remote", "set-url", "origin", "../origin.git", cwd=repo)
+    nested = repo / "nested"
+    nested.mkdir()
+    done, _ = _run(tmp_path, nested)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _origin_tip(tmp_path, "temp-x") is None
+
+
+def test_audit_uses_the_calling_worktrees_origin(tmp_path):
+    repo = _setup(tmp_path)
+    tip = _unmerged_temp(repo)
+    _git("config", "extensions.worktreeConfig", "true", cwd=repo)
+    _git("config", "--unset", "remote.origin.url", cwd=repo)
+    _git("config", "--worktree", "remote.origin.url", str(tmp_path / "origin.git"), cwd=repo)
+    run, _ = _run(tmp_path, repo)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "KEPT (unmerged work, no open PR): temp-x" in run.stdout
+    assert _origin_tip(tmp_path, "temp-x") == tip
+
+
+def test_audit_uses_the_origin_selected_by_a_conditional_include(tmp_path):
+    repo = _setup(tmp_path)
+    _git("push", "-q", "origin", "main:temp-x", cwd=repo)
+    _git("config", "--unset", "remote.origin.url", cwd=repo)
+    config = tmp_path / "origin.config"
+    _git("config", "--file", str(config), "remote.origin.url", str(tmp_path / "origin.git"), cwd=repo)
+    _git("config", f"includeIf.gitdir:{repo}/.git.path", str(config), cwd=repo)
+    done, _ = _run(tmp_path, repo)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _origin_tip(tmp_path, "temp-x") is None
+
+
+def test_newly_gone_upstream_does_not_authorize_deleting_unmerged_local_work(tmp_path):
+    repo = _setup(tmp_path)
+    tip = _unmerged_temp(repo, "feat")
+    _git("branch", "--set-upstream-to=origin/feat", "feat", cwd=repo)
+    _git("update-ref", "-d", "refs/heads/feat", cwd=tmp_path / "origin.git")
+    done, _ = _run(tmp_path, repo)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert f"local feat {tip}" in done.stdout
+    assert _git("rev-parse", "feat", cwd=repo) == tip
+
+
+def test_temp_branch_merged_head_differs_from_tip_is_kept(tmp_path):
+    repo = _setup(tmp_path)
+    tip = _unmerged_temp(repo)
+    done, _ = _run(tmp_path, repo, ALL_JSON=_merged_pr(_git("rev-parse", "main", cwd=repo)))
+    assert done.returncode == 0
+    assert "KEPT (unmerged work, no open PR): temp-x" in done.stdout
+    assert _origin_tip(tmp_path, "temp-x") == tip
+
+
+def test_temp_branch_equal_to_merged_head_is_deleted(tmp_path):
+    repo = _setup(tmp_path)
+    tip = _unmerged_temp(repo, "feature/temp-x")
+    done, _ = _run(tmp_path, repo, ALL_JSON=_merged_pr(tip))
+    assert done.returncode == 0, done.stderr
+    assert "ORPHAN (merged, no open PR): feature/temp-x" in done.stdout
+    assert _origin_tip(tmp_path, "feature/temp-x") is None
+
+
+@pytest.mark.parametrize("cross", [True, None], ids=["fork", "missing-field"])
+def test_fork_pr_with_same_head_does_not_allow_delete(tmp_path, cross):
+    repo = _setup(tmp_path)
+    tip = _unmerged_temp(repo)
+    pr = {"state": "MERGED", "headRefOid": tip}
+    if cross is not None:
+        pr["isCrossRepository"] = cross
+    done, _ = _run(tmp_path, repo, ALL_JSON=json.dumps([pr]))
+    assert done.returncode == 0
+    assert "KEPT (unmerged work, no open PR): temp-x" in done.stdout
+    assert _origin_tip(tmp_path, "temp-x") == tip
+
+
+def test_squash_merged_local_branch_is_kept_for_a_fork_pr(tmp_path):
+    repo = _setup(tmp_path)
+    tip = _gone_branch(tmp_path, repo)
+    done, _ = _run(tmp_path, repo, ALL_JSON=_merged_pr(tip, cross=True))
+    assert done.returncode == 0
+    assert _git("rev-parse", "feat", cwd=repo) == tip
+
+
+def test_temp_branch_kept_when_merged_lookup_fails(tmp_path):
+    repo = _setup(tmp_path)
+    tip = _unmerged_temp(repo)
+    done, _ = _run(tmp_path, repo, ALL_RC="1")
+    assert done.returncode == 3
+    assert "UNKNOWN (" in done.stdout and "; left alone): temp-x" in done.stdout
+    assert _origin_tip(tmp_path, "temp-x") == tip
+    assert _origin_tip(tmp_path, "release/merged") is None
+
+
+def test_temp_branch_on_main_is_deleted(tmp_path):
+    repo = _setup(tmp_path)
+    _git("push", "-q", "origin", "main:temp-x", cwd=repo)
+    done, _ = _run(tmp_path, repo, ALL_RC="1")
+    assert done.returncode == 0
+    assert "Deleted remote: temp-x" in done.stdout
+    assert _origin_tip(tmp_path, "temp-x") is None
+    empty, _ = _run(tmp_path, repo, token=_token(done))
+    assert empty.returncode == 0
+    assert "Nothing to clean up!" in empty.stdout and _token(empty) is None
+
+
+def test_temp_branch_merged_to_develop_is_deleted(tmp_path):
+    repo = _setup(tmp_path)
+    _unmerged_temp(repo)
+    _git("push", "-q", "origin", "temp-x:develop", cwd=repo)
+    done, _ = _run(tmp_path, repo)
+    assert done.returncode == 0
+    assert _origin_tip(tmp_path, "temp-x") is None
+
+
+def test_an_open_fork_pr_keeps_a_merged_temp_branch_active(tmp_path):
+    repo = _setup(tmp_path)
+    _git("push", "-q", "origin", "main:temp-x", cwd=repo)
+    done, _ = _run(tmp_path, repo, OPEN_JSON='[{"number":12,"isCrossRepository":true}]')
+    assert done.returncode == 0
+    assert "ACTIVE (has open PR): temp-x" in done.stdout
+    category = done.stdout.split("--- Category 3:", 1)[1].split("--- Category 4:", 1)[0]
+    assert "(none found)" not in category
+    assert _origin_tip(tmp_path, "temp-x") == _git("rev-parse", "main", cwd=repo)
+
+
+def test_moved_branch_is_kept_by_the_lease(tmp_path):
+    repo = _setup(tmp_path)
+    _git("push", "-q", "origin", "main:temp-x", cwd=repo)
+    dry, _ = _run(tmp_path, repo, dry_run=True)
+    token = _token(dry)
+    assert token
+    other = tmp_path / "other"
+    _git("clone", "-q", "-b", "temp-x", str(tmp_path / "origin.git"), str(other))
+    _git("commit", "-q", "--allow-empty", "-m", "new work", cwd=other)
+    _git("push", "-q", "origin", "temp-x", cwd=other)
+    moved = _git("rev-parse", "HEAD", cwd=other)
+    _wrap_git(tmp_path, '[ "$1" = fetch ] && exit 0')
+    done, _ = _run(tmp_path, repo, token=token)
+    assert _origin_tip(tmp_path, "temp-x") == moved, done.stdout + done.stderr
+    assert done.returncode == 5
+    assert "moved since the audit" in done.stdout + done.stderr
+
+
+def test_superseded_dependabot_close_does_not_delete_branch(tmp_path):
+    repo = _setup(tmp_path)
+    prs = ("12|dependabot/npm_and_yarn/lodash-4.17.21|old\n"
+           "13|dependabot/npm_and_yarn/lodash-4.17.22|new")
+    done, calls = _run(tmp_path, repo, PRS=prs)
+    assert done.returncode == 0
+    closes = [c for c in calls if c.startswith("pr close 12 ")]
+    assert len(closes) == 1 and "--delete-branch" not in closes[0].split()
+
+
+def test_token_hashes_the_exact_sorted_action_lines(tmp_path):
+    repo = _setup(tmp_path)
+    local = _gone_branch(tmp_path, repo)
+    main = _git("rev-parse", "main", cwd=repo)
+    _git("push", "-q", "origin", "main:temp-x|y", "main:release/r", cwd=repo)
+    env = dict(PRS="8|dependabot/npm_and_yarn/x-1.0.0|old\n10|dependabot/npm_and_yarn/x-1.0.1|new",
+               PR_ISSUES=json.dumps([{"number": 5, "title": "PR #10", "author": {"login": "octo"}}]))
+    git_log = tmp_path / "git.log"
+    env["GIT_CALL_LOG"] = str(git_log)
+    _wrap_git(tmp_path, 'echo "$*" >> "$GIT_CALL_LOG"')
+    lines = (f"close 10 tracked\nclose 8 superseded-by 10\nlocal feat {local}\n"
+             f"remote release/r {main}\nremote temp-x|y {main}\n")
+    token = subprocess.check_output(["git", "hash-object", "--stdin"], input=lines, text=True, cwd=repo).strip()
+    expected = f"=== Plan ===\n{lines}Plan token: {token}\n"
+    dry, calls = _run(tmp_path, repo, dry_run=True, token="ignored", equals=True, **env)
+    assert expected in dry.stdout
+    audit_calls = git_log.read_text().splitlines()
+    for branch in ("temp-x|y", "release/r"):
+        assert audit_calls.count(f"rev-parse --verify -q refs/remotes/origin/{branch}") == 1
+    assert not any(c.startswith("pr close") for c in calls)
+    assert _origin_tip(tmp_path, "temp-x|y") == main
+    done, _ = _run(tmp_path, repo, equals=True, token=_token(dry), **env)
+    assert done.returncode == 0
+    assert expected in done.stdout
+    assert _origin_tip(tmp_path, "temp-x|y") is None
+    assert _origin_tip(tmp_path, "release/r") is None
+
+
+@pytest.mark.parametrize("branch", ["temp-x", "hotfix/x"])
+@pytest.mark.parametrize("failure", ["tip", "ancestry", "fetch"])
+def test_git_lookup_errors_are_unknown(tmp_path, branch, failure):
+    repo = _setup(tmp_path)
+    _git("push", "-q", "origin", f"main:{branch}", cwd=repo)
+    tip = _git("rev-parse", "main", cwd=repo)
+    fail = {"tip": f'[ "$*" = "rev-parse --verify -q refs/remotes/origin/{branch}" ]',
+            "ancestry": '[ "$1" = merge-base ]', "fetch": '[ "$1" = fetch ]'}
+    _wrap_git(tmp_path, f"{fail[failure]} && exit 128")
+    done, _ = _run(tmp_path, repo, ALL_JSON=_merged_pr(tip))
+    assert done.returncode == 3, done.stdout + done.stderr
+    assert "UNKNOWN (" in done.stdout and f"; left alone): {branch}" in done.stdout
+    assert _origin_tip(tmp_path, branch) == tip
+
+
+@pytest.mark.parametrize("ls_remote_fails", [False, True])
+def test_refused_delete_continues_and_takes_precedence_over_unknown(tmp_path, ls_remote_fails):
+    repo = _setup(tmp_path)
+    _git("push", "-q", "origin", "main:release/refused", "main:release/z", "main:temp-unknown", cwd=repo)
+    hook = tmp_path / "origin.git" / "hooks" / "update"
+    hook.write_text('#!/bin/sh\n[ "$1" != refs/heads/release/refused ]\n')
+    hook.chmod(0o755)
+    if ls_remote_fails:
+        _wrap_git(tmp_path, '[ "$1" = ls-remote ] && exit 128')
+    done, _ = _run(tmp_path, repo, OPEN_RC="1")
+    assert done.returncode == 5
+    assert "SKIPPED remote (push refused): release/refused" in done.stdout + done.stderr
+    main = _git("rev-parse", "main", cwd=repo)
+    assert _origin_tip(tmp_path, "release/refused") == main
+    assert _origin_tip(tmp_path, "temp-unknown") == main
+    assert _origin_tip(tmp_path, "release/z") is None
+
+
+def test_branch_already_gone_is_not_a_push_error(tmp_path):
+    repo = _setup(tmp_path)
+    _git("push", "-q", "origin", "main:temp-x", cwd=repo)
+    dry, _ = _run(tmp_path, repo, dry_run=True)
+    assert _token(dry)
+    _git("update-ref", "-d", "refs/heads/temp-x", cwd=tmp_path / "origin.git")
+    _wrap_git(tmp_path, '[ "$1" = fetch ] && exit 0')
+    done, _ = _run(tmp_path, repo, token=_token(dry))
+    assert done.returncode == 0
+    assert "Already gone: temp-x" in done.stdout
+    assert _origin_tip(tmp_path, "temp-x") is None

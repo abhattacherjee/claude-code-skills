@@ -4,16 +4,17 @@ set -eu
 # cleanup-branches.sh — Audit and clean stale git branches (local + remote)
 #
 # Identifies: merged feature branches, finished hotfix/release branches,
-# orphan temp branches, superseded Dependabot branches, issue-tracked
+# merged temp branches without open PRs, superseded Dependabot PRs, issue-tracked
 # Dependabot PRs, and stale local tracking refs.
 #
 # Usage:
-#   cleanup-branches.sh              # Dry-run (report only)
-#   cleanup-branches.sh --delete     # Actually delete stale branches
-#   cleanup-branches.sh --help       # Show usage
+#   cleanup-branches.sh                           # Audit and print the plan token
+#   cleanup-branches.sh --delete --confirm TOKEN  # Apply that exact plan
+#   cleanup-branches.sh --help                    # Show usage
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 DRY_RUN=true
+CONFIRM=""
 
 usage() {
   cat <<'EOF'
@@ -22,33 +23,41 @@ Usage: cleanup-branches.sh [OPTIONS]
 Audit local and remote git branches for staleness, then optionally delete them.
 
 Options:
-  --delete    Actually delete stale branches (default: dry-run report only)
-  --help, -h  Show this help message
+  --delete           Apply the plan (default: dry-run report only)
+  --confirm <token>  Confirm the plan token from a dry run (also --confirm=<token>)
+  --help, -h         Show this help message
 
 Categories detected:
-  1. Local branches whose remote tracking is [gone]
-  2. Local branches from squash-merged PRs (verified via gh pr list)
-  3. Remote hotfix/* and release/* branches already merged to main (with tags)
-  4. Remote temp-* and temp-finish-* orphan branches (no open PR)
-  5. Superseded Dependabot PRs (older version replaced by newer)
-  6. Issue-tracked Dependabot PRs (triaged into GitHub issues, PR is stale)
-  7. Stale local tracking refs (git fetch --prune)
+  1. Local branches whose upstream is gone (including verified squash merges)
+  2. Remote hotfix/* and release/* branches already merged to main
+  3. Merged remote temp-* and feature/temp-* branches with no open PR
+  4. Superseded Dependabot PRs (older version replaced by newer)
+  5. Issue-tracked Dependabot PRs (triaged into GitHub issues)
+
+Confirmed cleanup also prunes stale local tracking refs.
 
 Examples:
-  cleanup-branches.sh              # See what would be cleaned
-  cleanup-branches.sh --delete     # Clean everything
+  cleanup-branches.sh                           # Review the actions and token
+  cleanup-branches.sh --delete --confirm TOKEN  # Apply the reviewed plan
 
 Requires: git, gh (GitHub CLI, authenticated), jq
 EOF
 }
 
 # --- Parse args ---
-for arg in "$@"; do
-  case "$arg" in
+while [[ $# -gt 0 ]]; do
+  case "$1" in
     --delete) DRY_RUN=false ;;
+    --confirm)
+      if [[ -z "${2:-}" || "$2" == -* ]]; then usage >&2; exit 2; fi
+      CONFIRM=$2
+      shift ;;
+    --confirm=) usage >&2; exit 2 ;;
+    --confirm=*) CONFIRM=${1#--confirm=} ;;
     --help|-h) usage; exit 0 ;;
-    *) echo "Unknown argument: $arg" >&2; usage >&2; exit 2 ;;
+    *) echo "Unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
+  shift
 done
 
 # --- Preflight ---
@@ -87,7 +96,7 @@ CURRENT_BRANCH=$(git branch --show-current)
 echo "=== Git Branch Cleanup Audit ==="
 echo "Repo: $REPO"
 echo "Current branch: $CURRENT_BRANCH"
-echo "Mode: $($DRY_RUN && echo 'DRY RUN (use --delete to apply)' || echo 'DELETE')"
+echo "Mode: $($DRY_RUN && echo 'DRY RUN' || echo 'DELETE')"
 echo ""
 
 DELETE_LOCAL=()
@@ -95,18 +104,47 @@ DELETE_REMOTE=()
 CLOSE_PRS=()
 LOOKUP_FAILED=()
 
+TMPDIR_CLEANUP=$(mktemp -d)
+trap 'rm -rf -- "$TMPDIR_CLEANUP"' EXIT
+
+unknown_branch() {
+  echo "  UNKNOWN ($2; left alone): $1"
+  LOOKUP_FAILED+=("$1")
+}
+
+merged_pr_heads() {
+  gh pr list --state all --head "$1" --json state,headRefOid,isCrossRepository \
+    --jq '.[] | select(.state == "MERGED" and .isCrossRepository == false) | .headRefOid'
+}
+
+# A replace ref must not make an unmerged commit look like an ancestor.
+export GIT_NO_REPLACE_OBJECTS=1
+
+# Fetch once, up front. If it fails, the remote-tracking refs may be stale, so
+# every remote branch is UNKNOWN and left alone. The lease on each delete is the
+# second guard: it fails when origin no longer holds the audited SHA.
+fetch_ok=false
+if git fetch --prune origin &>/dev/null; then
+  fetch_ok=true
+fi
+
 # ─────────────────────────────────────────────────────────
 # Category 1: Local branches with remote tracking [gone]
 # ─────────────────────────────────────────────────────────
 echo "--- Category 1: Local branches with remote [gone] ---"
-while IFS= read -r line; do
-  branch=$(echo "$line" | sed 's/^[* ]*//' | awk '{print $1}')
+LC_ALL=C git for-each-ref --format='%(refname:strip=2) %(upstream:track)' refs/heads > "$TMPDIR_CLEANUP/local"
+while read -r branch tracking; do
+  [[ "$tracking" == '[gone]' ]] || continue
   # Skip protected branches
   [[ "$branch" == "main" || "$branch" == "develop" || "$branch" == "master" ]] && continue
   [[ "$branch" == "$CURRENT_BRANCH" ]] && continue
+  if ! sha=$(git rev-parse --verify -q "refs/heads/$branch"); then
+    unknown_branch "$branch" "local tip lookup failed"
+    continue
+  fi
   echo "  STALE (local, remote gone): $branch"
-  DELETE_LOCAL+=("$branch")
-done < <(git branch -vv 2>/dev/null | grep ': gone]')
+  DELETE_LOCAL+=("$branch|$sha")
+done < "$TMPDIR_CLEANUP/local"
 
 [[ ${#DELETE_LOCAL[@]} -eq 0 ]] && echo "  (none found)"
 echo ""
@@ -115,16 +153,38 @@ echo ""
 # Category 2: Remote hotfix/release branches merged to main
 # ─────────────────────────────────────────────────────────
 echo "--- Category 2: Finished hotfix/release branches ---"
-git fetch --prune origin &>/dev/null || true
+git for-each-ref --format='%(refname:strip=3)' refs/remotes/origin > "$TMPDIR_CLEANUP/remotes"
 
-for branch_ref in $(git branch -r 2>/dev/null | grep -E 'origin/(hotfix|release)/' | sed 's/^[ ]*//' ); do
-  branch="${branch_ref#origin/}"
-  # Check if merged into main
-  if git merge-base --is-ancestor "$branch_ref" origin/main 2>/dev/null; then
-    echo "  STALE (merged to main): $branch"
-    DELETE_REMOTE+=("$branch")
+has_remote_base() {
+  # rev-parse can resolve a missing ref through refs/heads/<ref>. Require
+  # the exact tracking ref in the fetched namespace before resolving it.
+  git show-ref --verify --quiet "$1" && git rev-parse --verify -q "$1" >/dev/null
+}
+
+# Set sha once per candidate. Both the plan and the lease use this value.
+read_remote_tip() {
+  if ! sha=$(git rev-parse --verify -q "refs/remotes/origin/$1"); then
+    unknown_branch "$1" "remote tip lookup failed"
+    return 1
   fi
-done
+  if ! $fetch_ok; then
+    unknown_branch "$1" "fetch failed"
+    return 1
+  fi
+}
+
+while IFS= read -r branch; do
+  [[ "$branch" == hotfix/* || "$branch" == release/* ]] || continue
+  read_remote_tip "$branch" || continue
+  if ! has_remote_base refs/remotes/origin/main; then
+    unknown_branch "$branch" "origin/main lookup failed"
+  elif git merge-base --is-ancestor "$sha" refs/remotes/origin/main 2>/dev/null; then
+    echo "  STALE (merged to main): $branch"
+    DELETE_REMOTE+=("$branch|$sha")
+  elif [[ $? -ne 1 ]]; then
+    unknown_branch "$branch" "ancestry lookup failed"
+  fi
+done < "$TMPDIR_CLEANUP/remotes"
 
 [[ ${#DELETE_REMOTE[@]} -eq 0 ]] && echo "  (none found)"
 echo ""
@@ -133,28 +193,47 @@ echo ""
 # Category 3: Orphan temp branches (no open PR)
 # ─────────────────────────────────────────────────────────
 echo "--- Category 3: Orphan temp branches ---"
-for branch_ref in $(git branch -r 2>/dev/null | grep -E 'origin/(temp-|feature/temp-)' | sed 's/^[ ]*//'); do
-  branch="${branch_ref#origin/}"
-  # A failed lookup (auth, network, rate limit) is "unknown", never "no open PR": skip the
-  # branch, report it, and exit non-zero at the end.
+saw_temp=false
+while IFS= read -r branch; do
+  [[ "$branch" == temp-* || "$branch" == feature/temp-* ]] || continue
+  saw_temp=true
+  read_remote_tip "$branch" || continue
   if ! open_prs=$(gh pr list --state open --head "$branch" --json number --jq 'length' 2>/dev/null) \
       || ! [[ "$open_prs" =~ ^[0-9]+$ ]]; then
-    echo "  UNKNOWN (PR lookup failed; left alone): $branch"
-    LOOKUP_FAILED+=("$branch")
-  elif [[ "$open_prs" == "0" ]]; then
-    echo "  ORPHAN (no open PR): $branch"
-    DELETE_REMOTE+=("$branch")
-  else
+    unknown_branch "$branch" "PR lookup failed"
+    continue
+  elif [[ "$open_prs" != "0" ]]; then
     echo "  ACTIVE (has open PR): $branch"
+    continue
   fi
-done
 
-# Check for orphan temp branches at the end of Category 3 output
-orphan_count=0
-for branch_ref in $(git branch -r 2>/dev/null | grep -E 'origin/(temp-|feature/temp-)' | sed 's/^[ ]*//'); do
-  orphan_count=$((orphan_count + 1))
-done
-[[ $orphan_count -eq 0 ]] && echo "  (none found)"
+  merged=false
+  for base in refs/remotes/origin/main refs/remotes/origin/develop; do
+    has_remote_base "$base" || continue
+    if git merge-base --is-ancestor "$sha" "$base" 2>/dev/null; then
+      merged=true
+      break
+    elif [[ $? -ne 1 ]]; then
+      unknown_branch "$branch" "ancestry lookup failed"
+      continue 2
+    fi
+  done
+  if ! $merged; then
+    if ! merged_oids=$(merged_pr_heads "$branch" 2>/dev/null); then
+      unknown_branch "$branch" "merged PR lookup failed"
+      continue
+    fi
+    if grep -qxF "$sha" <<< "$merged_oids"; then merged=true; fi
+  fi
+  if $merged; then
+    echo "  ORPHAN (merged, no open PR): $branch"
+    DELETE_REMOTE+=("$branch|$sha")
+  else
+    echo "  KEPT (unmerged work, no open PR): $branch"
+  fi
+done < "$TMPDIR_CLEANUP/remotes"
+
+$saw_temp || echo "  (none found)"
 echo ""
 
 # ─────────────────────────────────────────────────────────
@@ -162,9 +241,6 @@ echo ""
 # Uses temp files instead of associative arrays (bash 3.2 compat)
 # ─────────────────────────────────────────────────────────
 echo "--- Category 4: Superseded Dependabot PRs ---"
-
-TMPDIR_CLEANUP=$(mktemp -d)
-trap "rm -rf $TMPDIR_CLEANUP" EXIT
 
 # Fetch all open Dependabot PRs: number|headRefName|title
 gh pr list --state open --author "app/dependabot" \
@@ -315,13 +391,12 @@ echo "  Local branches to delete:     ${#DELETE_LOCAL[@]}"
 echo "  Remote branches to delete:    ${#DELETE_REMOTE[@]}"
 echo "  Superseded Dependabot PRs:    ${#CLOSE_PRS[@]}"
 echo "  Issue-tracked Dependabot PRs: ${#ISSUE_TRACKED_PRS[@]}"
-echo "  Temp branches not checked:    ${#LOOKUP_FAILED[@]}"
+echo "  Branches with failed lookups: ${#LOOKUP_FAILED[@]}"
 echo ""
 
-# Exit status: 3 when any temp-branch PR lookup failed (those branches were left alone).
 FINAL_RC=0
 if [[ ${#LOOKUP_FAILED[@]} -gt 0 ]]; then
-  echo "WARN: the open-PR lookup failed for ${#LOOKUP_FAILED[@]} temp branch(es); they were not deleted: ${LOOKUP_FAILED[*]}" >&2
+  echo "WARN: lookup failed for ${#LOOKUP_FAILED[@]} branch(es); left alone: ${LOOKUP_FAILED[*]}" >&2
   FINAL_RC=3
 fi
 
@@ -331,9 +406,37 @@ if [[ $total -eq 0 ]]; then
   exit "$FINAL_RC"
 fi
 
+# Keep the exact bytes displayed to the user, including the final newline.
+{
+  for entry in ${DELETE_LOCAL[@]+"${DELETE_LOCAL[@]}"}; do
+    printf 'local %s %s\n' "${entry%|*}" "${entry##*|}"
+  done
+  for entry in ${DELETE_REMOTE[@]+"${DELETE_REMOTE[@]}"}; do
+    printf 'remote %s %s\n' "${entry%|*}" "${entry##*|}"
+  done
+  for entry in ${CLOSE_PRS[@]+"${CLOSE_PRS[@]}"}; do
+    printf 'close %s superseded-by %s\n' "${entry%%|*}" "${entry##*|}"
+  done
+  for entry in ${ISSUE_TRACKED_PRS[@]+"${ISSUE_TRACKED_PRS[@]}"}; do
+    printf 'close %s tracked\n' "${entry%%|*}"
+  done
+} > "$TMPDIR_CLEANUP/actions"
+LC_ALL=C sort "$TMPDIR_CLEANUP/actions" > "$TMPDIR_CLEANUP/plan"
+token=$(git hash-object --stdin < "$TMPDIR_CLEANUP/plan")
+echo "=== Plan ==="
+cat "$TMPDIR_CLEANUP/plan"
+echo "Plan token: $token"
+
 if $DRY_RUN; then
-  echo "Run with --delete to apply these changes."
+  echo "Run with --delete --confirm $token to apply these changes."
   exit "$FINAL_RC"
+fi
+if [[ -z "$CONFIRM" ]]; then
+  echo "Refusing to delete: --delete needs --confirm <token> from a dry run of this same plan. Nothing was changed." >&2
+  exit 4
+elif [[ "$CONFIRM" != "$token" ]]; then
+  echo "Refusing to delete: the plan changed since the dry run (token mismatch). Nothing was changed." >&2
+  exit 4
 fi
 
 # ─────────────────────────────────────────────────────────
@@ -342,22 +445,32 @@ fi
 echo "=== Executing cleanup ==="
 
 # Delete local branches
-for branch in ${DELETE_LOCAL[@]+"${DELETE_LOCAL[@]}"}; do
-  # Try safe delete first, fall back to force delete after verifying PR merged
-  if git branch -d "$branch" 2>/dev/null; then
+for entry in ${DELETE_LOCAL[@]+"${DELETE_LOCAL[@]}"}; do
+  branch=${entry%|*}
+  sha=${entry##*|}
+  if ! tip=$(git rev-parse --verify -q "refs/heads/$branch") || [[ "$tip" != "$sha" ]]; then
+    echo "  SKIPPED local (changed since the audit): $branch" >&2
+    continue
+  fi
+  # A safe delete needs the tip in HEAD. When the fetch failed, the stale
+  # upstream ref can still exist, and branch -d alone would trust it.
+  if git merge-base --is-ancestor "$sha" HEAD \
+      && git branch -d -- "$branch" 2>/dev/null; then
     echo "  Deleted local: $branch"
   else
     # Check if it was squash-merged via a PR
     # -D drops unmerged commits, so the local tip must be the head commit the PR merged.
     # Commits added after the merge, or a lookup failure, keep the branch.
-    if ! merged_oids=$(gh pr list --state all --head "$branch" --json state,headRefOid \
-        --jq '.[] | select(.state == "MERGED") | .headRefOid' 2>/dev/null); then
+    if ! merged_oids=$(merged_pr_heads "$branch" 2>/dev/null); then
       echo "  SKIPPED local (could not look up the PR): $branch" >&2
-    elif ! tip=$(git rev-parse --verify -q "refs/heads/$branch"); then
-      echo "  SKIPPED local (could not read the branch tip): $branch" >&2
-    elif printf '%s\n' "$merged_oids" | grep -qxF "$tip"; then
-      git branch -D "$branch"
-      echo "  Deleted local (squash-merged): $branch"
+    elif ! tip=$(git rev-parse --verify -q "refs/heads/$branch") || [[ "$tip" != "$sha" ]]; then
+      echo "  SKIPPED local (changed since the audit): $branch" >&2
+    elif grep -qxF "$sha" <<< "$merged_oids"; then
+      if git branch -D -- "$branch"; then
+        echo "  Deleted local (squash-merged): $branch"
+      else
+        echo "  SKIPPED local (delete refused): $branch" >&2
+      fi
     elif [[ -n "$merged_oids" ]]; then
       echo "  SKIPPED local (has commits the merged PR did not): $branch" >&2
     else
@@ -367,13 +480,26 @@ for branch in ${DELETE_LOCAL[@]+"${DELETE_LOCAL[@]}"}; do
 done
 
 # Delete remote branches
-for branch in ${DELETE_REMOTE[@]+"${DELETE_REMOTE[@]}"}; do
-  ref="heads/$branch"
-  if gh api "repos/$REPO/git/refs/$ref" -X DELETE 2>/dev/null; then
+for entry in ${DELETE_REMOTE[@]+"${DELETE_REMOTE[@]}"}; do
+  branch=${entry%|*}
+  sha=${entry##*|}
+  ref="refs/heads/$branch"
+  if git push --force-with-lease="$ref:$sha" origin ":$ref" 2>/dev/null; then
     echo "  Deleted remote: $branch"
-  else
-    echo "  SKIPPED remote (already gone or protected): $branch"
+    continue
   fi
+  if remote=$(git ls-remote origin "$ref" 2>/dev/null); then
+    if [[ -z "$remote" ]]; then
+      echo "  Already gone: $branch"
+      continue
+    elif [[ "${remote%%[[:space:]]*}" != "$sha" ]]; then
+      echo "  SKIPPED remote (moved since the audit): $branch"
+      FINAL_RC=5
+      continue
+    fi
+  fi
+  echo "  SKIPPED remote (push refused): $branch"
+  FINAL_RC=5
 done
 
 # Close superseded Dependabot PRs
@@ -381,7 +507,7 @@ for entry in ${CLOSE_PRS[@]+"${CLOSE_PRS[@]}"}; do
   pr_number="${entry%%|*}"
   newer_pr="${entry##*|}"
 
-  if gh pr close "$pr_number" --comment "Superseded by PR #$newer_pr (newer version). Closed by cleanup script." --delete-branch 2>/dev/null; then
+  if gh pr close "$pr_number" --comment "Superseded by PR #$newer_pr (newer version). Closed by cleanup script." 2>/dev/null; then
     echo "  Closed PR #$pr_number (superseded by #$newer_pr)"
   else
     echo "  SKIPPED PR #$pr_number (could not close)"

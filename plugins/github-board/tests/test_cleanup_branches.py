@@ -54,8 +54,11 @@ def _issue(number, title, body, login, is_bot=False):
             "author": {"login": login, "is_bot": is_bot}}
 
 
+_AUTO = object()
+
+
 def _run(tmp_path, pr_issues, pkg_issues=(), allow=None, prs=PR, temp_branch=None,
-         head_lookup_fail=False):
+         head_lookup_fail=False, token=_AUTO):
     repo = tmp_path / "repo"
     repo.mkdir()
     subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
@@ -82,8 +85,20 @@ def _run(tmp_path, pr_issues, pkg_issues=(), allow=None, prs=PR, temp_branch=Non
                PR_ISSUES=json.dumps(list(pr_issues)), PKG_ISSUES=json.dumps(list(pkg_issues)))
     if head_lookup_fail:
         env["HEAD_LOOKUP_FAIL"] = "1"
-    done = subprocess.run(["bash", str(SCRIPT), "--delete"], capture_output=True, text=True,
-                          env=env, cwd=str(repo), timeout=60)
+
+    def invoke(args):
+        return subprocess.run(["bash", str(SCRIPT), *args], capture_output=True, text=True,
+                              env=env, cwd=repo, timeout=60)
+
+    done = invoke([])
+    dry_token = next((line.removeprefix("Plan token: ") for line in done.stdout.splitlines()
+                      if line.startswith("Plan token: ")), None)
+    if dry_token is not None or token is not _AUTO:
+        if token is _AUTO:
+            token = dry_token
+        done = invoke(["--delete", *(["--confirm", token] if token is not None else [])])
+    else:
+        assert done.returncode == 2 or "Nothing to clean up!" in done.stdout, done.stdout + done.stderr
     calls = log.read_text().splitlines() if log.exists() else []
     if temp_branch:
         return done, calls
@@ -159,18 +174,20 @@ def test_the_exact_pr_url_after_a_multibyte_char_counts(tmp_path):
 
 # X-001: a failed PR lookup must never authorize deleting a temp branch.
 def test_a_failed_pr_lookup_does_not_delete_a_temp_branch(tmp_path):
-    done, calls = _run(tmp_path, [], prs="", temp_branch="temp-finish-1", head_lookup_fail=True)
-    deletes = [c for c in calls if c.startswith("api") and "DELETE" in c]
-    assert deletes == [], calls
+    done, _ = _run(tmp_path, [], prs="", temp_branch="temp-finish-1", head_lookup_fail=True)
+    ref = subprocess.check_output(["git", "ls-remote", str(tmp_path / "origin.git"),
+                                   "refs/heads/temp-finish-1"], text=True)
+    assert ref.strip().endswith("refs/heads/temp-finish-1")
     assert "temp-finish-1" in done.stdout and "ORPHAN" not in done.stdout, done.stdout
-    assert done.returncode != 0, done.stdout
+    assert done.returncode == 3, done.stdout
 
 
 def test_a_temp_branch_with_no_open_pr_is_still_deleted(tmp_path):
-    done, calls = _run(tmp_path, [], prs="", temp_branch="temp-finish-1")
-    deletes = [c for c in calls if c.startswith("api") and "DELETE" in c]
-    assert deletes and "temp-finish-1" in deletes[0], done.stdout
-    assert "ORPHAN (no open PR): temp-finish-1" in done.stdout
+    done, _ = _run(tmp_path, [], prs="", temp_branch="temp-finish-1")
+    assert done.returncode == 0, done.stderr
+    assert not subprocess.check_output(["git", "ls-remote", str(tmp_path / "origin.git"),
+                                        "refs/heads/temp-finish-1"], text=True)
+    assert "ORPHAN (merged, no open PR): temp-finish-1" in done.stdout
 
 
 # X-006: an unscoped root package (no slash after the ecosystem prefix) must get a stable key.
