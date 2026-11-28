@@ -2,7 +2,8 @@
 """github-board shared config (#146).
 
 Preferences: ${XDG_CONFIG_HOME:-~/.config}/github-board/config.json. Hand-editable; written
-only by `init`. Nothing falls back to built-in values when it is missing.
+only by `init`. For release focus, milestones.max_numbered_open is an integer >= 1.
+It defaults to 2 when the config or key is missing.
 
 Metadata cache: ${XDG_CACHE_HOME:-~/.cache}/github-board/<key>.json, one file per lookup with
 the time it was fetched and the key tuple it was stored under (see cache_key()). Entries are reused for 7 days. An empty lookup is never cached.
@@ -60,6 +61,7 @@ from typing import Any, Iterable, Optional
 
 VERSION = 1
 CACHE_MAX_AGE_DAYS = 7
+DEFAULT_MAX_NUMBERED_OPEN = 2
 SECTIONS = ("plan_week", "create_board")
 # The init command that writes each section; named when a required section is missing.
 SECTION_INIT = {"plan_week": "plan-week init", "create_board": "create-board init"}
@@ -81,6 +83,7 @@ REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 # A release milestone title or tag: vX.Y or vX.Y.Z, and the v is optional. It uses [0-9],
 # not \d, because \d also matches digits from other alphabets.
 VERSION_TITLE_RE = re.compile(r"^v?([0-9]+)\.([0-9]+)(?:\.([0-9]+))?$")
+NUMBERED_TITLE_RE = re.compile(r"^v?([0-9]+)\.([0-9]+)(?:\.([0-9]+))?(?=\s|\Z)")
 
 
 class ConfigError(Exception):
@@ -233,6 +236,8 @@ def _validate_milestones(ms: Any) -> None:
     p = "milestones"
     if not isinstance(ms, dict):
         raise ConfigError(f"{p} must be an object", p)
+    if "max_numbered_open" in ms:
+        _int(ms["max_numbered_open"], f"{p}.max_numbered_open", minimum=1)
     if "next_release" not in ms:
         return
     nr = ms["next_release"]
@@ -583,10 +588,20 @@ def newest_version_tag(repo: str) -> Optional[str]:
     return max(versions)[1] if versions else None
 
 
+def _gh_milestone_pages(repo: str) -> str:
+    return _gh_pages(f"repos/{repo}/milestones?state=all&per_page=100", "milestones", repo)
+
+
 def fetch_milestones(repo: str) -> list:
     """Every milestone of repo, all states, all pages. No --jq: gh applies it per page."""
-    return parse_milestone_pages(
-        _gh_pages(f"repos/{repo}/milestones?state=all&per_page=100", "milestones", repo), repo)
+    return parse_milestone_pages(_gh_milestone_pages(repo), repo)
+
+
+def fetch_milestone_rows(repo: str) -> list:
+    """Read every milestone with its description, issue counts, and due date."""
+    fields = ("title", "number", "state", "description", "open_issues", "closed_issues", "due_on")
+    return [{field: row.get(field) for field in fields}
+            for row in _parse_pages(_gh_milestone_pages(repo), "milestones", repo)]
 
 
 def load_milestones(repo: str, cache: Optional[str] = None) -> list:
@@ -612,6 +627,14 @@ def load_milestones(repo: str, cache: Optional[str] = None) -> list:
 
 def _version_key(title: Any) -> Optional[tuple]:
     m = VERSION_TITLE_RE.fullmatch(title) if isinstance(title, str) else None
+    if m is None:
+        return None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+
+
+def numbered_key(title: Any) -> Optional[tuple]:
+    """Return the version tuple for a title starting with a whitespace-delimited version."""
+    m = NUMBERED_TITLE_RE.match(title) if isinstance(title, str) else None
     if m is None:
         return None
     return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
@@ -658,6 +681,12 @@ def milestone_for_tag(milestones: list, tag: str) -> tuple:
         return ("skip", f"no milestone titled {exact}{' or ' + minor if minor else ''} for {tag}")
     names = ", ".join(f"{_out(m.get('title'))} #{m.get('number')}" for m in hits)
     return ("skip", f"ambiguous: {names} for {tag}")
+
+
+def max_numbered_open(cfg: Optional[dict]) -> int:
+    """Return the release-focus limit from validated config, or its default."""
+    milestones = (cfg or {}).get("milestones", {})
+    return milestones.get("max_numbered_open", DEFAULT_MAX_NUMBERED_OPEN)
 
 
 def configured_next_release(cfg: Optional[dict], repo: str) -> Optional[str]:

@@ -642,7 +642,7 @@ def test_a_tag_that_is_not_a_version_is_ignored(tmp_path):
 
 # ---- the skill lists step 0 ------------------------------------------------------------------
 
-@pytest.mark.parametrize("workflow,count", [("refocus", 7), ("audit-only", 4)])
+@pytest.mark.parametrize("workflow,count", [("refocus", 9), ("audit-only", 5)])
 def test_the_task_manifest_starts_with_the_release_check(workflow, count):
     r = subprocess.run(["bash", str(SCRIPTS / "task-manifest.sh"), workflow],
                        capture_output=True, text=True, timeout=30)
