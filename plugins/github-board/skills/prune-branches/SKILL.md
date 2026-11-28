@@ -27,10 +27,10 @@ Git Flow workflows and Dependabot generate many branches. After squash-merges, h
 
 Always show the user the `=== Plan ===` lines and get a yes before step 2. Never use a token unless the user has seen the plan it belongs to. If step 2 exits 4, show the new plan and ask again.
 
-The dry run prints the audit, then `=== Plan ===`. The first plan line is `repo <url>` (the repo's full URL, host included) and the second is `push <push url>` (from `git remote get-url --push origin`, with any `user[:pass]@` removed), so a token only works for the repo and push URL it was made for. If either lookup fails, the run exits 1 before the plan and names which one. One sorted line per action follows. The line formats are `local <branch> <sha>`, `remote <branch> <sha>`, `close <pr> superseded-by <newer>`, and `close <pr> tracked`. The last line is `Plan token: <token>`. Step 2 rebuilds the plan and applies it only if the token matches. A missing or different token prints the plan and changes no branch, PR or issue.
+The dry run prints the audit, then `=== Plan ===`. The first plan line is `repo <owner/name>`. The token also hashes the repo's raw remote config (`gh repo view` url, `remote.origin.url`, `remote.origin.pushurl`), which is never printed, so a token only works for the repo and remotes it was made for. If the repo url lookup fails, the run exits 1 before the plan. `--delete` needs one push URL: with more than one it exits 2 (`Refusing to delete: origin has more than one push URL.`) before any write, and the dry run warns. One sorted line per action follows. The line formats are `local <branch> <sha>`, `remote <branch> <sha>`, `close <pr> superseded-by <newer>`, and `close <pr> tracked`. The last line is `Plan token: <token>`. Step 2 rebuilds the plan and applies it only if the token matches. A missing or different token prints the plan and changes no branch, PR or issue.
 
 - `0` OK.
-- `2` Usage error. An argument is unknown or `--confirm` has no value.
+- `2` Usage error (an argument is unknown or `--confirm` has no value), or `--delete` with more than one push URL.
 - `3` A lookup failed. The affected branches were left alone. With `--delete`, the run still applies the planned actions and leaves the UNKNOWN branches alone.
 - `4` No token was provided or the plan changed.
 - `5` At least one planned action was not applied: a remote delete was refused or the branch moved, a PR close failed, or a local delete was skipped (for example the branch changed, is checked out in a worktree, or was not verified merged). A branch that is already gone is not a skip. 5 wins over 3.
@@ -39,12 +39,12 @@ The dry run prints the audit, then `=== Plan ===`. The first plan line is `repo 
 
 | Category | Detection Method | Deletion Strategy |
 |----------|-----------------|-------------------|
-| Local branches with remote `[gone]` | `git for-each-ref` where `%(upstream:track)` is `[gone]` | `git update-ref --no-deref -d <ref> <audited sha>` (fails if the branch moved, and never follows a symbolic ref). Needs the tip in `HEAD`, or a merged PR from the same repo whose head commit equals the local tip (checked with `gh pr list`). A branch is skipped when it is a symbolic ref (`SKIPPED local (symbolic ref)`), or in use by a worktree: checked out, named by a rebase in progress, or named by a bisect (`SKIPPED local (in use by a worktree)`, exit 5). The worktree list is read again for each branch. Otherwise skipped. |
+| Local branches with remote `[gone]` | `git for-each-ref` where `%(upstream:track)` is `[gone]` | `git branch -d` when the audited tip is in `HEAD`, or `git branch -D` when a merged PR from the same repo has a head commit equal to the audited tip (checked with `gh pr list`). The script re-reads the tip right before the delete and skips the branch if it moved. Git's own delete refuses a branch in use by a worktree, a rebase or a bisect: `SKIPPED local (git refused: <git's message>)`, exit 5. Otherwise skipped. |
 | Finished hotfix/release branches | `git merge-base --is-ancestor` against main | `git push --force-with-lease` on the audited SHA |
 | Orphan temp branches | Matches `temp-*` or `feature/temp-*` and has no open PR. The tip must be an ancestor of `origin/main` or `origin/develop`, or equal the `headRefOid` of a merged PR from the same repo (`isCrossRepository == false`). Otherwise the branch is reported as `KEPT (unmerged work, no open PR)`. A failed lookup reports `UNKNOWN`, leaves the branch alone, and exits 3. | `git push --force-with-lease` on the audited SHA |
 | Superseded Dependabot PRs | Same dep_key with older PR number | Close PR with comment. Dependabot normally deletes its own branch when its PR closes; the script does not delete it. |
 | Issue-tracked Dependabot PRs | Cross-reference PR with GitHub issues (from triage) | Close PR with issue reference comment |
-| Stale local tracking refs | N/A | The opening `git fetch --prune origin '+refs/heads/*:refs/remotes/origin/*'` prunes them in every mode, dry run included. A confirmed run fetches once more at the end. |
+| Stale local tracking refs | N/A | The opening `git fetch --prune` of origin prunes them in every mode, dry run included. It ignores the configured `remote.origin.fetch` and tags, and writes only `refs/remotes/origin/*`. A confirmed run fetches once more at the end. |
 
 For remote deletes, the script uses `git push --force-with-lease=refs/heads/<branch>:<audited sha> origin :refs/heads/<branch>`. A branch that moved since the audit is kept. The script closes superseded Dependabot PRs without `--delete-branch`. If a Dependabot branch is left after its PR closed, the next dry run does not list it (the script audits PRs, not their branches). Delete it by hand after checking it.
 
@@ -58,7 +58,7 @@ When a PR is squash-merged, the original commits don't appear in the target bran
 error: the branch 'feature/xyz' is not fully merged
 ```
 
-The script checks `gh pr list --state all --head <branch>`. It deletes the branch only if a merged PR is from the same repo (`isCrossRepository == false`) and its head commit equals the local tip. The delete is `git update-ref -d` on the audited SHA, so it fails if the branch moved. Otherwise, or if the lookup fails, the branch is skipped.
+The script checks `gh pr list --state all --head <branch>`. It deletes the branch only if a merged PR is from the same repo (`isCrossRepository == false`) and its head commit equals the local tip. The delete is `git branch -D`, after a check that the branch still sits at the audited SHA. Otherwise, or if the lookup fails, the branch is skipped.
 
 ### The script does not detect remote-only `feature/*` branches
 
