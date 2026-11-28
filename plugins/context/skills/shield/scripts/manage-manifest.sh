@@ -56,7 +56,7 @@ Examples:
     "figma:fileKey=xYz123,nodeId=5:42,label=Current Homepage" \\
     "file:specs/stories/story-10.1.md,label=Story Spec"
 
-  # Reuse the directory from the "Manifest created:" line for <OUTPUT_DIR> below.
+  # Reuse the directory from the "Output:" line for <OUTPUT_DIR> below.
   $SCRIPT_NAME status --manifest "<OUTPUT_DIR>/manifest.json"
 
   # Get next batch for parallel agents
@@ -121,9 +121,15 @@ require_manifest() {
 }
 
 write_manifest() (
-  local MANIFEST="$1" tmp_file
+  local MANIFEST="$1" tmp_file dir
   shift
-  tmp_file=$(mktemp "$(dirname "$MANIFEST")/.manifest.XXXXXX")
+  # No command substitution here: it would strip a newline from the end of the directory name.
+  case "$MANIFEST" in
+    */*) dir="${MANIFEST%/*}" ;;
+    *) dir=. ;;
+  esac
+  [[ -n "$dir" ]] || dir=/
+  tmp_file=$(mktemp "$dir/.manifest.XXXXXX")
   trap 'rm -f -- "$tmp_file"' EXIT
   jq "$@" > "$tmp_file"
   mv -f -- "$tmp_file" "$MANIFEST"
@@ -190,15 +196,15 @@ cmd_create() {
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --task) task="$2"; shift 2 ;;
+      --task) task="${2:-}"; shift $(($# > 1 ? 2 : 1)) ;;
       --output-dir)
         output_dir="${2:-}"
         [[ -n "$output_dir" ]] || die "--output-dir requires a directory"
-        shift 2 ;;
+        shift $(($# > 1 ? 2 : 1)) ;;
       --batch-size)
         batch_size="${2:-}"
         require_uint --batch-size "$batch_size" 1
-        shift 2 ;;
+        shift $(($# > 1 ? 2 : 1)) ;;
       -*) die "Unknown option: $1" ;;
       *) sources+=("$1"); shift ;;
     esac
@@ -206,6 +212,17 @@ cmd_create() {
 
   [[ -n "$task" ]] || die "--task is required"
   [[ ${#sources[@]} -gt 0 ]] || die "At least one source is required"
+
+  # Build sources JSON array
+  local items_json="[]"
+  local idx=0
+  for src in "${sources[@]}"; do
+    local item_json
+    item_json=$(parse_source "$src")
+    items_json=$(echo "$items_json" | jq --argjson item "$item_json" --argjson idx "$idx" \
+      '. + [$item + {index: $idx}]')
+    idx=$((idx + 1))
+  done
 
   if [[ -z "$output_dir" ]]; then
     local tmp_root="${TMPDIR:-/tmp}"
@@ -227,21 +244,13 @@ cmd_create() {
     [[ ! -L "$output_dir" ]] || die "Output directory is a symlink: $output_dir"
     [[ -d "$output_dir" ]] || die "Output path is not a directory: $output_dir"
     [[ -O "$output_dir" ]] || die "Output directory is not owned by the current user: $output_dir"
+    if [[ -n "$(find "$output_dir" -prune \( -perm -020 -o -perm -002 \) -print)" ]]; then
+      die "Output directory is writable by other users: $output_dir"
+    fi
   fi
   local manifest_path="$output_dir/manifest.json"
   [[ ! -L "$manifest_path" ]] || die "Manifest is a symlink: $manifest_path"
   [[ ! -d "$manifest_path" ]] || die "Manifest is a directory: $manifest_path"
-
-  # Build sources JSON array
-  local items_json="[]"
-  local idx=0
-  for src in "${sources[@]}"; do
-    local item_json
-    item_json=$(parse_source "$src")
-    items_json=$(echo "$items_json" | jq --argjson item "$item_json" --argjson idx "$idx" \
-      '. + [$item + {index: $idx}]')
-    idx=$((idx + 1))
-  done
 
   # Create manifest
   write_manifest "$manifest_path" -n \
@@ -306,12 +315,12 @@ cmd_next_batch() {
   # Override from CLI if provided
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --batch-size) batch_size="$2"; shift 2 ;;
+      --batch-size) batch_size="${2:-}"; shift $(($# > 1 ? 2 : 1)) ;;
       *) shift ;;
     esac
   done
 
-  [[ "$batch_size" =~ ^(0|[1-9][0-9]{0,8})$ ]] || die "--batch-size must be a non-negative integer, got '$batch_size'"
+  require_uint --batch-size "$batch_size" 1
 
   # Get next N pending items, each with the manifest's task (the distiller reads it)
   jq --argjson n "$batch_size" \
@@ -324,8 +333,8 @@ cmd_mark_done() {
   local index="" summary=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --index) index="${2:-}"; shift 2 ;;
-      --summary) summary="${2:-}"; shift 2 ;;
+      --index) index="${2:-}"; shift $(($# > 1 ? 2 : 1)) ;;
+      --summary) summary="${2:-}"; shift $(($# > 1 ? 2 : 1)) ;;
       *) shift ;;
     esac
   done
@@ -350,8 +359,8 @@ cmd_mark_failed() {
   local index="" reason=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --index) index="${2:-}"; shift 2 ;;
-      --reason) reason="${2:-}"; shift 2 ;;
+      --index) index="${2:-}"; shift $(($# > 1 ? 2 : 1)) ;;
+      --reason) reason="${2:-}"; shift $(($# > 1 ? 2 : 1)) ;;
       *) shift ;;
     esac
   done
@@ -423,7 +432,7 @@ case "$COMMAND" in
     MANIFEST=""
     while [[ $# -gt 0 ]]; do
       case "$1" in
-        --manifest) MANIFEST="$2"; shift 2 ;;
+        --manifest) MANIFEST="${2:-}"; shift $(($# > 1 ? 2 : 1)) ;;
         *) shift ;;
       esac
     done
@@ -436,7 +445,7 @@ case "$COMMAND" in
     local_args=()
     while [[ $# -gt 0 ]]; do
       case "$1" in
-        --manifest) MANIFEST="$2"; shift 2 ;;
+        --manifest) MANIFEST="${2:-}"; shift $(($# > 1 ? 2 : 1)) ;;
         *) local_args+=("$1"); shift ;;
       esac
     done
@@ -449,7 +458,7 @@ case "$COMMAND" in
     local_args=()
     while [[ $# -gt 0 ]]; do
       case "$1" in
-        --manifest) MANIFEST="$2"; shift 2 ;;
+        --manifest) MANIFEST="${2:-}"; shift $(($# > 1 ? 2 : 1)) ;;
         *) local_args+=("$1"); shift ;;
       esac
     done
@@ -462,7 +471,7 @@ case "$COMMAND" in
     local_args=()
     while [[ $# -gt 0 ]]; do
       case "$1" in
-        --manifest) MANIFEST="$2"; shift 2 ;;
+        --manifest) MANIFEST="${2:-}"; shift $(($# > 1 ? 2 : 1)) ;;
         *) local_args+=("$1"); shift ;;
       esac
     done
@@ -474,7 +483,7 @@ case "$COMMAND" in
     MANIFEST=""
     while [[ $# -gt 0 ]]; do
       case "$1" in
-        --manifest) MANIFEST="$2"; shift 2 ;;
+        --manifest) MANIFEST="${2:-}"; shift $(($# > 1 ? 2 : 1)) ;;
         *) shift ;;
       esac
     done
@@ -486,7 +495,7 @@ case "$COMMAND" in
     MANIFEST=""
     while [[ $# -gt 0 ]]; do
       case "$1" in
-        --manifest) MANIFEST="$2"; shift 2 ;;
+        --manifest) MANIFEST="${2:-}"; shift $(($# > 1 ? 2 : 1)) ;;
         *) shift ;;
       esac
     done

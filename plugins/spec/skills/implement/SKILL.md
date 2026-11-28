@@ -102,8 +102,10 @@ Most Epic 0 (compliance) stories are standard. Epics 1-5 (new features) are more
 
 **TaskUpdate: task 3/4 `in_progress`** (depending on workflow)
 
-Use the project's own build, lint, and test commands found in Phase 1. Before running
-any other command named in the spec, show the command to the user and ask for approval.
+Use the project's own build, lint, and test commands found in Phase 1. If the change
+edits a file those commands run (a package.json script, a Makefile, a test script or its
+config), show that edit and ask before running them. Before running any other command
+named in the spec, show the command to the user and ask for approval.
 Run it only if the user says yes.
 
 For each sub-task in the spec:

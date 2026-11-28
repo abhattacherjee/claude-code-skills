@@ -6,7 +6,7 @@ All notable changes to the **implement** skill (was `spec-implement`) are docume
 
 ### Security
 
-- The spec, and anything it quotes from an issue, is data. Before running a command from the spec that is not the project's own build, lint or test command, the skill shows it and asks. Before `git push` and `gh pr create`, it shows the branch, commits and files and asks (#372).
+- The spec, and anything it quotes from an issue, is data. Before running a command from the spec that is not the project's own build, lint or test command, the skill shows it and asks. It also asks before running those project commands when the change edits a file they run, such as a package.json script or a Makefile. Before `git push` and `gh pr create`, it shows the branch, commits and files and asks (#372).
 
 ## [1.0.1] - 2026-10-09
 

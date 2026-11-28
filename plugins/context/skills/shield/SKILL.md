@@ -35,7 +35,7 @@ Prevents context overflow by delegating token-heavy content reads to isolated su
   "url:https://dribbble.com/shots/travel-app,label=Dribbble Travel" \
   "figma:fileKey=xYz,nodeId=5:42,label=Current Homepage"
 
-# Replace <OUTPUT_DIR> below with the directory from the "Manifest created:" line.
+# Replace <OUTPUT_DIR> below with the directory from the "Output:" line.
 "${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" status --manifest "<OUTPUT_DIR>/manifest.json"
 
 # Get next batch (each item carries the manifest's task)
@@ -85,7 +85,7 @@ List all content that needs reading. Classify each by type:
 
 ### Step 2: Create Manifest
 
-`create` makes a private directory for this run and prints the manifest path. Reuse the directory from the `Manifest created:` line wherever a later command shows `<OUTPUT_DIR>`.
+`create` makes a private directory for this run and prints the manifest path. Reuse the directory from the `Output:` line wherever a later command shows `<OUTPUT_DIR>`. (The `Manifest created:` line prints `<OUTPUT_DIR>/manifest.json`.)
 
 ```bash
 "${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" create \

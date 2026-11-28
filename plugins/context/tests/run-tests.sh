@@ -127,7 +127,12 @@ dir_mode() {
 run_in "$PROJ" "$MM" create --task "Default directory" "file:a"
 check "create prints the generated manifest path" 0 '^Manifest created: .*/cs-[^/]+/manifest\.json$'
 run_in "$PROJ" TMPDIR="$TMP/" "$MM" create --task "Trailing slash" "file:a"
-check "a TMPDIR ending in / gives no // in the path" 0 '^Manifest created: [^ ]*[^/]/cs-[^/]+/manifest\.json$'
+printed_path="$(printf '%s\n' "$OUT" | sed -n 's/^Manifest created: //p')"
+if [[ "$printed_path" == "$TMP/cs-"*/manifest.json && "$printed_path" != *//* ]]; then
+  ok "a TMPDIR ending in / gives no // in the path"
+else
+  bad "a TMPDIR ending in / gives no // in the path" "$printed_path"
+fi
 run_in "$PROJ" "$MM" create --task "Default directory" "file:a"
 generated_manifest="$(printf '%s\n' "$OUT" | sed -n 's/^Manifest created: //p')"
 if [[ "$generated_manifest" == "$TMP"/cs-*/manifest.json && -f "$generated_manifest" && "$(dir_mode "${generated_manifest%/*}")" == 700 ]]; then
@@ -159,8 +164,13 @@ run_in "$PROJ" "$MM" status --manifest "$TMP/linked.json"
 check "status refuses a manifest symlink" 1
 
 for size in abc 0 08; do
+  cs_before="$(find "$TMP" -maxdepth 1 -name 'cs-*' | wc -l | tr -d ' ')"
   run_in "$PROJ" "$MM" create --task "Batch size" --output-dir "$TMP/invalid size" --batch-size "$size" "file:a"
   check "create refuses batch size '$size'" 1 "" "^ERROR: --batch-size must be an integer >= 1, got '$size'$"
+  [[ ! -e "$TMP/invalid size" ]] && ok "create with batch size '$size' does not make the --output-dir" || bad "create with batch size '$size' does not make the --output-dir" "$TMP/invalid size exists"
+  run_in "$PROJ" "$MM" create --task "Batch size" --batch-size "$size" "file:a"
+  cs_after="$(find "$TMP" -maxdepth 1 -name 'cs-*' | wc -l | tr -d ' ')"
+  [[ "$cs_before" == "$cs_after" ]] && ok "create with batch size '$size' makes no cs-* directory" || bad "create with batch size '$size' makes no cs-* directory" "before $cs_before, after $cs_after"
 done
 run_in "$PROJ" "$MM" create --task "Batch size" "file:a" --batch-size
 check "create reports a missing batch size" 1 "" "^ERROR: --batch-size must be an integer >= 1, got ''$"
@@ -192,6 +202,100 @@ for command in status next-batch; do
   run_in "$PROJ" "$MM" "$command" --manifest "$TMP/zero.json"
   check "$command refuses batchSize zero" 1 "" "^ERROR: batchSize must be an integer >= 1, got '0'$"
 done
+# --batch-size on next-batch uses the same check as create (>= 1).
+run_in "$PROJ" "$MM" next-batch --manifest "$M" --batch-size 0
+check "next-batch --batch-size 0 is refused" 1 "" "^ERROR: --batch-size must be an integer >= 1, got '0'$"
+# A missing option value reaches the script's own check, not a raw 'unbound variable'.
+run_in "$PROJ" "$MM" next-batch --manifest "$M" --batch-size
+check "next-batch --batch-size with no value gives the script's message" 1 "" "^ERROR: --batch-size must be an integer >= 1"
+run_in "$PROJ" "$MM" status --manifest
+check "status --manifest with no value gives the script's message" 1 "" "^ERROR: --manifest is required"
+run_in "$PROJ" "$MM" create --task
+check "create --task with no value gives the script's message" 1 "" "^ERROR: --task is required"
+
+# Manifest numeric fields: each bad value gets the field's own message.
+manifest_field_case() {
+  local label="$1" want="$2" file="$TMP/field.json"
+  run_in "$PROJ" "$MM" status --manifest "$file"
+  check "status refuses $label" 1 "" "^ERROR: batchSize must be an integer >= 1, got $want"
+}
+jq '.batchSize = null' "$M" > "$TMP/field.json"
+manifest_field_case "batchSize null" "'null'\$"
+jq 'del(.batchSize)' "$M" > "$TMP/field.json"
+manifest_field_case "batchSize missing" "'null'\$"
+jq '.batchSize = 3.5' "$M" > "$TMP/field.json"
+manifest_field_case "batchSize 3.5" "'3.5'\$"
+jq '.batchSize = 1' "$M" | sed 's/"batchSize": 1,/"batchSize": 1e3,/' > "$TMP/field.json"
+grep -q '"batchSize": 1e3,' "$TMP/field.json" && ok "fixture holds a raw 1e3" || bad "fixture holds a raw 1e3"
+manifest_field_case "batchSize 1e3" "'[^']*'\$"
+jq '.batchSize = 10000000000' "$M" > "$TMP/field.json"
+manifest_field_case "batchSize with too many digits" "'10000000000'\$"
+run_in "$PROJ" "$MM" create --task "Negative" --batch-size -1 "file:a"
+check "create --batch-size -1 is refused" 1 "" "^ERROR: --batch-size must be an integer >= 1, got '-1'$"
+
+# Every command refuses a symlinked --manifest and leaves the target alone.
+ln -sf "$M" "$TMP/sym.json"
+link_before="$(cksum < "$M")"
+run_in "$PROJ" "$MM" next-batch --manifest "$TMP/sym.json"
+check "next-batch refuses a symlinked manifest" 1 "" "^ERROR: Manifest is a symlink"
+run_in "$PROJ" "$MM" mark-done --manifest "$TMP/sym.json" --index 0 --summary x
+check "mark-done refuses a symlinked manifest" 1 "" "^ERROR: Manifest is a symlink"
+run_in "$PROJ" "$MM" mark-failed --manifest "$TMP/sym.json" --index 0 --reason x
+check "mark-failed refuses a symlinked manifest" 1 "" "^ERROR: Manifest is a symlink"
+run_in "$PROJ" "$MM" reset --manifest "$TMP/sym.json"
+check "reset refuses a symlinked manifest" 1 "" "^ERROR: Manifest is a symlink"
+run_in "$PROJ" "$MM" summaries --manifest "$TMP/sym.json"
+check "summaries refuses a symlinked manifest" 1 "" "^ERROR: Manifest is a symlink"
+[[ "$(cksum < "$M")" == "$link_before" ]] && ok "the symlink target is unchanged" || bad "the symlink target is unchanged" "target changed"
+
+# An existing output directory must be owned by the caller and not writable by others.
+if [[ "$(id -u)" == 0 ]]; then
+  ok "create refuses a directory owned by another user: skipped: running as root"
+else
+  run_in "$PROJ" "$MM" create --task "Not mine" --output-dir /usr "file:a"
+  check "create refuses /usr (owned by root)" 1 "" 'not owned by the current user'
+fi
+mkdir "$TMP/manifest dir"
+mkdir "$TMP/manifest dir/manifest.json"
+run_in "$PROJ" "$MM" create --task "Dir manifest" --output-dir "$TMP/manifest dir" "file:a"
+check "create refuses a manifest.json that is a directory" 1 "" 'Manifest is a directory'
+mkdir "$TMP/mode775" "$TMP/mode757" "$TMP/mode755"
+chmod 775 "$TMP/mode775"
+chmod 757 "$TMP/mode757"
+chmod 755 "$TMP/mode755"
+run_in "$PROJ" "$MM" create --task "Group writable" --output-dir "$TMP/mode775" "file:a"
+check "create refuses a group-writable output directory" 1 "" 'Output directory is writable by other users'
+run_in "$PROJ" "$MM" create --task "Other writable" --output-dir "$TMP/mode757" "file:a"
+check "create refuses an other-writable output directory" 1 "" 'Output directory is writable by other users'
+run_in "$PROJ" "$MM" create --task "Fine" --output-dir "$TMP/mode755" "file:a"
+check "create accepts a 755 output directory" 0 '^Manifest created:'
+
+# Two default runs get different directories.
+run_in "$PROJ" "$MM" create --task "One" "file:a"
+first_dir="$(printf '%s\n' "$OUT" | sed -n 's/^  Output:  //p')"
+run_in "$PROJ" "$MM" create --task "Two" "file:a"
+second_dir="$(printf '%s\n' "$OUT" | sed -n 's/^  Output:  //p')"
+[[ -n "$first_dir" && -n "$second_dir" && "$first_dir" != "$second_dir" ]] && ok "two default creates print different directories" || bad "two default creates print different directories" "$first_dir vs $second_dir"
+
+# A manifest given as a bare file name (the run directory is the cwd), and a directory name ending in a newline.
+mkdir "$TMP/bare"
+run_in "$PROJ" "$MM" create --task "Bare" --output-dir "$TMP/bare" "file:a"
+run_in "$TMP/bare" "$MM" mark-done --manifest manifest.json --index 0 --summary "bare ok"
+check "mark-done works on a bare manifest.json from its own directory" 0 'Marked done: \[0\]'
+nl_dir="$TMP/nl"$'\n'
+run_in "$PROJ" "$MM" create --task "Newline" --output-dir "$nl_dir" "file:a"
+check "create works in a directory whose name ends in a newline" 0 '^Manifest created:'
+[[ -f "$nl_dir/manifest.json" ]] && ok "manifest is written inside the newline-named directory" || bad "manifest is written inside the newline-named directory" "missing"
+
+# An invalid source leaves no directory behind.
+cs_before="$(find "$TMP" -maxdepth 1 -name 'cs-*' | wc -l | tr -d ' ')"
+run_in "$PROJ" "$MM" create --task x "ftp:bad"
+check "create with a bad source type exits 1" 1 "" "Unknown source type 'ftp'"
+cs_after="$(find "$TMP" -maxdepth 1 -name 'cs-*' | wc -l | tr -d ' ')"
+[[ "$cs_before" == "$cs_after" ]] && ok "a bad source leaves no new cs-* directory" || bad "a bad source leaves no new cs-* directory" "before $cs_before, after $cs_after"
+run_in "$PROJ" "$MM" create --task x --output-dir "$TMP/bad-source-dir" "ftp:bad"
+[[ ! -e "$TMP/bad-source-dir" ]] && ok "a bad source leaves no --output-dir" || bad "a bad source leaves no --output-dir" "exists"
+
 run_in "$PROJ" "$MM" status --manifest "$M"
 check "status: nothing done yet" 0 'Progress:   0/3 done \(3 pending, 0 failed\)'
 check "status says IN PROGRESS" 0 'STATUS: IN PROGRESS — 3 items remaining'
@@ -217,7 +321,7 @@ for badidx in 5 -1 abc 1.5 08 09 010 00 99999999999999999999; do
   [[ "$(cksum < "$M")" == "$before" ]] && ok "mark-done --index '$badidx' leaves manifest.json byte-identical" || bad "mark-done --index '$badidx' leaves manifest.json byte-identical" "manifest changed"
 done
 run_in "$PROJ" "$MM" next-batch --manifest "$M" --batch-size 08
-check "next-batch --batch-size 08 exits non-zero with a message" nonzero "" '--batch-size must be a non-negative integer'
+check "next-batch --batch-size 08 exits non-zero with a message" nonzero "" "--batch-size must be an integer >= 1, got '08'"
 run_in "$PROJ" "$MM" mark-done --manifest "$M" --index "" --summary "x"
 check "mark-done --index '' exits non-zero with a message" nonzero "" '--index is required'
 run_in "$PROJ" "$MM" mark-failed --manifest "$M" --index 3 --reason "x"
