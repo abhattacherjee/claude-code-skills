@@ -114,13 +114,10 @@ def _gone_branch(tmp_path, repo):
 
 
 def _hidden_block(repo):
-    """The raw remote config the token covers besides the printed plan (same layout as the script)."""
-    def cfg(key):
-        done = subprocess.run(["git", "config", "--get-all", key], cwd=repo, capture_output=True,
-                              text=True)
-        return done.stdout.rstrip("\n")
-    return (f"gh-url\nhttps://github.com/octo/app\nremote.origin.url\n{cfg('remote.origin.url')}\n"
-            f"remote.origin.pushurl\n{cfg('remote.origin.pushurl')}\n")
+    """The raw resolved push URLs the token covers besides the printed plan (same layout as the script)."""
+    done = subprocess.run(["git", "remote", "get-url", "--push", "--all", "origin"], cwd=repo,
+                          capture_output=True, text=True, check=True)
+    return f"gh-url\nhttps://github.com/octo/app\npush-urls\n{done.stdout.rstrip(chr(10))}\n"
 
 
 def _flags(tmp_path):
@@ -512,7 +509,7 @@ def test_token_hashes_the_exact_sorted_action_lines(tmp_path):
     git_log = tmp_path / "git.log"
     env["GIT_CALL_LOG"] = str(git_log)
     _wrap_git(tmp_path, 'echo "$*" >> "$GIT_CALL_LOG"')
-    lines = (f"repo octo/app\nclose 10 tracked\nclose 8 superseded-by 10\nlocal feat {local}\n"
+    lines = (f"repo octo/app\npush {tmp_path / 'origin.git'}\nclose 10 tracked\nclose 8 superseded-by 10\nlocal feat {local}\n"
              f"remote release/r {main}\nremote temp-x|y {main}\n")
     token = subprocess.check_output(["git", "hash-object", "--stdin"],
                                     input=lines + _hidden_block(repo), text=True, cwd=repo).strip()
@@ -585,8 +582,9 @@ def test_the_token_is_bound_to_the_repo(tmp_path):
     app, _ = _run(tmp_path, repo, dry_run=True, PRS=_TWO_PRS)
     other, _ = _run(tmp_path, repo, dry_run=True, PRS=_TWO_PRS, REPO_NAME="octo/other")
     assert _token(app) and _token(other) and _token(app) != _token(other)
-    assert "=== Plan ===\nrepo octo/app\nclose 1 superseded-by 2\n" in app.stdout
-    assert "=== Plan ===\nrepo octo/other\nclose 1 superseded-by 2\n" in other.stdout
+    push = f"push {tmp_path / 'origin.git'}\n"
+    assert f"=== Plan ===\nrepo octo/app\n{push}close 1 superseded-by 2\n" in app.stdout
+    assert f"=== Plan ===\nrepo octo/other\n{push}close 1 superseded-by 2\n" in other.stdout
     done, calls = _run(tmp_path, repo, token=_token(app), PRS=_TWO_PRS, REPO_NAME="octo/other")
     assert done.returncode == 4, done.stdout + done.stderr
     assert not any(c.startswith("pr close") for c in calls)
@@ -606,7 +604,7 @@ def test_the_plan_lists_branches_in_c_order_whatever_the_locale(tmp_path):
     _git("push", "-q", "origin", "main:temp-B", "main:temp-a", cwd=repo)
     main = _git("rev-parse", "main", cwd=repo)
     dry, _ = _run(tmp_path, repo, dry_run=True, LC_ALL="en_US.UTF-8")
-    plan = f"repo octo/app\nremote temp-B {main}\nremote temp-a {main}\n"
+    plan = f"repo octo/app\npush {tmp_path / 'origin.git'}\nremote temp-B {main}\nremote temp-a {main}\n"
     assert f"=== Plan ===\n{plan}" in dry.stdout
     expected = subprocess.check_output(["git", "hash-object", "--stdin"],
                                        input=plan + _hidden_block(repo), text=True, cwd=repo).strip()
@@ -769,6 +767,11 @@ def test_every_fetch_ignores_the_configured_refmap_and_tags(tmp_path):
     assert _git("for-each-ref", "refs/heads/mirror", cwd=repo) == ""
     assert _git("tag", "--list", cwd=repo) == ""
     assert _git("rev-parse", "refs/remotes/origin/temp-x", cwd=repo) == _git("rev-parse", "main", cwd=repo)
+    # A confirmed run also fetches once more at the end: it must keep to the same rules.
+    done, _ = _run(tmp_path, repo)
+    assert done.returncode == 0 and "Deleted remote: temp-x" in done.stdout, done.stdout + done.stderr
+    assert _git("for-each-ref", "refs/heads/mirror", cwd=repo) == ""
+    assert _git("tag", "--list", cwd=repo) == ""
 
 
 def test_a_refused_push_shows_what_git_wrote_to_stdout_too(tmp_path):
@@ -794,18 +797,104 @@ def test_a_change_to_the_push_url_changes_the_token_and_no_credential_is_shown(t
     assert _token(third) not in (_token(plain), _token(other))
     for run in (other, third):
         assert "s3cret" not in run.stdout + run.stderr and "bob" not in run.stdout + run.stderr
-        assert "example.invalid" not in run.stdout + run.stderr
+        assert "push https://example.invalid/octo/app" in run.stdout
 
 
 def test_a_credential_in_the_url_is_not_shown_by_a_confirmed_run(tmp_path):
     repo = _setup(tmp_path)
-    _git("remote", "set-url", "--push", "origin", "https://bob:s3cret@example.invalid/octo/app.git",
-         cwd=repo)
+    url = "https://bob:s3cret@example.invalid/octo/app.git"
+    _git("remote", "set-url", "--push", "origin", url, cwd=repo)
     _git("push", "-q", "--no-verify", str(tmp_path / "origin.git"), "main:refs/heads/release/r",
          cwd=repo)
-    done, _ = _run(tmp_path, repo, GIT_TERMINAL_PROMPT="0")
+    # A failing push whose stderr holds the raw URL, as git prints it on a network error.
+    _wrap_git(tmp_path, f'[ "$1" = push ] && {{ echo "fatal: unable to access \'{url}\': boom" >&2; exit 1; }}')
+    done, _ = _run(tmp_path, repo)
     assert "s3cret" not in done.stdout + done.stderr, done.stdout + done.stderr
     assert "SKIPPED remote (push refused): release/r" in done.stdout
+    assert "fatal: unable to access 'https://example.invalid/octo/app.git'" in done.stdout
+
+
+def test_a_push_insteadof_rewrite_changes_the_token_and_the_push_line(tmp_path):
+    repo = _setup(tmp_path)
+    _git("push", "-q", "origin", "main:temp-x", cwd=repo)
+    plain, _ = _run(tmp_path, repo, dry_run=True)
+    other = tmp_path / "other.git"
+    _git("config", f"url.{other}.pushInsteadOf", str(tmp_path / "origin.git"), cwd=repo)
+    rewritten, _ = _run(tmp_path, repo, dry_run=True)
+    assert _token(plain) and _token(rewritten) and _token(plain) != _token(rewritten)
+    assert f"push {other}\n" in rewritten.stdout
+    assert f"push {tmp_path / 'origin.git'}\n" not in rewritten.stdout
+
+
+def test_an_empty_pushurl_resets_the_list_before_the_push_urls_are_counted(tmp_path):
+    repo = _setup(tmp_path)
+    _git("push", "-q", "origin", "main:temp-x", cwd=repo)
+    origin = str(tmp_path / "origin.git")
+    # Git forgets the first pushurl at the empty one: only the last one stays.
+    for value in (str(tmp_path / "old.git"), "", origin):
+        _git("config", "--add", "remote.origin.pushurl", value, cwd=repo)
+    dry, _ = _run(tmp_path, repo, dry_run=True)
+    assert "more than one push URL" not in dry.stdout
+    done, _ = _run(tmp_path, repo, token=_token(dry))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _origin_tip(tmp_path, "temp-x") is None
+    # Two urls after the reset: --delete refuses.
+    _git("push", "-q", "origin", "main:temp-y", cwd=repo)
+    _git("config", "--add", "remote.origin.pushurl", str(tmp_path / "mirror.git"), cwd=repo)
+    warned, _ = _run(tmp_path, repo, dry_run=True)
+    assert "WARN: origin has more than one push URL; --delete will refuse." in warned.stdout
+    refused, _ = _run(tmp_path, repo, token=_token(warned))
+    assert refused.returncode == 2, refused.stdout + refused.stderr
+    assert _origin_tip(tmp_path, "temp-y") == _git("rev-parse", "main", cwd=repo)
+
+
+@pytest.mark.parametrize("url, shown", [
+    ("https://bob:s3cret@example.invalid/octo/app.git", "https://example.invalid/octo/app.git"),
+    ("ssh://bob:s3cret@example.invalid/octo/app.git", "ssh://example.invalid/octo/app.git"),
+    ("bob:s3cret@example.invalid:octo/app.git", "bob@example.invalid:octo/app.git"),
+    ("git@example.invalid:octo/app.git", "git@example.invalid:octo/app.git"),
+])
+def test_the_printed_plan_never_holds_a_password_from_a_push_url(tmp_path, url, shown):
+    repo = _setup(tmp_path)
+    _git("push", "-q", "origin", "main:temp-x", cwd=repo)
+    _git("remote", "set-url", "--push", "origin", url, cwd=repo)
+    dry, _ = _run(tmp_path, repo, dry_run=True)
+    assert "s3cret" not in dry.stdout + dry.stderr
+    assert dry.stdout.split("=== Plan ===\n")[1].splitlines()[:2] == ["repo octo/app", f"push {shown}"]
+
+
+def test_an_unreadable_push_url_exits_1_before_the_plan(tmp_path):
+    repo = _setup(tmp_path)
+    _git("push", "-q", "origin", "main:temp-x", cwd=repo)
+    _wrap_git(tmp_path, '[ "$1" = remote ] && exit 1')
+    done, _ = _run(tmp_path, repo, dry_run=True)
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "ERROR: Could not read origin's push URLs. Nothing was changed." in done.stderr
+    assert "=== Plan ===" not in done.stdout and not _token(done)
+
+
+def test_the_fetches_leave_fetch_head_alone(tmp_path):
+    repo = _setup(tmp_path)
+    _git("push", "-q", "origin", "main:temp-x", cwd=repo)
+    fetch_head = repo / ".git" / "FETCH_HEAD"
+    fetch_head.write_text("sentinel\n")
+    os.utime(fetch_head, (1_000_000_000, 1_000_000_000))
+    dry, _ = _run(tmp_path, repo, dry_run=True)
+    assert "remote temp-x " in dry.stdout
+    done, _ = _run(tmp_path, repo)  # a confirmed run also fetches again at the end
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert fetch_head.read_text() == "sentinel\n"
+    assert fetch_head.stat().st_mtime == 1_000_000_000
+
+
+def test_a_local_branch_gone_before_the_pr_lookup_is_not_an_error(tmp_path):
+    repo = _setup(tmp_path)
+    _gone_branch(tmp_path, repo)  # not in HEAD, so the merge-base check fails and the PR lookup would run
+    _wrap_git(tmp_path, '[ "$1" = merge-base ] && "$REAL_GIT" update-ref -d refs/heads/feat')
+    done, _ = _run(tmp_path, repo, ALL_RC="1")  # a PR lookup would fail
+    assert "Already gone: feat" in done.stdout, done.stdout + done.stderr
+    assert "could not look up the PR" not in done.stderr
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 def test_two_push_urls_make_delete_exit_2_and_change_nothing(tmp_path):

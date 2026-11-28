@@ -87,20 +87,13 @@ GH_URL=$(gh repo view --json url -q '.url' 2>/dev/null) && [[ -n "$GH_URL" ]] ||
   echo "ERROR: Could not read the repo url (gh repo view --json url). Nothing was changed." >&2
   exit 1
 }
-git_config_all() {
-  local rc=0
-  git config --get-all "$1" 2>/dev/null || rc=$?
-  [[ $rc -le 1 ]]  # 1 = key not set
-}
-ORIGIN_URLS=$(git_config_all remote.origin.url) && ORIGIN_PUSHURLS=$(git_config_all remote.origin.pushurl) || {
-  echo "ERROR: Could not read the remote config (git config remote.origin). Nothing was changed." >&2
+# git resolves insteadOf / pushInsteadOf rewrites and an empty pushurl reset. A push goes to every
+# line it prints. The raw list goes into the token and is never printed (a URL can hold credentials).
+PUSH_URLS=$(git remote get-url --push --all origin 2>/dev/null) || {
+  echo "ERROR: Could not read origin's push URLs. Nothing was changed." >&2
   exit 1
 }
-# A push goes to every push URL. With no pushurl it goes to every url (normally one).
-PUSH_COUNT=1
-PUSH_LIST=$ORIGIN_PUSHURLS
-[[ -n "$PUSH_LIST" ]] || PUSH_LIST=$ORIGIN_URLS
-[[ -z "$PUSH_LIST" ]] || PUSH_COUNT=$(printf '%s\n' "$PUSH_LIST" | wc -l | tr -d ' ')
+PUSH_COUNT=$(printf '%s\n' "$PUSH_URLS" | grep -c . || true)
 # Who may write a tracking issue: the repo owner, plus the logins in the optional config list
 # prune_branches.tracking_issue_authors (e.g. a triage bot). No config means owner only. A
 # bot is never trusted just for being a bot: any installed GitHub App can open issues.
@@ -157,7 +150,8 @@ fetch_ok=false
 # git's own switches keep the fetch to refs/remotes/origin/*: --refmap= ignores the configured
 # remote.origin.fetch, and no tags are written.
 audit_fetch() {
-  git -c fetch.pruneTags=false fetch --no-tags --refmap= --prune origin '+refs/heads/*:refs/remotes/origin/*'
+  git -c fetch.pruneTags=false fetch --no-tags --no-recurse-submodules --no-write-fetch-head \
+    --refmap= --prune origin '+refs/heads/*:refs/remotes/origin/*'
 }
 if audit_fetch &>/dev/null; then
   fetch_ok=true
@@ -459,12 +453,14 @@ fi
 # The first line names the repo. The token hashes the plan plus the raw remote config (not printed).
 {
   printf 'repo %s\n' "$REPO"
+  # Show where a push goes, with any user[:password]@ part removed.
+  printf '%s\n' "$PUSH_URLS" | grep . \
+    | sed -E 's#(://)[^/@]*@#\1#; s#^([^/@:]+):[^/@]*@#\1@#' | sed 's/^/push /' || true
   LC_ALL=C sort "$TMPDIR_CLEANUP/actions"
 } > "$TMPDIR_CLEANUP/plan"
 token=$({
   cat "$TMPDIR_CLEANUP/plan"
-  printf 'gh-url\n%s\nremote.origin.url\n%s\nremote.origin.pushurl\n%s\n' \
-    "$GH_URL" "$ORIGIN_URLS" "$ORIGIN_PUSHURLS"
+  printf 'gh-url\n%s\npush-urls\n%s\n' "$GH_URL" "$PUSH_URLS"
 } | git hash-object --stdin)
 echo "=== Plan ==="
 cat "$TMPDIR_CLEANUP/plan"
@@ -511,6 +507,15 @@ for entry in ${DELETE_LOCAL[@]+"${DELETE_LOCAL[@]}"}; do
     delete_flag=-d
     done_msg="Deleted local"
   else
+    # Read the tip before the PR lookup: a branch deleted or moved since the audit needs no lookup.
+    if ! tip=$(git rev-parse --verify -q "refs/heads/$branch"); then
+      report_missing_branch "$branch"
+      continue
+    elif [[ "$tip" != "$sha" ]]; then
+      echo "  SKIPPED local (changed since the audit): $branch" >&2
+      FINAL_RC=5
+      continue
+    fi
     if ! merged_oids=$(merged_pr_heads "$branch" 2>/dev/null); then
       echo "  SKIPPED local (could not look up the PR): $branch" >&2
       FINAL_RC=5
