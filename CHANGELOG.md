@@ -7,6 +7,10 @@ Format: Monorepo-level events only. For per-skill change details, see `plugins/<
 
 ## [Unreleased]
 
+### Added
+
+- **CI: Dependabot keeps the GitHub Actions in `.github/workflows/` up to date (#356).** New `.github/dependabot.yml` opens one grouped weekly PR against `develop`, labelled `dependencies`. Dependabot alerts and security updates are now on for the repo.
+
 ## [4.4.0] - 2026-11-28
 
 ### Changed
