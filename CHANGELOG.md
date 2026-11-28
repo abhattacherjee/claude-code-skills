@@ -13,6 +13,7 @@ Format: Monorepo-level events only. For per-skill change details, see `plugins/<
 
 ### Security
 
+- Publishing now stops before writing output if a plugin, skill, command or agent name in `plugin-manifest.json` is empty, is `.` or `..`, or contains `/` or a control character. The error names the manifest and field. `--skills` and `--add` names that are `.` or `..` or contain `/` or a control character are refused the same way (#94).
 - **CI: workflow actions are pinned to commit SHAs, and the workflow token is read-only (#358).** `validate-skill.yml` pins `actions/checkout` (v4.4.0) and `actions/setup-python` (v5.6.0) by SHA and sets `permissions: contents: read`. New `SECURITY.md` asks for private vulnerability reports.
 
 ## [4.4.0] - 2026-11-28
