@@ -17,7 +17,8 @@ the Red Flags list in SKILL.md.
   reports nothing" and "hardcoded empty" produce the same green. (Downstream side effects can
   sometimes tell them apart — assert on what the code was supposed to *write*, not only on what it
   reported.) Require both directions for any detector or guard, and prefer proving it by mutation —
-  patch the guard to `false &&`, confirm the suite goes red — over inspection. **Fixture
+  patch the guard to `false &&`, confirm the suite goes red — over inspection. A reviewer with no
+  shell names the mutation and the test it should turn red; whoever has a shell runs it. **Fixture
   reachability is a third axis, independent of both:** a fixture that cannot reach the failing half
   yields a green assertion over an uncovered path, so check that each assertion's fixture can
   actually express the failure, not merely that the assertion exists.

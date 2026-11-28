@@ -1099,6 +1099,7 @@ cat > "$PREPARE_FIXTURE_DIR/objentry-plugin/fixture-agent.md" <<'EOF'
 ---
 name: fixture-agent
 description: Throwaway fixture agent, object-form. Use when: testing.
+tools: Read
 ---
 
 Fixture agent body.
@@ -3690,6 +3691,7 @@ cat > "$SKILLS_HOME_GOODMANIFEST_FIXTURE/goodmanifest-skill/agents-src/control-a
 ---
 name: control-agent
 description: Throwaway fixture agent — proves a well-formed agents[] entry is still copied (#73, harness defect 14 positive control). Use when: testing.
+tools: Read
 ---
 
 GOODMANIFEST-AGENT-MARKER

@@ -1,6 +1,7 @@
 ---
 name: product-video-narrator
 description: "Generates TTS voiceover audio for product videos using OpenAI or macOS voices. NOT user-invocable — spawned by the produce skill (demo-video:produce)."
+tools: Read, Write, Bash
 model: sonnet
 ---
 

@@ -2,6 +2,12 @@
 
 All notable changes to the **publish** skill (was `skill-publishing`) are documented here.
 
+## [1.3.2] - 2026-11-28
+
+### Changed
+
+- `validate-plugin.sh` now requires a non-empty `tools:` line (not `*`) in every agent's frontmatter, in any YAML form: an indented or unindented list, quotes, brackets, YAML tags or anchors, or a trailing comment (#361).
+
 ## [1.3.1] - 2026-11-28
 
 ### Security

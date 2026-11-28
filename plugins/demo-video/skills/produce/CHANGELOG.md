@@ -2,6 +2,12 @@
 
 All notable changes to the **produce** skill (was `product-video-creation`) are documented here.
 
+## [1.1.0] - 2026-11-28
+
+### Changed
+
+- No change to this skill. Its version follows the `demo-video` plugin version: every agent in the plugin now declares its tools (#361).
+
 ## [1.0.2] - 2026-10-09
 
 ### Changed
