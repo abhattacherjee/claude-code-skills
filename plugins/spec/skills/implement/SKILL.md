@@ -233,6 +233,8 @@ Run the target project's build and lint commands (discovered in Phase 1; `npm ru
 2. **Push and create PR:**
    Show the user the branch, the commits, and the changed files. Ask before running
    `git push` and `gh pr create`. Push and open the PR only if the user says yes.
+   Ask even when the user's first request said to open a PR: they have not seen these
+   commits yet. In a session with no way to ask, stop here and report.
 
    ```bash
    git push -u origin feature/<story-slug>

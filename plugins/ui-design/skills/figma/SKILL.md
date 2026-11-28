@@ -212,7 +212,8 @@ AskUserQuestion({
 **Implementation:** Write code that matches the design. Use `get_design_context` output as a reference — adapt to the project's actual stack, components, and conventions. Verify with screenshots side-by-side.
 
 For **Implement directly** and **All three**, ask the user before running any command
-taken from the design. Ask the user before any push.
+taken from the design. Ask the user before any push, even when their first request
+asked for one, since they have not seen the changes yet.
 
 **Verification:** After implementation, compare rendered output against the Figma screenshots using browser DevTools or Playwright screenshots.
 
