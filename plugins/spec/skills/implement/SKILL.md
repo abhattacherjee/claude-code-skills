@@ -146,7 +146,7 @@ If any new DS component was added to `packages/design-system/src/components.tsx`
 
 **TaskUpdate: task 4/6 `in_progress`**
 
-Run the target project's build and lint commands (discovered in Phase 1; `npm run build` / `npm run lint` on a typical npm project). Both must pass with zero errors. If either fails:
+Run the target project's build and lint commands (discovered in Phase 1; `npm run build` / `npm run lint` on a typical npm project). If the change edited a file these commands run, ask the user before running them (the Phase 4 rule). Both must pass with zero errors. If either fails:
 - Read the error output
 - Fix the issue
 - Re-run until clean
@@ -167,7 +167,7 @@ Run the target project's build and lint commands (discovered in Phase 1; `npm ru
    ```
 3. Criteria needing manual browser verification: mark with ⏳ and add to PR test plan
 
-**6b. Execute test plan** — walk through the spec's Test Plan section. For each item:
+**6b. Execute test plan** — walk through the spec's Test Plan section. If the change edited a file the test commands run, ask the user before running them (the Phase 4 rule). For each item:
 
 1. Run the verification (grep, build, lint, or note as browser-only)
 2. **Edit the spec file** to check off each test plan item:

@@ -225,11 +225,16 @@ jq 'del(.batchSize)' "$M" > "$TMP/field.json"
 manifest_field_case "batchSize missing" "'null'\$"
 jq '.batchSize = 3.5' "$M" > "$TMP/field.json"
 manifest_field_case "batchSize 3.5" "'3.5'\$"
-jq '.batchSize = 1' "$M" | sed 's/"batchSize": 1,/"batchSize": 1e3,/' > "$TMP/field.json"
-grep -q '"batchSize": 1e3,' "$TMP/field.json" && ok "fixture holds a raw 1e3" || bad "fixture holds a raw 1e3"
-manifest_field_case "batchSize 1e3" "'[^']*'\$"
+# JSON number spellings such as 1e3 or 3.0 are left out: jq versions print them differently, and a whole number is valid either way.
+jq '.batchSize = ""' "$M" > "$TMP/field.json"
+manifest_field_case "batchSize empty string" "''\$"
 jq '.batchSize = 10000000000' "$M" > "$TMP/field.json"
 manifest_field_case "batchSize with too many digits" "'10000000000'\$"
+for bs in " 3" "3 " "+3" "0x10"; do
+  want_bs="${bs//+/[+]}"
+  run_in "$PROJ" "$MM" create --task "Spelling" --output-dir "$TMP/spelling" --batch-size "$bs" "file:a"
+  check "create refuses --batch-size '$bs'" 1 "" "^ERROR: --batch-size must be an integer >= 1, got '$want_bs'\$"
+done
 run_in "$PROJ" "$MM" create --task "Negative" --batch-size -1 "file:a"
 check "create --batch-size -1 is refused" 1 "" "^ERROR: --batch-size must be an integer >= 1, got '-1'$"
 
@@ -270,6 +275,22 @@ check "create refuses an other-writable output directory" 1 "" 'Output directory
 run_in "$PROJ" "$MM" create --task "Fine" --output-dir "$TMP/mode755" "file:a"
 check "create accepts a 755 output directory" 0 '^Manifest created:'
 
+# Output directory names that find would read as an option or expression.
+mkdir "$TMP/probe"
+mkdir "$TMP/probe/!" "$TMP/probe/-x" "$TMP/probe/ok!"
+chmod 777 "$TMP/probe/!" "$TMP/probe/-x"
+chmod 755 "$TMP/probe/ok!"
+run_in "$TMP/probe" "$MM" create --task "Bang" --output-dir '!' "file:a"
+check "create refuses a 777 output directory named !" 1 "" "^ERROR: Output directory is writable by other users: !\$"
+run_in "$TMP/probe" "$MM" create --task "Dash" --output-dir -x "file:a"
+check "create refuses a 777 output directory named -x" 1 "" "^ERROR: Output directory is writable by other users: -x\$"
+run_in "$TMP/probe" "$MM" create --task "Fine bang" --output-dir 'ok!' "file:a"
+check "create accepts a 755 output directory named ok!" 0 '^Manifest created:'
+mkdir "$TMP/probe/!!"
+chmod 755 "$TMP/probe/!!"
+run_in "$TMP/probe" "$MM" create --task "Fine bang" --output-dir '!!' "file:a"
+check "create accepts a 755 output directory named !!" 0 '^Manifest created:'
+
 # Two default runs get different directories.
 run_in "$PROJ" "$MM" create --task "One" "file:a"
 first_dir="$(printf '%s\n' "$OUT" | sed -n 's/^  Output:  //p')"
@@ -282,6 +303,8 @@ mkdir "$TMP/bare"
 run_in "$PROJ" "$MM" create --task "Bare" --output-dir "$TMP/bare" "file:a"
 run_in "$TMP/bare" "$MM" mark-done --manifest manifest.json --index 0 --summary "bare ok"
 check "mark-done works on a bare manifest.json from its own directory" 0 'Marked done: \[0\]'
+[[ "$(jq -r '.sources[0].status' "$TMP/bare/manifest.json")" == done ]] && ok "bare mark-done sets sources[0].status to done" || bad "bare mark-done sets sources[0].status to done" "$(jq -c '.sources[0]' "$TMP/bare/manifest.json")"
+[[ "$(jq -r '.sources[0].summary' "$TMP/bare/manifest.json")" == "bare ok" ]] && ok "bare mark-done stores the summary" || bad "bare mark-done stores the summary" "$(jq -c '.sources[0]' "$TMP/bare/manifest.json")"
 nl_dir="$TMP/nl"$'\n'
 run_in "$PROJ" "$MM" create --task "Newline" --output-dir "$nl_dir" "file:a"
 check "create works in a directory whose name ends in a newline" 0 '^Manifest created:'

@@ -244,9 +244,14 @@ cmd_create() {
     [[ ! -L "$output_dir" ]] || die "Output directory is a symlink: $output_dir"
     [[ -d "$output_dir" ]] || die "Output path is not a directory: $output_dir"
     [[ -O "$output_dir" ]] || die "Output directory is not owned by the current user: $output_dir"
-    if [[ -n "$(find "$output_dir" -prune \( -perm -020 -o -perm -002 \) -print)" ]]; then
-      die "Output directory is writable by other users: $output_dir"
+    # find reads a leading "-" or "!" as an option or expression, so give it a ./ path.
+    local hits
+    local probe="$output_dir"
+    [[ "$probe" == /* ]] || probe="./$probe"
+    if ! hits=$(find "$probe" -prune \( -perm -020 -o -perm -002 \) -print); then
+      die "Cannot check the permissions of the output directory: $output_dir"
     fi
+    [[ -z "$hits" ]] || die "Output directory is writable by other users: $output_dir"
   fi
   local manifest_path="$output_dir/manifest.json"
   [[ ! -L "$manifest_path" ]] || die "Manifest is a symlink: $manifest_path"
