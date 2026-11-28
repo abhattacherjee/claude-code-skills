@@ -6,7 +6,7 @@ All notable changes to the **skill-kit** plugin are documented here.
 
 ### Security
 
-- `publish` 1.3.1: `sync-monorepo.sh` and `prepare-plugin.sh` stop before they write anything when a plugin, skill, command or agent name in `plugin-manifest.json`, or a `--skills` / `--add` name, is empty, `.` or `..`, or contains `/` or a control character. The error names the manifest and the field (#94).
+- `publish` 1.3.1: `sync-monorepo.sh` and `prepare-plugin.sh` stop before they write anything when a plugin, skill, command or agent name in `plugin-manifest.json` is empty, `.` or `..`, or contains `/` or a control character, or when a `--skills` / `--add` name is `.` or `..` or contains `/` or a control character. The error names the manifest and the field (#94).
 
 ## [1.3.0] - 2026-10-09
 

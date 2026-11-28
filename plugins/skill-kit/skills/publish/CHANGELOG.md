@@ -6,7 +6,7 @@ All notable changes to the **publish** skill (was `skill-publishing`) are docume
 
 ### Security
 
-- A plugin, skill, command or agent name in `plugin-manifest.json` must be a single path component. An empty name, `.`, `..`, a slash or a control character stops the run before it writes output. The error identifies the manifest and field. Sync checks names supplied with `--skills` and `--add` before writing, too (#94).
+- A plugin, skill, command or agent name in `plugin-manifest.json` must be a single path component. An empty name, `.`, `..`, a slash or a control character stops the run before it writes output. The error identifies the manifest and field. Sync also refuses a `--skills` or `--add` name that is `.` or `..` or contains `/` or a control character, before writing (#94).
 
 ## [1.3.0] - 2026-10-09
 

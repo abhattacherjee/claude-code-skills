@@ -1002,7 +1002,9 @@ manifest_name_errors() {
     if length == 1 and (.[0] | type) == "object" then .[0]
     else error("expected one manifest object") end
     | (["name", .name], names("skills"), names("commands"), names("agents"))
-    | [.[0], (.[1] | type), (.[1] | tojson)] | join("\t")
+    | [.[0],
+       (.[1] | if type == "string" and (explode | any(. == 0)) then "nul" else type end),
+       (.[1] | tojson)] | join("\t")
   ' "$manifest") || { printf 'could not read manifest names\n'; return 1; }
 
   while IFS=$'\t' read -r field kind json; do
@@ -1015,6 +1017,11 @@ manifest_name_errors() {
         continue
       fi
       value=$2
+    elif [[ "$kind" == nul ]]; then
+      # Bash drops NUL on decode, so refuse it while the value is still JSON.
+      printf '%s: contains a NUL byte, not a single path component\n' "$field"
+      bad=1
+      continue
     elif [[ "$kind" == string ]]; then
       # Command substitution strips trailing newlines. Protect them until
       # is_path_component sees exactly the bytes that jq decoded.

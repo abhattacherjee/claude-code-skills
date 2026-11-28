@@ -1252,13 +1252,13 @@ snapshot_mktemp_parent() {
     LC_ALL=C find "$MKTEMP_PARENT" -maxdepth 1 -mindepth 1 2>/dev/null | LC_ALL=C sort
 }
 
-# Positive control: the snapshot must see a file created in MKTEMP_PARENT.
+# Positive control: the snapshot must see a directory created in MKTEMP_PARENT.
 SNAPSHOT_PROBE="$MKTEMP_PARENT/snapshot-probe.$$.$RANDOM"
-: > "$SNAPSHOT_PROBE"
+mkdir "$SNAPSHOT_PROBE"
 SNAPSHOT_PROBE_SEEN=missing
 if snapshot_mktemp_parent | grep -xF "$SNAPSHOT_PROBE" >/dev/null; then SNAPSHOT_PROBE_SEEN=present; fi
-rm -f "$SNAPSHOT_PROBE"
-assert_eq "snapshot_mktemp_parent sees a file created in MKTEMP_PARENT" present "$SNAPSHOT_PROBE_SEEN"
+rmdir "$SNAPSHOT_PROBE"
+assert_eq "snapshot_mktemp_parent sees a directory created in MKTEMP_PARENT" present "$SNAPSHOT_PROBE_SEEN"
 
 TMP_BEFORE="$SCRATCH_DIR/mktemp-parent.before"
 TMP_AFTER="$SCRATCH_DIR/mktemp-parent.after"
@@ -7843,12 +7843,13 @@ assert_eq "#94 a name holding a tab exits 1" 1 "$i94_rc"
 assert_eq "#94 a name holding a tab is identified" \
     "$(printf 'name: %q is not a single path component' $'a\tb')" "$i94_errors"
 
-# NUL: documented choice, not an accident. Bash drops the NUL byte, so the
-# checked name and every later read of it are "ab" and the name is accepted.
+# NUL: bash drops the NUL byte on decode, so it is detected while the value is
+# still JSON and refused with its own diagnostic.
 printf '%s\n' '{"name":"a\u0000b"}' > "$i94_manifest_path"
 i94_rc=0
 i94_errors=$(r195_lib manifest_name_errors "$i94_manifest_path" 2>/dev/null) || i94_rc=$?
-assert_eq "#94 documented choice: an embedded NUL is dropped by bash, so a\\u0000b is read as ab and accepted" 0 "$i94_rc"
+assert_eq "#94 an embedded NUL in a\\u0000b exits 1" 1 "$i94_rc"
+assert_eq "#94 an embedded NUL is identified" "name: contains a NUL byte, not a single path component" "$i94_errors"
 printf '%s\n' '{"name":"..\u0000"}' > "$i94_manifest_path"
 i94_rc=0
 i94_errors=$(r195_lib manifest_name_errors "$i94_manifest_path" 2>/dev/null) || i94_rc=$?
@@ -7888,6 +7889,23 @@ PATH="$i94_shim:$PATH" run_sync "$i94_tree/home" "$i94_tree/mono" "$i94_stdout" 
 assert_eq "#94 backstop in the auto-build loop exits 1" 1 "$i94_rc"
 assert_contains "#94 backstop in the auto-build loop names the plugin name" \
     "plugin name <../escape94> is not a single path component" "$(cat "$i94_stderr")"
+
+# Same backstop with a trailing newline before the sentinel dot. A trim that
+# goes through command substitution would strip the newline and accept "bad94".
+cat > "$i94_shim/jq" <<SHIM
+#!/bin/bash
+if [[ "\$1" == -jr && "\$2" == 'if .name == null then empty else .name, "." end' ]]; then
+  printf 'bad94\n.'
+  exit 0
+fi
+exec "$i94_real_jq" "\$@"
+SHIM
+chmod +x "$i94_shim/jq"
+i94_rc=0
+PATH="$i94_shim:$PATH" run_sync "$i94_tree/home" "$i94_tree/mono" "$i94_stdout" "$i94_stderr" || i94_rc=$?
+assert_eq "#94 backstop keeps a trailing newline in the plugin name and exits 1" 1 "$i94_rc"
+assert_contains "#94 backstop with a trailing newline names the plugin name" \
+    "plugin name <$(printf %q $'bad94\n')> is not a single path component" "$(cat "$i94_stderr")"
 
 echo ""
 if [[ "$FAIL_COUNT" -eq 0 ]]; then
