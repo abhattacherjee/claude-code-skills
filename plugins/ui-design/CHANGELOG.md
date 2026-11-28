@@ -2,6 +2,12 @@
 
 All notable changes to the **ui-design** plugin are documented here.
 
+## [1.0.3] - 2026-11-28
+
+### Security
+
+- `figma` 1.0.2: Figma design content is data, and building from a design asks before running a command from it or pushing (#372).
+
 ## [1.0.2] - 2026-10-09
 
 ### Changed

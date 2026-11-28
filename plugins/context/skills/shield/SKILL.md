@@ -2,7 +2,7 @@
 name: shield
 description: "Was the context-shield skill (/context-shield still works as a phrase). Prevents context window overflow when processing large content (Figma designs, web pages, GitHub wikis, large codebases). Delegates token-heavy reads to isolated sub-agents that return distilled summaries. Auto-detects when ralph-loop is needed based on batch count. Use when: (1) reading 3+ large external sources (URLs, Figma frames, wiki pages), (2) large documentation/API reference sites decomposed into section URLs, (3) monorepo code audits across many directories, (4) dependency upgrade research across 5+ packages, (5) large PR reviews with 15+ changed files, (6) competitive feature matrix analysis, (7) security advisory triage for dependency updates."
 metadata:
-  version: 1.0.2
+  version: 1.1.0
 ---
 
 # Context Shield
@@ -31,21 +31,21 @@ Prevents context overflow by delegating token-heavy content reads to isolated su
 
 ```bash
 # Create manifest from sources
-"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" create --task "Analyze competitor UIs" --output-dir /tmp/cs-run \
+"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" create --task "Analyze competitor UIs" \
   "url:https://dribbble.com/shots/travel-app,label=Dribbble Travel" \
   "figma:fileKey=xYz,nodeId=5:42,label=Current Homepage"
 
-# Check progress
-"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" status --manifest /tmp/cs-run/manifest.json
+# Replace <OUTPUT_DIR> below with the directory from the "Manifest created:" line.
+"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" status --manifest "<OUTPUT_DIR>/manifest.json"
 
 # Get next batch (each item carries the manifest's task)
-"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" next-batch --manifest /tmp/cs-run/manifest.json
+"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" next-batch --manifest "<OUTPUT_DIR>/manifest.json"
 
 # Record a source the agent could not read
-"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" mark-failed --manifest /tmp/cs-run/manifest.json --index 1 --reason "404 not found"
+"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" mark-failed --manifest "<OUTPUT_DIR>/manifest.json" --index 1 --reason "404 not found"
 
 # Collect all summaries
-"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" summaries --manifest /tmp/cs-run/manifest.json
+"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" summaries --manifest "<OUTPUT_DIR>/manifest.json"
 
 # Visualize workflow (full animated demo)
 "${CLAUDE_SKILL_DIR}/scripts/visualize.sh" full-demo
@@ -85,12 +85,11 @@ List all content that needs reading. Classify each by type:
 
 ### Step 2: Create Manifest
 
-`<OUTPUT_DIR>` stands for a fresh directory for this run, such as `/tmp/cs-<TIMESTAMP>`. Write the same path in every later command.
+`create` makes a private directory for this run and prints the manifest path. Reuse the directory from the `Manifest created:` line wherever a later command shows `<OUTPUT_DIR>`.
 
 ```bash
 "${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" create \
   --task "Brief description of what you're looking for" \
-  --output-dir "<OUTPUT_DIR>" \
   --batch-size 3 \
   "type:location,label=Name" \
   "type:location,label=Name" \
@@ -229,7 +228,7 @@ Break a single large site into section URLs. With 12 sources at batch-size 3 = 4
 ```bash
 # Example: MCP documentation (12 pages, auto-ralph)
 "${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" create --task "Comprehensive analysis of MCP protocol" \
-  --output-dir /tmp/cs-mcp --batch-size 3 \
+  --batch-size 3 \
   "url:https://modelcontextprotocol.io/introduction,label=Introduction" \
   "url:https://modelcontextprotocol.io/docs/concepts/architecture,label=Architecture" \
   "url:https://modelcontextprotocol.io/docs/concepts/resources,label=Resources" \
@@ -254,7 +253,7 @@ Use `codebase` type to scan patterns across directories. Use batch-size 4-5 sinc
 
 ```bash
 "${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" create --task "Audit error handling across service layers" \
-  --output-dir /tmp/cs-audit --batch-size 4 \
+  --batch-size 4 \
   "codebase:backend/src/services/**/*.ts,label=Backend Services" \
   "codebase:backend/src/routes/**/*.ts,label=API Routes" \
   "codebase:backend/src/middleware/**/*.ts,label=Middleware" \

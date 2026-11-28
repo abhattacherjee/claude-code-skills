@@ -20,6 +20,7 @@ export PYTHONDONTWRITEBYTECODE=1
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+umask 022
 mkdir -p "$TMP/plugin copy" "$TMP/home" "$TMP/proj"
 cp -R "$PLUGIN/skills" "$TMP/plugin copy/skills"
 cp -R "$PLUGIN/agents" "$TMP/plugin copy/agents"
@@ -42,7 +43,7 @@ run_in() {
   local dir="$1"
   shift
   RC=0
-  OUT="$(cd "$dir" && env -i PATH="$PATH" HOME="$HOME_DIR" "$@" 2>"$TMP/err")" || RC=$?
+  OUT="$(cd "$dir" && env -i PATH="$PATH" HOME="$HOME_DIR" TMPDIR="$TMP" "$@" 2>"$TMP/err")" || RC=$?
   ERR="$(cat "$TMP/err")"
 }
 
@@ -102,7 +103,7 @@ check "search: validate-skill.sh passes on its own skill" 0 'Result: PASS'
 
 echo "manage-manifest.sh (shield)"
 OUTDIR="$TMP/cs run"
-# The command as shield/SKILL.md writes it, with <OUTPUT_DIR> filled in (here a path with a space).
+# Use a path with a space for the explicit output directory.
 run_in "$PROJ" "$SHIELD/manage-manifest.sh" create --task "Analyze designs" --output-dir "$OUTDIR" --batch-size 2 \
   "url:https://example.com/a,label=Page A" \
   "figma:fileKey=abc,nodeId=1:2,label=Hero" \
@@ -114,13 +115,87 @@ M="$OUTDIR/manifest.json"
 OUT="$(cat "$M" 2>/dev/null || true)"
 json_is "manifest has the task and three pending sources, figma coordinates parsed" 'd["task"] == "Analyze designs" and len(d["sources"]) == 3 and all(s["status"] == "pending" for s in d["sources"]) and d["sources"][1]["extra"] == {"fileKey": "abc", "nodeId": "1:2"}'
 MM="$SHIELD/manage-manifest.sh"
+
+dir_mode() {
+  if [[ "$(uname -s)" == Darwin ]]; then
+    stat -f %Lp "$1"
+  else
+    stat -c %a "$1"
+  fi
+}
+[[ "$(dir_mode "$OUTDIR")" == 700 ]] && ok "new explicit output directory has mode 700" || bad "new explicit output directory has mode 700" "$OUTDIR"
+run_in "$PROJ" "$MM" create --task "Default directory" "file:a"
+check "create prints the generated manifest path" 0 '^Manifest created: .*/cs-[^/]+/manifest\.json$'
+generated_manifest="$(printf '%s\n' "$OUT" | sed -n 's/^Manifest created: //p')"
+if [[ "$generated_manifest" == "$TMP"/cs-*/manifest.json && -f "$generated_manifest" && "$(dir_mode "${generated_manifest%/*}")" == 700 ]]; then
+  ok "generated manifest is in a private directory under TMPDIR"
+  ln "$generated_manifest" "$TMP/first.json"
+  run_in "$PROJ" "$MM" create --task "Replacement" --output-dir "${generated_manifest%/*}" "file:b"
+  check "create replaces an existing manifest" 0 '^Manifest created:'
+  [[ "$(jq -r .task "$generated_manifest")" == Replacement && "$(jq -r .task "$TMP/first.json")" == 'Default directory' ]] &&
+    ok "create publishes a new file" || bad "create publishes a new file" "unexpected manifest contents"
+else
+  bad "generated manifest is in a private directory under TMPDIR" "$generated_manifest"
+fi
+
+mkdir "$TMP/link target" "$TMP/manifest link"
+ln -s "$TMP/link target" "$TMP/dir link"
+for link in "$TMP/dir link" "$TMP/dir link/" "$TMP/dir link/."; do
+  run_in "$PROJ" "$MM" create --task "Directory link" --output-dir "$link" "file:a"
+  check "create refuses the directory symlink $link" 1
+done
+printf 'original\n' > "$TMP/original"
+ln -s "$TMP/original" "$TMP/manifest link/manifest.json"
+run_in "$PROJ" "$MM" create --task "Manifest link" --output-dir "$TMP/manifest link" "file:a"
+check "create refuses a symlinked manifest.json" 1
+[[ "$(cat "$TMP/original")" == original ]] && ok "create preserves the link target" || bad "create preserves the link target" "target changed"
+run_in "$PROJ" "$MM" create --task "Regular file" --output-dir "$TMP/original" "file:a"
+check "create refuses a regular file as the output directory" 1
+ln -s "$M" "$TMP/linked.json"
+run_in "$PROJ" "$MM" status --manifest "$TMP/linked.json"
+check "status refuses a manifest symlink" 1
+
+for size in abc 0 08; do
+  run_in "$PROJ" "$MM" create --task "Batch size" --output-dir "$TMP/invalid size" --batch-size "$size" "file:a"
+  check "create refuses batch size '$size'" 1 "" "^ERROR: --batch-size must be an integer >= 1, got '$size'$"
+done
+run_in "$PROJ" "$MM" create --task "Batch size" "file:a" --batch-size
+check "create reports a missing batch size" 1 "" "^ERROR: --batch-size must be an integer >= 1, got ''$"
+
+# Each manifest field should produce exactly its own validation message.
+check_manifest_uint() {
+  local field="$1" value="$2" min="$3" command="$4" invalid="$TMP/invalid.json"
+  shift 4
+  jq --arg field "$field" --arg value "$value" '.[$field] = $value' "$M" > "$invalid"
+  run_in "$PROJ" "$MM" "$command" --manifest "$invalid" "$@"
+  check "$command refuses invalid $field" 1 "" "^ERROR: $field must be an integer >= $min,"
+  if [[ "$ERR" == "ERROR: $field must be an integer >= $min, got '$value'" ]]; then
+    ok "$command reports only the rejected $field value"
+  else
+    bad "$command reports only the rejected $field value" "$ERR"
+  fi
+}
+invalid_uint='BASH_VERSINFO[$(echo INJECTED >&2; echo 0)]'
+check_manifest_uint batchSize "$invalid_uint" 1 status
+check_manifest_uint batchSize "$invalid_uint" 1 next-batch
+check_manifest_uint batchSize "$invalid_uint" 1 next-batch --batch-size 2
+check_manifest_uint currentBatch "$invalid_uint" 0 status
+check_manifest_uint iteration "$invalid_uint" 1 status
+check_manifest_uint currentBatch -1 0 status
+check_manifest_uint iteration 0 1 status
+check_manifest_uint batchSize $'3\n' 1 status
+jq '.batchSize = 0' "$M" > "$TMP/zero.json"
+for command in status next-batch; do
+  run_in "$PROJ" "$MM" "$command" --manifest "$TMP/zero.json"
+  check "$command refuses batchSize zero" 1 "" "^ERROR: batchSize must be an integer >= 1, got '0'$"
+done
 run_in "$PROJ" "$MM" status --manifest "$M"
 check "status: nothing done yet" 0 'Progress:   0/3 done \(3 pending, 0 failed\)'
 check "status says IN PROGRESS" 0 'STATUS: IN PROGRESS — 3 items remaining'
 run_in "$PROJ" "$MM" next-batch --manifest "$M"
 json_is "next-batch returns the first 2 pending sources" 'len(d) == 2 and d[0]["label"] == "Page A" and d[1]["label"] == "Hero"'
 json_is "next-batch adds the manifest task to every item (the distiller reads it)" 'all(i["task"] == "Analyze designs" for i in d)'
-run_in "$PROJ" "$MM" mark-done --manifest "$M" --index 0 --summary "page A is blue"
+run_in "$PROJ" TMPDIR="$TMP/missing" "$MM" mark-done --manifest "$M" --index 0 --summary "page A is blue"
 check "mark-done exits 0" 0 'Marked done: \[0\] Page A'
 run_in "$PROJ" "$MM" status --manifest "$M"
 check "status after the first mark-done counts 1 done" 0 'Progress:   1/3 done \(2 pending'
@@ -151,7 +226,7 @@ check "mark-failed without --reason exits non-zero with a message" nonzero "" '-
 [[ "$(cksum < "$M")" == "$before" ]] && ok "mark-failed with a bad index or no reason leaves manifest.json byte-identical" || bad "mark-failed with a bad index or no reason leaves manifest.json byte-identical" "manifest changed"
 
 # The failure path: a 404 or login wall is recorded as failed, not stored as a summary.
-run_in "$PROJ" "$MM" mark-failed --manifest "$M" --index 1 --reason "404 not found"
+run_in "$PROJ" TMPDIR="$TMP/missing" "$MM" mark-failed --manifest "$M" --index 1 --reason "404 not found"
 check "mark-failed exits 0" 0 'Marked failed: \[1\] Hero'
 OUT="$(cat "$M")"
 json_is "mark-failed stores status failed and the reason, and no summary" 'd["sources"][1]["status"] == "failed" and d["sources"][1]["reason"] == "404 not found" and d["sources"][1]["summary"] is None'
@@ -174,7 +249,7 @@ run_in "$PROJ" "$MM" summaries --manifest "$M"
 check "summaries lists a done source with its summary" 0 '## \[0\] Page A \(url\)'
 check "summaries includes the third summary" 0 'spec says X'
 run_in "$PROJ" "$MM" mark-failed --manifest "$M" --index 0 --reason "gone"
-run_in "$PROJ" "$MM" reset --manifest "$M"
+run_in "$PROJ" TMPDIR="$TMP/missing" "$MM" reset --manifest "$M"
 check "reset exits 0" 0 'Reset all items to pending'
 OUT="$(cat "$M")"
 json_is "reset clears every summary and failure reason" 'all(s["summary"] is None and s["status"] == "pending" and "reason" not in s for s in d["sources"])'
@@ -203,6 +278,16 @@ kw_hits="$(grep -nE -- "--arg(json)? ($jq_kw) |[{,] *($jq_kw) *:" "$SHIELD/manag
 echo "visualize.sh (shield)"
 # The scenes shield/SKILL.md calls, with NO_COLOR so the output is plain text.
 VIZ="$SHIELD/visualize.sh"
+for flag in count batch done total iteration remaining; do
+  run_in "$PROJ" "$VIZ" manifest "--$flag" x
+  check "visualizer refuses non-integer --$flag" 1 "" "^ERROR: --$flag must be a non-negative integer, got 'x'$"
+done
+for value in '' 08 1000000000; do
+  run_in "$PROJ" "$VIZ" manifest --count "$value"
+  check "visualizer refuses count '$value'" 1 "" "^ERROR: --count must be a non-negative integer, got '$value'$"
+done
+run_in "$PROJ" "$VIZ" manifest --count 0
+check "manifest scene accepts count zero" 0 '0 items'
 run_in "$PROJ" env NO_COLOR=1 "$VIZ" manifest --task "Analyze designs" --count 8
 check "manifest scene exits 0" 0 'Sources: 8 items'
 run_in "$PROJ" env NO_COLOR=1 "$VIZ" dispatch --batch 1 --labels "Home,Search"

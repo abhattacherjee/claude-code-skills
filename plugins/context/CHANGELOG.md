@@ -2,6 +2,12 @@
 
 All notable changes to the **context** plugin are documented here.
 
+## [1.2.0] - 2026-11-28
+
+### Security
+
+- `shield` 1.1.0: `manage-manifest.sh` checks every number it reads before using it, and makes a private run directory by default (#367).
+
 ## [1.1.0] - 2026-10-09
 
 ### Changed

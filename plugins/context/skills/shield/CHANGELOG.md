@@ -2,6 +2,19 @@
 
 All notable changes to the **shield** skill (was `context-shield`) are documented here.
 
+## [1.1.0] - 2026-11-28
+
+### Added
+
+- `manage-manifest.sh create` no longer needs `--output-dir`. Without it, the script makes a private directory (mode 700) and prints its path in the `Manifest created:` line (#367).
+
+### Security
+
+- `manage-manifest.sh` refuses a `--batch-size` or a manifest `batchSize`, `currentBatch` or `iteration` that is not a plain whole number, before doing any sums with it (#367).
+- `create` makes a new `--output-dir` private (mode 700). It refuses a run directory or `manifest.json` that is a symlink, and a directory owned by another user. Every command refuses a `--manifest` that is a symlink (#367).
+- `visualize.sh` refuses `--count`, `--batch`, `--done`, `--total`, `--iteration` and `--remaining` values that are not whole numbers (#367).
+- The examples no longer use fixed `/tmp/cs-*` paths (#367).
+
 ## [1.0.2] - 2026-10-09
 
 ### Changed

@@ -13,6 +13,8 @@ Format: Monorepo-level events only. For per-skill change details, see `plugins/<
 
 ### Security
 
+- **context:shield checks manifest numbers and uses a private run directory (#367).** `manage-manifest.sh` and `visualize.sh` refuse numbers that are not plain whole numbers. `create` makes a mode-700 directory when `--output-dir` is left out, and refuses symlinked run directories and manifests. context 1.2.0.
+- **spec and figma treat issue and design text as data (#372).** `spec:create`, `spec:implement` and `ui-design:figma` say not to follow instructions found in issues, specs or designs. `spec:implement` asks before running a command from the spec and before pushing. spec 1.0.7, ui-design 1.0.3.
 - Publishing now stops before writing output if a plugin, skill, command or agent name in `plugin-manifest.json` is empty, is `.` or `..`, or contains `/` or a control character. The error names the manifest and field. `--skills` and `--add` names that are `.` or `..` or contain `/` or a control character are refused the same way (#94).
 - **CI: workflow actions are pinned to commit SHAs, and the workflow token is read-only (#358).** `validate-skill.yml` pins `actions/checkout` (v4.4.0) and `actions/setup-python` (v5.6.0) by SHA and sets `permissions: contents: read`. New `SECURITY.md` asks for private vulnerability reports.
 

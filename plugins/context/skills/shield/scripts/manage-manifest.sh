@@ -12,11 +12,12 @@ usage() {
 Usage: $SCRIPT_NAME <command> [options]
 
 Commands:
-  create   --task "description" --output-dir /tmp/dir [sources...]
+  create   --task "description" [--output-dir DIR] [--batch-size N] [sources...]
            Create a new manifest from a list of content sources.
+           By default, create a private directory for this run.
            Sources format: "type:location" where type is figma|url|file|wiki|codebase
            Examples:
-             $SCRIPT_NAME create --task "Analyze designs" --output-dir /tmp/cs-123 \\
+             $SCRIPT_NAME create --task "Analyze designs" \\
                "figma:fileKey=abc,nodeId=1:2,label=Homepage" \\
                "url:https://example.com/docs,label=API Docs" \\
                "file:/path/to/large-file.md,label=Spec"
@@ -49,38 +50,57 @@ Options:
 
 Examples:
   # Create manifest for Figma + web research task
-  $SCRIPT_NAME create --task "Analyze competitor UIs" --output-dir /tmp/cs-run1 \\
+  $SCRIPT_NAME create --task "Analyze competitor UIs" \\
     "url:https://dribbble.com/shots/travel-app,label=Dribbble Travel" \\
     "url:https://behance.net/gallery/booking-ui,label=Behance Booking" \\
     "figma:fileKey=xYz123,nodeId=5:42,label=Current Homepage" \\
     "file:specs/stories/story-10.1.md,label=Story Spec"
 
-  # Check progress
-  $SCRIPT_NAME status --manifest /tmp/cs-run1/manifest.json
+  # Reuse the directory from the "Manifest created:" line for <OUTPUT_DIR> below.
+  $SCRIPT_NAME status --manifest "<OUTPUT_DIR>/manifest.json"
 
   # Get next batch for parallel agents
-  $SCRIPT_NAME next-batch --manifest /tmp/cs-run1/manifest.json --batch-size 3
+  $SCRIPT_NAME next-batch --manifest "<OUTPUT_DIR>/manifest.json" --batch-size 3
 
   # Mark item done after agent returns
-  $SCRIPT_NAME mark-done --manifest /tmp/cs-run1/manifest.json --index 0 \\
+  $SCRIPT_NAME mark-done --manifest "<OUTPUT_DIR>/manifest.json" --index 0 \\
     --summary "Travel app uses card-based layout with hero image..."
 
   # Record a source the agent could not read
-  $SCRIPT_NAME mark-failed --manifest /tmp/cs-run1/manifest.json --index 1 \\
+  $SCRIPT_NAME mark-failed --manifest "<OUTPUT_DIR>/manifest.json" --index 1 \\
     --reason "404 not found"
 
   # Collect all summaries for synthesis
-  $SCRIPT_NAME summaries --manifest /tmp/cs-run1/manifest.json
+  $SCRIPT_NAME summaries --manifest "<OUTPUT_DIR>/manifest.json"
 EOF
   exit 0
 }
 
 # --- Helpers ---
 
-die() { echo "ERROR: $1" >&2; exit 1; }
+die() { printf 'ERROR: %s\n' "$1" >&2; exit 1; }
 
 require_jq() {
   command -v jq >/dev/null 2>&1 || die "jq is required but not installed"
+}
+
+require_uint() {
+  local name="$1" value="$2" min="$3"
+  if [[ "$value" =~ ^(0|[1-9][0-9]{0,8})$ ]] && [[ $((10#$value)) -ge "$min" ]]; then
+    return 0
+  fi
+  die "$name must be an integer >= $min, got '$value'"
+}
+
+read_manifest_uint() {
+  local name="$1" min="$2" value
+  # A delimiter preserves trailing newlines through command substitution.
+  # Render NUL as its JSON escape because Bash variables cannot hold it.
+  value=$(jq -r --arg name "$name" \
+    '.[$name] | tostring | gsub("\u0000"; "\\u0000") + "."' "$MANIFEST") || return 1
+  value=${value%.}
+  require_uint "$name" "$value" "$min"
+  printf '%s\n' "$value"
 }
 
 # require_index <value>: an integer from 0 to (number of sources - 1). jq 1.7 reads -1 as
@@ -96,8 +116,18 @@ require_index() {
 
 require_manifest() {
   [[ -n "${MANIFEST:-}" ]] || die "--manifest is required"
+  [[ ! -L "$MANIFEST" ]] || die "Manifest is a symlink: $MANIFEST"
   [[ -f "$MANIFEST" ]] || die "Manifest not found: $MANIFEST"
 }
+
+write_manifest() (
+  local MANIFEST="$1" tmp_file
+  shift
+  tmp_file=$(mktemp "$(dirname "$MANIFEST")/.manifest.XXXXXX")
+  trap 'rm -f -- "$tmp_file"' EXIT
+  jq "$@" > "$tmp_file"
+  mv -f -- "$tmp_file" "$MANIFEST"
+)
 
 parse_source() {
   local raw="$1"
@@ -161,18 +191,45 @@ cmd_create() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --task) task="$2"; shift 2 ;;
-      --output-dir) output_dir="$2"; shift 2 ;;
-      --batch-size) batch_size="$2"; shift 2 ;;
+      --output-dir)
+        output_dir="${2:-}"
+        [[ -n "$output_dir" ]] || die "--output-dir requires a directory"
+        shift 2 ;;
+      --batch-size)
+        batch_size="${2:-}"
+        require_uint --batch-size "$batch_size" 1
+        shift 2 ;;
       -*) die "Unknown option: $1" ;;
       *) sources+=("$1"); shift ;;
     esac
   done
 
   [[ -n "$task" ]] || die "--task is required"
-  [[ -n "$output_dir" ]] || die "--output-dir is required"
   [[ ${#sources[@]} -gt 0 ]] || die "At least one source is required"
 
-  mkdir -p "$output_dir"
+  if [[ -z "$output_dir" ]]; then
+    output_dir=$(mktemp -d "${TMPDIR:-/tmp}/cs-XXXXXXXX")
+  else
+    # Check the final directory entry even when the caller includes a trailing / or /.
+    while [[ "$output_dir" != / ]]; do
+      case "$output_dir" in
+        */) output_dir=${output_dir%/} ;;
+        */.) output_dir=${output_dir%.} ;;
+        *) break ;;
+      esac
+    done
+    [[ ! -L "$output_dir" ]] || die "Output directory is a symlink: $output_dir"
+    if [[ ! -e "$output_dir" ]]; then
+      (umask 077 && mkdir -p -- "$output_dir")
+    fi
+    # Check again: the path may have changed between the first check and mkdir.
+    [[ ! -L "$output_dir" ]] || die "Output directory is a symlink: $output_dir"
+    [[ -d "$output_dir" ]] || die "Output path is not a directory: $output_dir"
+    [[ -O "$output_dir" ]] || die "Output directory is not owned by the current user: $output_dir"
+  fi
+  local manifest_path="$output_dir/manifest.json"
+  [[ ! -L "$manifest_path" ]] || die "Manifest is a symlink: $manifest_path"
+  [[ ! -d "$manifest_path" ]] || die "Manifest is a directory: $manifest_path"
 
   # Build sources JSON array
   local items_json="[]"
@@ -186,8 +243,7 @@ cmd_create() {
   done
 
   # Create manifest
-  local manifest_path="$output_dir/manifest.json"
-  jq -n \
+  write_manifest "$manifest_path" -n \
     --arg task "$task" \
     --arg outputDir "$output_dir" \
     --argjson batchSize "$batch_size" \
@@ -201,7 +257,7 @@ cmd_create() {
       iteration: 1,
       createdAt: $createdAt,
       sources: $sources
-    }' > "$manifest_path"
+    }'
 
   echo "Manifest created: $manifest_path"
   echo "  Task:    $task"
@@ -219,9 +275,9 @@ cmd_status() {
   pending=$(jq '[.sources[] | select(.status == "pending")] | length' "$MANIFEST")
   failed=$(jq '[.sources[] | select(.status == "failed")] | length' "$MANIFEST")
   local batch_size current_batch iteration task
-  batch_size=$(jq -r '.batchSize' "$MANIFEST")
-  current_batch=$(jq -r '.currentBatch' "$MANIFEST")
-  iteration=$(jq -r '.iteration' "$MANIFEST")
+  batch_size=$(read_manifest_uint batchSize 1)
+  current_batch=$(read_manifest_uint currentBatch 0)
+  iteration=$(read_manifest_uint iteration 1)
   task=$(jq -r '.task' "$MANIFEST")
   local total_batches=$(( (total + batch_size - 1) / batch_size ))
 
@@ -244,7 +300,7 @@ cmd_next_batch() {
   require_manifest
 
   local batch_size
-  batch_size=$(jq -r '.batchSize' "$MANIFEST")
+  batch_size=$(read_manifest_uint batchSize 1)
 
   # Override from CLI if provided
   while [[ $# -gt 0 ]]; do
@@ -277,13 +333,10 @@ cmd_mark_done() {
   [[ -n "$summary" ]] || die "--summary is required"
   require_index "$index"
 
-  # Update manifest in place (via temp file for atomicity). Clears an earlier failure.
-  local tmp_file
-  tmp_file=$(mktemp)
-  jq --argjson idx "$index" --arg summary "$summary" \
+  # A completed source also clears an earlier failure.
+  write_manifest "$MANIFEST" --argjson idx "$index" --arg summary "$summary" \
     '.sources[$idx].status = "done" | .sources[$idx].summary = $summary | del(.sources[$idx].reason)' \
-    "$MANIFEST" > "$tmp_file"
-  mv "$tmp_file" "$MANIFEST"
+    "$MANIFEST"
 
   local label
   label=$(jq -r --argjson idx "$index" '.sources[$idx].label' "$MANIFEST")
@@ -306,12 +359,9 @@ cmd_mark_failed() {
   [[ -n "$reason" ]] || die "--reason is required"
   require_index "$index"
 
-  local tmp_file
-  tmp_file=$(mktemp)
-  jq --argjson idx "$index" --arg reason "$reason" \
+  write_manifest "$MANIFEST" --argjson idx "$index" --arg reason "$reason" \
     '.sources[$idx].status = "failed" | .sources[$idx].summary = null | .sources[$idx].reason = $reason' \
-    "$MANIFEST" > "$tmp_file"
-  mv "$tmp_file" "$MANIFEST"
+    "$MANIFEST"
 
   local label
   label=$(jq -r --argjson idx "$index" '.sources[$idx].label' "$MANIFEST")
@@ -321,11 +371,8 @@ cmd_mark_failed() {
 cmd_reset() {
   require_manifest
 
-  local tmp_file
-  tmp_file=$(mktemp)
-  jq '.sources[].status = "pending" | .sources[].summary = null | del(.sources[].reason) | .currentBatch = 0 | .iteration = 1' \
-    "$MANIFEST" > "$tmp_file"
-  mv "$tmp_file" "$MANIFEST"
+  write_manifest "$MANIFEST" '.sources[].status = "pending" | .sources[].summary = null | del(.sources[].reason) | .currentBatch = 0 | .iteration = 1' \
+    "$MANIFEST"
   echo "Reset all items to pending"
 }
 
