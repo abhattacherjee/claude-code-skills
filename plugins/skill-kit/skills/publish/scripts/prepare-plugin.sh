@@ -115,16 +115,11 @@ normalize_manifest "$MANIFEST_SOURCE_PATH" "$NORMALIZED_MANIFEST"
 # caller actually passed.
 MANIFEST_FILE="$NORMALIZED_MANIFEST"
 
-PLUGIN_NAME=$(jq -r '.name // empty' "$MANIFEST_FILE")
 PLUGIN_VERSION=$(jq -r '.version // empty' "$MANIFEST_FILE")
 PLUGIN_DESC=$(jq -r '.description // empty' "$MANIFEST_FILE")
 PLUGIN_AUTHOR=$(jq -r '.author // empty' "$MANIFEST_FILE")
 PLUGIN_LICENSE=$(jq -r '.license // "MIT"' "$MANIFEST_FILE")
 
-if [[ -z "$PLUGIN_NAME" ]]; then
-  echo "Error: manifest missing required field 'name'" >&2
-  exit 1
-fi
 if [[ -z "$PLUGIN_VERSION" ]]; then
   echo "Error: manifest missing required field 'version'" >&2
   exit 1
@@ -146,6 +141,13 @@ for _ARRAY_KEY in commands agents; do
     exit 1
   fi
 done
+
+if ! name_errors=$(manifest_name_errors "$MANIFEST_FILE"); then
+  while IFS= read -r line; do printf '  ERROR: %s\n' "$line" >&2; done <<< "$name_errors"
+  printf '         in %s\n' "$MANIFEST_SOURCE_PATH" >&2
+  exit 1
+fi
+PLUGIN_NAME=$(jq -r '.name' "$MANIFEST_FILE")
 
 # Use manifest author if present, fall back to --author flag
 if [[ -n "$PLUGIN_AUTHOR" ]]; then
