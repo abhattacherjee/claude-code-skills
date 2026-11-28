@@ -126,6 +126,9 @@ dir_mode() {
 [[ "$(dir_mode "$OUTDIR")" == 700 ]] && ok "new explicit output directory has mode 700" || bad "new explicit output directory has mode 700" "$OUTDIR"
 run_in "$PROJ" "$MM" create --task "Default directory" "file:a"
 check "create prints the generated manifest path" 0 '^Manifest created: .*/cs-[^/]+/manifest\.json$'
+run_in "$PROJ" TMPDIR="$TMP/" "$MM" create --task "Trailing slash" "file:a"
+check "a TMPDIR ending in / gives no // in the path" 0 '^Manifest created: [^ ]*[^/]/cs-[^/]+/manifest\.json$'
+run_in "$PROJ" "$MM" create --task "Default directory" "file:a"
 generated_manifest="$(printf '%s\n' "$OUT" | sed -n 's/^Manifest created: //p')"
 if [[ "$generated_manifest" == "$TMP"/cs-*/manifest.json && -f "$generated_manifest" && "$(dir_mode "${generated_manifest%/*}")" == 700 ]]; then
   ok "generated manifest is in a private directory under TMPDIR"

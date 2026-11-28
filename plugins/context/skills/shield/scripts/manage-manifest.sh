@@ -208,7 +208,8 @@ cmd_create() {
   [[ ${#sources[@]} -gt 0 ]] || die "At least one source is required"
 
   if [[ -z "$output_dir" ]]; then
-    output_dir=$(mktemp -d "${TMPDIR:-/tmp}/cs-XXXXXXXX")
+    local tmp_root="${TMPDIR:-/tmp}"
+    output_dir=$(mktemp -d "${tmp_root%/}/cs-XXXXXXXX")
   else
     # Check the final directory entry even when the caller includes a trailing / or /.
     while [[ "$output_dir" != / ]]; do
