@@ -23,24 +23,27 @@ Options:
   --repo OWNER/REPO   Target repo (default: current directory's gh repo)
   --milestone TITLE   Only report this milestone (default: all open milestones)
   --unassigned        Also list open issues with NO milestone
+  --release           Include release focus before the per-milestone report
   --json              Machine-readable output
   -h, --help          This message
 
-Exit codes: 0 ok · 1 error · 2 usage
+Exit codes: 0 ok · 1 error · 2 usage or invalid config
 
 Examples:
   milestone-report.sh
   milestone-report.sh --milestone v3.6 --unassigned
+  milestone-report.sh --release --unassigned
   milestone-report.sh --json > /tmp/ms.json
 USAGE
 }
 
-REPO=""; ONLY_MS=""; AS_JSON=0; SHOW_UNASSIGNED=0
+REPO=""; ONLY_MS=""; AS_JSON=0; SHOW_UNASSIGNED=0; SHOW_RELEASE=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --repo) REPO="${2:-}"; shift 2 ;;
     --milestone) ONLY_MS="${2:-}"; shift 2 ;;
     --unassigned) SHOW_UNASSIGNED=1; shift ;;
+    --release) SHOW_RELEASE=1; shift ;;
     --json) AS_JSON=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -55,6 +58,14 @@ if [ -z "$REPO" ]; then
   [ -n "$REPO" ] || { echo "ERROR: not in a gh repo and --repo not given" >&2; exit 1; }
 fi
 
+if [ "$SHOW_RELEASE" -eq 1 ]; then
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  . "$script_dir/../../../lib/config.sh"
+  release_args=(--repo "$REPO")
+  if [ "$AS_JSON" -eq 1 ]; then release_args+=(--json); fi
+  RELEASE=$("$GB_PYTHON" "$script_dir/release-focus.py" "${release_args[@]}") || exit $?
+fi
+
 # state=all is load-bearing: the milestones endpoint returns ONLY open milestones by
 # default, so closed ones are invisible and the version-numbering history is lost.
 MILESTONES=$(gh api "repos/$REPO/milestones?state=all&per_page=100" --paginate 2>/dev/null) \
@@ -64,11 +75,20 @@ ISSUES=$(gh issue list --repo "$REPO" --state all --limit 1000 \
            --json number,title,state,labels,milestone,createdAt 2>/dev/null) \
   || { echo "ERROR: could not read issues for $REPO" >&2; exit 1; }
 
-REPORT=$(jq -n \
-  --argjson ms "$MILESTONES" \
-  --argjson iss "$ISSUES" \
-  --arg only "$ONLY_MS" \
-  --arg repo "$REPO" '
+report_jq() {
+  local filter="$1"
+  if [ "$SHOW_RELEASE" -eq 1 ]; then
+    # A 1000-issue list can exceed the OS argument limit. Read it from stdin, followed
+    # by every milestone page (gh --paginate can emit consecutive arrays).
+    printf '%s\n' "$ISSUES" "$MILESTONES" | jq -n --arg only "$ONLY_MS" --arg repo "$REPO" \
+      "input as \$iss | ([inputs] | add) as \$ms | $filter"
+  else
+    jq -n --argjson ms "$MILESTONES" --argjson iss "$ISSUES" \
+      --arg only "$ONLY_MS" --arg repo "$REPO" "$filter"
+  fi
+}
+
+REPORT=$(report_jq '
   def prio: (.labels | map(.name) | map(select(test("^P[0-9]"))) | first) // "unprioritised";
   def agedays($now): (($now - (.createdAt | fromdateiso8601)) / 86400) | floor;
   ($iss | map(select(.milestone != null))) as $assigned |
@@ -113,10 +133,15 @@ REPORT=$(jq -n \
   }')
 
 if [ "$AS_JSON" -eq 1 ]; then
+  if [ "$SHOW_RELEASE" -eq 1 ]; then
+    printf '%s\n' "$REPORT" "$RELEASE" | jq -s '.[0] + {release: .[1]}'
+    exit 0
+  fi
   printf '%s\n' "$REPORT"
   exit 0
 fi
 
+if [ "$SHOW_RELEASE" -eq 1 ]; then printf '%s\n\n' "$RELEASE"; fi
 printf '%s\n' "$REPORT" | jq -r --argjson show_un "$SHOW_UNASSIGNED" '
   "repo: \(.repo)\n" +
   (.milestones | map(

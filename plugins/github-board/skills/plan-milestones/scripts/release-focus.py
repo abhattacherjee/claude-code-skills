@@ -1,0 +1,326 @@
+#!/usr/bin/env python3
+"""Report the release branch, numbered milestones and open work leading to the next release."""
+import argparse
+import importlib.util
+import json
+import re
+import shlex
+import subprocess
+from collections import defaultdict
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import quote
+
+
+def _load_github_board_lib():
+    """lib/config.py of the plugin this script ships in (found from this file, never from HOME)."""
+    path = Path(__file__).resolve().parents[3] / "lib" / "config.py"
+    spec = importlib.util.spec_from_file_location("github_board_config", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+gbconfig = _load_github_board_lib()
+WEEKLY_FOCUS = Path(__file__).resolve().parents[2] / "plan-week" / "scripts" / "weekly-focus.py"
+BRANCH_QUERY = """query($owner:String!, $name:String!) {
+  repository(owner:$owner,name:$name) {
+    ref(qualifiedName:"refs/heads/develop"){name}
+    defaultBranchRef{name}
+  }
+}"""
+
+
+class ReadError(Exception):
+    pass
+
+
+def gh(*args):
+    try:
+        result = subprocess.run(["gh", *args], stdin=subprocess.DEVNULL, capture_output=True,
+                                text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ReadError(str(exc)) from exc
+    if result.returncode:
+        lines = result.stderr.strip().splitlines()
+        raise ReadError(lines[0] if lines else f"gh {' '.join(args)} exited {result.returncode}")
+    return result.stdout
+
+
+# The shared parsers own tag selection and pagination. Give their private import here
+# the same timeout and closed stdin as the other reads in this report.
+def gh_pages(path, what, repo):
+    try:
+        return gh("api", path, "--paginate")
+    except ReadError as exc:
+        raise ReadError(f"could not list {what} for {repo}: {exc}") from exc
+
+
+gbconfig._gh_pages = gh_pages
+
+
+def count(value, field):
+    if type(value) is not int or value < 0:
+        raise ReadError(f"invalid {field} count from gh: {value!r}")
+    return value
+
+
+def release_history(repo, branch):
+    tag = gbconfig.newest_version_tag(repo)
+    date = ahead = behind = None
+    if tag:
+        stamp = gh("api", f"repos/{repo}/commits/{tag}", "--jq", ".commit.committer.date").strip()
+        date = datetime.fromisoformat(stamp.replace("Z", "+00:00")).date().isoformat()
+    if branch is None:
+        owner, name = repo.split("/")
+        reply = json.loads(gh("api", "graphql", "-f", f"query={BRANCH_QUERY}",
+                              "-F", f"owner={owner}", "-F", f"name={name}"))
+        if reply.get("errors"):
+            raise ReadError(f"branch query failed: {reply['errors']}")
+        repository = reply["data"]["repository"]
+        ref = repository["ref"]
+        if ref is None:
+            ref = repository["defaultBranchRef"]
+        if not ref or not isinstance(ref["name"], str) or not ref["name"]:
+            raise ReadError(f"no release branch found for {repo}")
+        branch = ref["name"]
+    if tag:
+        comparison = json.loads(gh("api", f"repos/{repo}/compare/{tag}...{quote(branch)}",
+                                   "--jq", "{ahead_by, behind_by}"))
+        ahead = count(comparison["ahead_by"], "ahead_by")
+        behind = count(comparison["behind_by"], "behind_by")
+    return dict(last_tag=tag, tag_date=date, branch=branch, commits_since=ahead, behind_by=behind)
+
+
+def closing_issues(repo, prs):
+    # Port of CLOSE_RE in release-reconcile.sh. A dot in the repo name is literal.
+    name = re.escape(repo)
+    closes = re.compile(r"(^|[^A-Za-z0-9_])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)"
+                        rf"(?::\s*|\s+)(?:(?:{name})?#|https://github\.com/{name}/issues/)"
+                        r"(?P<number>[0-9]+)\b", re.I)
+    numbers = set()
+    for pr in prs:
+        for ref in pr["closingIssuesReferences"]:
+            source = ref.get("repository")
+            if source:
+                full_name = source.get("nameWithOwner") or f"{source['owner']['login']}/{source['name']}"
+                same_repo = full_name.casefold() == repo.casefold()
+            else:
+                issue_url = f"https://github.com/{repo}/issues/{ref['number']}"
+                same_repo = ref["url"].casefold() == issue_url.casefold()
+            if same_repo:
+                numbers.add(ref["number"])
+        numbers.update(int(m["number"]) for m in closes.finditer(pr["body"] or ""))
+    return numbers
+
+
+def object_list(raw, what):
+    rows = json.loads(raw)
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ReadError(f"expected a list of {what} from gh")
+    return rows
+
+
+def read_issues(repo, notes):
+    args = ["issue", "list", "--repo", repo, "--state", "open", "--limit", "1000", "--json"]
+    fields = "number,title,labels,milestone"
+    try:
+        raw = gh(*args, fields + ",projectItems")
+    except ReadError as exc:
+        notes.append(f"board status not read ({exc})")
+        raw = gh(*args, fields)
+    issues = object_list(raw, "issues")
+    if len(issues) == 1000:
+        notes.append("1000 open issues returned (the limit), so the list may be cut.")
+    prs = object_list(gh("pr", "list", "--repo", repo, "--state", "open", "--limit", "1000",
+                         "--json", "number,body,closingIssuesReferences"), "PRs")
+    closing = closing_issues(repo, prs)
+    result = []
+    for row in issues:
+        labels = [label["name"] for label in row["labels"]]
+        priority = min((label for label in labels if re.match(r"^P[0-9]", label)),
+                       default="unprioritised")
+        statuses = ((item.get("status") or {}).get("name") for item in row.get("projectItems") or [])
+        on_board = any((status or "").casefold() == "in progress" for status in statuses)
+        milestone = row["milestone"]
+        result.append(dict(number=row["number"], title=row["title"], labels=labels,
+                           priority=priority, milestone=milestone["title"] if milestone else None,
+                           in_progress=row["number"] in closing or on_board))
+    return sorted(result, key=lambda issue: (issue["priority"], issue["number"]))
+
+
+def numbered_milestones(rows, by_title, tag, configured, limit, notes):
+    numbered, milestone_flags = [], []
+    tag_key = gbconfig._version_key(tag)
+    for row in rows:
+        title, state = row["title"], row["state"]
+        if not isinstance(title, str) or state not in ("open", "closed"):
+            raise ReadError("milestone missing its title or state")
+        if state == "closed":
+            continue
+        key = gbconfig.numbered_key(title)
+        label = f"{title} #{row['number']}"
+        if key is not None:
+            opened = count(row["open_issues"], "open_issues")
+            count(row["closed_issues"], "closed_issues")
+            if tag_key is not None and key <= tag_key:
+                action = f"move its {opened} open issues, then close it" if opened else "close it"
+                text = f"{label} is at or below {tag} (open={opened}): {action}."
+                milestone_flags.append(dict(kind="SHIPPED", milestone=title, text=text))
+            else:
+                progress = sorted(i["number"] for i in by_title[title] if i["in_progress"])
+                numbered.append(dict(row, in_progress=progress))
+            if gbconfig._version_key(title) is None:
+                text = (f"{label}: text after the version; release-reconcile and move-card "
+                        "read only plain vX.Y titles (#325).")
+                milestone_flags.append(dict(kind="VERSION-TITLE", milestone=title, text=text))
+        if "paused" in (row["description"] or "").casefold():
+            text = f'{label}: the description mentions "paused", so plan-week skips it (#349). Reword it.'
+            milestone_flags.append(dict(kind="PAUSED-WORDING", milestone=title, text=text))
+
+    # Pin the configured current first, then keep the lowest versions up to the limit.
+    numbered.sort(key=lambda m: (m["title"] != configured, gbconfig.numbered_key(m["title"]),
+                                 m["number"]))
+    titles = [m["title"] for m in numbered]
+    if configured and configured not in titles:
+        states = {m["title"]: m["state"] for m in rows}
+        reason = states.get(configured, "missing")
+        if reason == "open":
+            reason = "shipped" if gbconfig.numbered_key(configured) is not None else "unnumbered"
+        fallback = f"using {titles[0]}" if titles else "no open numbered release remains"
+        notes.append(f"configured next_release {configured} is {reason}; {fallback}.")
+
+    flags = []
+    active = [m["title"] for m in numbered if m["in_progress"]]
+    if len(active) >= 2:
+        text = (f"{len(active)} numbered milestones have work in progress: {', '.join(active)}. "
+                f"Finish {titles[0]} first.")
+        flags.append(dict(kind="PARALLEL", milestone=None, text=text))
+    if len(titles) > limit:
+        text = (f"{len(titles)} numbered milestones open, limit {limit}: "
+                f"unnumber {', '.join(titles[limit:])} (rename each to a theme).")
+        flags.append(dict(kind="TOO-MANY-NUMBERED", milestone=None, text=text))
+    return numbered, flags + milestone_flags
+
+
+def handoff(repo, current, following, by_title):
+    lines = []
+    repo_name = repo.split("/")[1]
+    for milestone, focus in [(current, '"This week"'), (following, "Next")]:
+        if milestone and by_title[milestone["title"]]:
+            keys = " ".join(f"{repo_name}#{i['number']}" for i in by_title[milestone["title"]])
+            lines.append(f"python3 {shlex.quote(str(WEEKLY_FOCUS))} set {focus} {keys}")
+    if current:
+        title, opened = current["title"], current["open_issues"]
+        if opened:
+            lines.append(f"/release once {title} has no open issues (open now: {opened})")
+        else:
+            lines.append(f"/release now: {title} has no open issues")
+    return lines
+
+
+def release_focus(repo, branch, cfg):
+    history = release_history(repo, branch)
+    notes = []
+    if history["behind_by"]:
+        notes.append(f"warning: {history['last_tag']} is not in {history['branch']}'s history "
+                     "(squashed release?), so the count includes released work.")
+    rows = gbconfig.fetch_milestone_rows(repo)
+    issues = read_issues(repo, notes)
+    by_title = defaultdict(list)
+    for issue in issues:
+        by_title[issue["milestone"]].append(issue)
+    limit = gbconfig.max_numbered_open(cfg)
+    numbered, flags = numbered_milestones(rows, by_title, history["last_tag"],
+                                          gbconfig.configured_next_release(cfg, repo), limit, notes)
+    focus = numbered[:min(limit, 2)]
+    titles = [m["title"] for m in focus]
+    current = focus[0] if focus else None
+    following = focus[1] if len(focus) == 2 else None
+    pull_in = []
+    for issue in issues:
+        if issue["milestone"] not in titles:
+            p1 = next((label for label in issue["labels"] if label.startswith("P1")), None)
+            if p1:
+                pull_in.append(dict(issue, priority=p1))
+    return dict(repo=repo, **history, limit=limit, numbered=numbered, flags=flags,
+                current=current["title"] if current else None,
+                next=following["title"] if following else None,
+                current_issues=by_title[current["title"]] if current else [],
+                pull_in=pull_in, handoff=handoff(repo, current, following, by_title), notes=notes)
+
+
+def text_report(report):
+    lines = ["═══ RELEASE FOCUS"]
+    branch = report["branch"]
+    if report["last_tag"]:
+        lines.append(f"last tag: {report['last_tag']} ({report['tag_date']}), "
+                     f"{report['commits_since']} commits on {branch} since")
+    else:
+        lines.append(f"last tag: none, commits since: n/a (branch: {branch})")
+    lines.append(f"numbered milestones: {len(report['numbered'])} open, limit {report['limit']} "
+                 "(milestones.max_numbered_open)")
+    current, following = report["current"], report["next"]
+    for m in report["numbered"]:
+        title, progress = m["title"], m["in_progress"]
+        line = (f"  {title}  #{m['number']}  open={m['open_issues']} closed={m['closed_issues']}"
+                f"  in progress={len(progress)}")
+        if progress:
+            line += ": " + " ".join(f"#{n}" for n in progress)
+        if title == current:
+            line += "  [CURRENT]"
+        elif title == following:
+            line += "  [NEXT]"
+        lines.append(line)
+    lines.extend(f"[{flag['kind']}] {flag['text']}" for flag in report["flags"])
+    if current:
+        lines.append(f"current milestone {current}, open issues:")
+        for issue in report["current_issues"]:
+            priority = issue["priority"]
+            fields = [f"#{issue['number']}", priority]
+            others = ", ".join(label for label in issue["labels"] if label != priority)
+            if others:
+                fields.append(others)
+            if issue["in_progress"]:
+                fields.append("[IN PROGRESS]")
+            lines.append("  " + "  ".join(fields + [issue["title"][:80]]))
+    if current or report["pull_in"]:
+        outside = " and ".join(title for title in (current, following) if title)
+        lines.append(f"P1s outside {outside or 'numbered milestones'} (pull in):")
+        for issue in report["pull_in"]:
+            where = "in " + issue["milestone"] if issue["milestone"] else "no milestone"
+            lines.append(f"  #{issue['number']}  {issue['priority']}  {where}  {issue['title'][:80]}")
+    if report["handoff"]:
+        lines.append("handoff:")
+        lines.extend("  " + line for line in report["handoff"])
+    lines.extend("note: " + note for note in report["notes"])
+    return "\n".join(lines)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--repo", required=True, metavar="OWNER/REPO")
+    parser.add_argument("--branch", metavar="NAME", help="compare against this release branch")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+    if not gbconfig._repo_ok(args.repo):
+        parser.error("--repo must be OWNER/REPO")
+    if args.branch is not None and (not re.fullmatch(r"[A-Za-z0-9._/-]+", args.branch)
+                                    or ".." in args.branch):
+        parser.error("invalid --branch name")
+    try:
+        cfg = gbconfig.load()
+    except gbconfig.ConfigError as exc:
+        if exc.exit_code != 4:
+            parser.exit(2, f"ERROR: {exc}\n")
+        cfg = {}
+    try:
+        report = release_focus(args.repo, args.branch, cfg)
+        output = json.dumps(report, indent=2) if args.json else text_report(report)
+    except (gbconfig.MilestoneListError, ReadError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        parser.exit(1, f"ERROR: {exc}\n")
+    print(output)
+
+
+if __name__ == "__main__":
+    main()
