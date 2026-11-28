@@ -827,11 +827,11 @@ class UntrustedInputDocTests(unittest.TestCase):
         self.assertIn("--status survivor", step)
 
     def test_step_2_5_asks_before_pushing_someone_elses_pr(self):
+        # #360: the author check moved to Phase 0a (pr_trust.py); Step 2.5 reuses it.
         step = norm(section(self.deep, "### Step 2.5", "### Step 2.6"))
-        self.assertIn("gh pr view <PR> --json author --jq .author.login", step)
-        self.assertIn("gh api user --jq .login", step)
-        self.assertIn("confirm", step)
-        self.assertLess(step.index("gh api user"), step.index("Commit Phase 2"))
+        self.assertIn("Before any commit or push, use Phase 0a's result.", step)
+        self.assertIn("commit and push only after they confirm that too", step)
+        self.assertLess(step.index("use Phase 0a's result"), step.index("Commit Phase 2"))
 
     def test_every_adversary_command_has_an_exit_4_rule_nearby(self):
         lines = self.deep.splitlines()
@@ -864,8 +864,10 @@ class UntrustedInputDocTests(unittest.TestCase):
             self.assertIn("3 some failed", text)
 
     def test_step_2_5_treats_an_empty_login_as_someone_else(self):
+        # #360: pr_trust.py turns an empty login into TRUST=other (test_pr_trust.py
+        # covers it); Step 2.5 treats any exit but 0 as someone else's change.
         step = norm(section(self.deep, "### Step 2.5", "### Step 2.6"))
-        self.assertIn("If either login is empty", step)
+        self.assertIn("If it was `TRUST=other` (any exit but 0)", step)
 
     def test_the_gemini_size_cap_is_stated_correctly(self):
         self.assertNotIn("well below that", self.ref)
@@ -1561,6 +1563,141 @@ class PacingDocTests(unittest.TestCase):
                     self.assertEqual(float(doc_default), float(code_default))
                 except ValueError:
                     self.assertEqual(doc_default, code_default)
+
+
+RUN_CODE_WORDS = re.compile(
+    r"run the tests|test/build|preflight|installer|pytest|pnpm test|run-tests\.sh|full suite", re.I)
+
+
+def md_sections(text):
+    """(heading, body) for every ## / ### / #### section of a Markdown file."""
+    parts = re.split(r"(?m)^(#{2,4} .*)$", text)
+    out = [("(top)", parts[0])]
+    for i in range(1, len(parts), 2):
+        out.append((parts[i].strip(), parts[i + 1]))
+    return out
+
+
+class TrustGateDocTests(unittest.TestCase):
+    """#360: on someone else's change, review:deep runs no code until the user says
+    yes. Phase 0a sets RUN_CODE from pr_trust.py, and every step that runs code
+    names the gate."""
+
+    REPORT_LINE = "Not signed off: report only (<PR_AUTHOR>'s change, no code run)"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.skill = (DEEP / "SKILL.md").read_text(encoding="utf-8")
+        cls.tiered = (DEEP / "references" / "tiered-lane.md").read_text(encoding="utf-8")
+        cls.dv = (DEEP / "references" / "delegated-verification.md").read_text(encoding="utf-8")
+        cls.untrusted = (DEEP / "references" / "untrusted-input.md").read_text(encoding="utf-8")
+        # SKILL.md keeps a summary; the full text is references/trust-gate.md.
+        cls.p0a_short = section(cls.skill, "### Phase 0a — Trust check", "## Phase 1 —")
+        cls.p0a = (DEEP / "references" / "trust-gate.md").read_text(encoding="utf-8")
+
+    def test_phase_0a_comes_before_phase_1_and_after_scope(self):
+        i0 = self.skill.index("## Phase 0 — Scope")
+        ia = self.skill.index("### Phase 0a — Trust check")
+        i1 = self.skill.index("## Phase 1 —")
+        self.assertLess(i0, ia)
+        self.assertLess(ia, i1)
+
+    def test_skill_md_summary_points_at_the_reference_and_keeps_the_rule(self):
+        n = norm(self.p0a_short)
+        self.assertIn("**Read `./references/trust-gate.md` now and follow it.**", n)
+        self.assertIn('skills/adversarial/scripts/pr_trust.py" author --pr <PR>', n)
+        self.assertIn("**any other exit sets `RUN_CODE=no`**", n)
+        self.assertIn(self.REPORT_LINE, self.p0a_short)
+        flags = norm(section(self.skill, "## Red Flags — do not", "## Integration"))
+        self.assertIn("**Run someone else's code before a yes.**", flags)
+
+    def test_phase_0a_runs_the_check_in_both_modes(self):
+        n = norm(self.p0a)
+        self.assertIn('"<SCRIPTS_DIR>/pr_trust.py" author --pr <PR>', n)
+        self.assertIn('"<SCRIPTS_DIR>/pr_trust.py" author --local --base <BASE>', n)
+        self.assertTrue((HERE / "pr_trust.py").is_file())
+
+    def test_any_exit_but_zero_is_run_code_no(self):
+        n = norm(self.p0a)
+        self.assertIn("Exit 0 (`TRUST=self`) sets `RUN_CODE=yes`.", n)
+        self.assertIn("**Exit 3 (`TRUST=other`), or any other exit code, sets `RUN_CODE=no`.**", n)
+        self.assertIn("Until they say yes, `RUN_CODE` stays `no`.", n)
+
+    def test_a_yes_to_run_code_is_not_a_yes_to_push(self):
+        self.assertIn("A yes to run code is not a yes to push", norm(self.p0a))
+        step25 = norm(section(self.skill, "### Step 2.5", "### Step 2.6"))
+        self.assertIn("commit and push only after they confirm that too", step25)
+
+    def test_instructions_come_from_the_base_ref(self):
+        n = norm(self.p0a)
+        self.assertIn('"<SCRIPTS_DIR>/pr_trust.py" instructions --base origin/<BASE> --out "<RUN_DIR>/base-instructions"', n)
+        self.assertIn("`CHANGED_INSTRUCTION=` list", n)
+        self.assertIn("never a local branch name", n)
+        self.assertIn("Claude Code reads the checked-out `CLAUDE.md` when it starts", n)
+        integration = norm(self.skill.split("## Integration", 1)[1])
+        self.assertIn("as of the base ref (`<RUN_DIR>/base-instructions`, Phase 0a)", integration)
+
+    def test_report_only_skips_every_code_running_step(self):
+        n = norm(self.p0a)
+        self.assertIn("Only the tiered lane runs, because its review agents have no shell", n)
+        for skipped in ("T4 and T5", "Phase 1", "Step 2.5 and Step 2.6", "T0's light-path preflight"):
+            self.assertIn(skipped, n)
+        self.assertIn("no implementer is dispatched and no fix is made", n)
+        self.assertIn("`--lane legacy`, `--phase1-only` and `--phase2-only` use agents that have a shell, "
+                      "so with `RUN_CODE=no` they stop", n)
+
+    def test_report_first_line_is_not_signed_off(self):
+        self.assertIn(self.REPORT_LINE, self.p0a)
+        self.assertIn(self.REPORT_LINE, section(self.tiered, "### T4 Fix", "### T5"))
+        final = norm(section(self.skill, "## Final report", "## Red Flags"))
+        self.assertIn("(report-only: `./references/trust-gate.md`)", final)
+        self.assertIn("**The report-only final report** lists the survivors with no fixes", norm(self.p0a))
+
+    def test_each_code_running_site_is_gated(self):
+        p1 = norm(section(self.skill, "### Each round", "### Phase 1 convergence"))
+        self.assertIn("3. **Fix (only with `RUN_CODE=yes`; Phase 0a).**", p1)
+        conv = norm(section(self.skill, "### Phase 1 convergence", "## Phase 2"))
+        self.assertIn("verified by running tests/build (which needs `RUN_CODE=yes`; Phase 0a)", conv)
+        self.assertIn("run any preflight, which needs `RUN_CODE=yes`", conv)
+        step25 = norm(section(self.skill, "### Step 2.5 — Fix survivors + finalize", "### Step 2.6"))
+        self.assertTrue(step25.startswith(" Only with `RUN_CODE=yes` (Phase 0a)."), step25[:80])
+        light = norm(section(self.tiered, "- `light`", "### T1"))
+        self.assertIn("only with `RUN_CODE=yes` (SKILL.md Phase 0a), run `./scripts/commit-preflight.sh`", light)
+        t4 = norm(section(self.tiered, "### T4 Fix", "### T5"))
+        self.assertTrue(t4.startswith(" Only with `RUN_CODE=yes` (SKILL.md Phase 0a)."), t4[:80])
+        row = [l for l in self.dv.splitlines() if l.startswith('| "N tests pass"')]
+        self.assertEqual(len(row), 1)
+        self.assertIn("only with `RUN_CODE=yes`", row[0])
+
+    def test_no_section_mentions_running_code_without_the_gate(self):
+        # A sweep, so a new "run the tests" step cannot slip in ungated. A section
+        # that only describes the risk or the mechanics is listed here by name.
+        describes_only = {
+            ("SKILL.md", "## Integration"),
+            ("dispatch-contract.md", "## The block every dispatch starts with"),
+            ("untrusted-input.md", "## Threat model"),
+        }
+        files = [DEEP / "SKILL.md"] + sorted((DEEP / "references").glob("*.md"))
+        hits = 0
+        for f in files:
+            for heading, body in md_sections(f.read_text(encoding="utf-8")):
+                if not RUN_CODE_WORDS.search(body):
+                    continue
+                hits += 1
+                if (f.name, heading) in describes_only:
+                    continue
+                with self.subTest(file=f.name, section=heading):
+                    self.assertIn("RUN_CODE", body)
+        self.assertGreaterEqual(hits, 8)  # positive control: the sweep found the known sites
+
+    def test_untrusted_input_explains_the_gate_and_its_limits(self):
+        n = norm(section(self.untrusted, "## Someone else's PR", "## Shell arguments"))
+        self.assertIn("Any exit but 0 means `RUN_CODE=no`", n)
+        self.assertIn("`head-mismatch`", n)
+        self.assertIn("`CHECK=email-heuristic`", n)
+        self.assertIn("Commit emails can be forged", n)
+        self.assertIn("Review someone else's PR to this repo from a separate worktree", n)
+        self.assertIn("4. **Anything the run executes.**", self.untrusted)
 
 
 if __name__ == "__main__":

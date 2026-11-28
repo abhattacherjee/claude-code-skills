@@ -57,20 +57,8 @@ Not for: a quick one-shot look (use `/pr-review-toolkit:review-pr` alone) or a t
 
 ## Prerequisites & composition
 
-This skill ORCHESTRATES two existing capabilities; it does not reimplement them:
-
-- **Phase 1** uses the `pr-review-toolkit` reviewer sub-agents
-  (`pr-review-toolkit:code-reviewer`, `:pr-test-analyzer`, `:silent-failure-hunter`,
-  `:type-design-analyzer`, `:comment-analyzer`). If that plugin is absent, fall back to the
-  `feature-dev:code-reviewer` / `Explore` agents or a `general-purpose` reviewer with the same
-  per-dimension prompts.
-- **Phase 2** uses the `review:adversarial` skill's engine and this plugin's agents
-  (`review:bug-hunter`, `review:convention-reviewer`, `review:cross-examiner`), and the scripts in
-  `skills/adversarial/scripts/` (`pick-adversary.sh`, `codex-review.sh`, `gemini-review.sh`,
-  `synthesize.py` and `pr-audit.py`). They ship in this plugin, so they are always there.
-
-Check that `pr-review-toolkit` is installed before relying on it; if it is not, use the stated
-fallback. Never silently skip a phase.
+Phase 1 uses `pr-review-toolkit` reviewers, Phase 2 the `review:adversarial` engine and this plugin's
+agents. Read `./references/composition.md` for the fallbacks and scripts. Never silently skip a phase.
 
 ---
 
@@ -102,6 +90,15 @@ fallback. Never silently skip a phase.
    `RUN_DIR` once; keep both, and keep the round counter `K` yourself. Every round below ends by writing and posting one record, so the
    PR shows each iteration: findings as threads, verdicts, counters, fixes and re-checks as replies.
 
+### Phase 0a — Trust check (before any reviewer, test or build)
+
+Someone else's change is someone else's code. **Read `./references/trust-gate.md` now and follow it.**
+Run `python3 "${CLAUDE_PLUGIN_ROOT}/skills/adversarial/scripts/pr_trust.py" author --pr <PR>` (local:
+`author --local --base <BASE>`). Exit 0 sets `RUN_CODE=yes`; **any other exit sets `RUN_CODE=no`**:
+report-only until the user says yes (tiered T0 to T3 and the report; no implementer, Phase 1,
+Step 2.5, 2.6, T4, T5, test, build, preflight, installer or script). Instructions come from the
+base ref. First line: `Not signed off: report only (<PR_AUTHOR>'s change, no code run)`.
+
 ---
 
 ## Phase 1 — Iterative review to convergence
@@ -125,7 +122,7 @@ dimension** AND the previous round's fixes introduced nothing new.
    REPORT`) and "waiting on a background job", as `./references/dispatch-contract.md` says.
    Deduplicate convergent findings (multiple reviewers flagging the same thing -> higher
    confidence). Note which are factual vs judgment calls.
-3. **Fix** all Critical/Important via a single **implementer sub-agent** on `model: "sonnet"` (Opus only
+3. **Fix (only with `RUN_CODE=yes`; Phase 0a).** Fix all Critical/Important via a single **implementer sub-agent** on `model: "sonnet"` (Opus only
    when any fix in the spec touches a security gate, data migration or destructive path; say why), given the exact, numbered fix spec (read-then-edit in its own context; this also sidesteps any parent-side
    router restrictions on Read/Edit). Address cheap Suggestions too when they reduce future review
    noise. The dispatch starts with the contract block (`./references/dispatch-contract.md`;
@@ -151,13 +148,13 @@ dimension** AND the previous round's fixes introduced nothing new.
   `PARTIAL` are not CONVERGED), and
 - That round was a re-review *after* the latest fixes (so "converged" reflects the current tree),
   and
-- Fixes were verified by running tests/build, not by inspection alone — except concerns explicitly
+- Fixes were verified by running tests/build (which needs `RUN_CODE=yes`; Phase 0a), not by inspection alone — except concerns explicitly
   recorded under Phase 0 step 5 as not executable locally, **recorded during Phase 0, before any fix
   round** (a concern added to that list after a fix cannot retroactively excuse it), which converge
   as *deferred to CI* (or *UNCOVERED*) rather than as verified.
 
 Commit Phase 1 with a clear message summarizing rounds + classes of issues fixed. Follow the
-repo's commit discipline (run any preflight; if a hook requires preflight and commit as separate
+repo's commit discipline (run any preflight, which needs `RUN_CODE=yes`; if a hook requires preflight and commit as separate
 calls, do so; respect changelog/branch rules).
 
 ---
@@ -333,6 +330,8 @@ yourself and print the same counts.
 
 ### Step 2.5 — Fix survivors + finalize
 
+Only with `RUN_CODE=yes` (Phase 0a). Report-only skips this step and Step 2.6.
+
 First check each survivor's `file:line`:
 `python3 "${CLAUDE_PLUGIN_ROOT}/skills/adversarial/scripts/check-cites.py" --diff <DIFF> --findings "<RUN_DIR>/report.json" --status survivor`,
 plus `--id <ID>` for each R3 concession. Exit 3: each finding it prints goes to the user, not the
@@ -348,10 +347,9 @@ Then finalize:
 - **Sync any deployed/derived artifacts** the change affects (e.g. re-run an installer that copies
   a test suite to a runtime location; regenerate a generated doc/architecture page). A repo's own
   CLAUDE.md often mandates this in the same change-set.
-- In PR mode, compare `gh pr view <PR> --json author --jq .author.login` with
-  `gh api user --jq .login`. If they differ, the PR is someone else's: show the user the survivors
-  and the fix diff, and commit and push only after they confirm. If either login is empty (a `gh`
-  call failed), treat the PR as someone else's.
+- Before any commit or push, use Phase 0a's result. If it was `TRUST=other` (any exit but 0), show
+  the user the survivors and the fix diff, and commit and push only after they confirm that too (a
+  yes to run code is not a yes to push). Re-run the check if the branch moved since Phase 0a.
 - Commit Phase 2 with a message naming the survivors and noting what the adversarial pass
   dismissed (and why). Push; if the repo polls CI after push, check it. Then record the round
   (phase `phase2-fix`): a `resolution` event with the pushed commit's `sha` for each survivor.
@@ -452,6 +450,7 @@ an adversary re-check of the fix range is the sign-off.
 ## Final report
 
 Summarize for the user:
+- Trust: Phase 0a's `TRUST`, `REASON`, `CHECK` and `RUN_CODE` (report-only: `./references/trust-gate.md`).
 - Phase 1: rounds run, count + classes of issues found and fixed, convergence confirmation.
 - Phase 2: R1 counts, what survived cross-examination, what was dismissed and why, any unresolved
   judgment call escalated to them.
@@ -466,6 +465,8 @@ Summarize for the user:
 
 ## Red Flags — do not
 
+- **Run someone else's code before a yes.** With `RUN_CODE=no` (Phase 0a: any exit but 0), no
+  test, build, preflight, installer, script or implementer runs, from you or any agent.
 - **Declare convergence without a re-review after the last fix.** "Converged" must reflect the
   current tree, in a round that ran *after* the fixes.
 - **Trust a finding-resolved claim without checking the diff.** Re-review verifies against source,
@@ -501,4 +502,4 @@ Summarize for the user:
 
 - `pr-review-toolkit:review-pr` — the per-dimension reviewers Phase 1 drives.
 - `review:adversarial` — the Claude-versus-adversary engine (Codex or Gemini) Phase 2 drives, and `pr-audit.py` for the audit trail.
-- Repo `CLAUDE.md` — commit/branch/preflight discipline and any "keep X in sync" mandates.
+- Repo `CLAUDE.md`, as of the base ref (`<RUN_DIR>/base-instructions`, Phase 0a) — commit/branch/preflight discipline and any "keep X in sync" mandates.

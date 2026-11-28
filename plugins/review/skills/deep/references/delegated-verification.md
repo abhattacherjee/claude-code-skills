@@ -26,7 +26,7 @@ ground truth **in your own (orchestrator) context** before repeating it to the u
 | "file written/edited" | `test -f <path> && grep -Fc "<change-unique sentinel>" <path>` | sentinel count >= 1 — the sentinel must be unique to THIS change |
 | "reverted" | `git status --porcelain <path>` + `git diff HEAD -- <path>` | **both** empty (no staged/unstaged change, no diff vs HEAD) |
 | "issue/board updated" | `gh issue view N --json state,milestone` / GraphQL re-query | field equals the expected value |
-| "N tests pass" | re-run the authoritative runner (`pytest -q`, `pnpm test`) | the runner's **own** count — NEVER accept a narrated count |
+| "N tests pass" | re-run the authoritative runner (`pytest -q`, `pnpm test`), only with `RUN_CODE=yes` (SKILL.md Phase 0a): on someone else's change the runner runs their code | the runner's **own** count — NEVER accept a narrated count |
 | "branch deleted" | `git ls-remote --heads origin <branch>` | empty output |
 | "PR merged" | `gh pr view N --json state,mergedAt` | `state` == `MERGED` (there is no `merged` field — use `state` + `mergedAt`) |
 

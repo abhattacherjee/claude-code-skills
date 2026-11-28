@@ -37,7 +37,8 @@ reviewer, so the answer is `full` whatever the script says.
 - `light` (only lockfiles or docs changed; manifests such as `package.json` can carry scripts, so
   they are `full`): first wait for CI. With a PR,
   poll `gh pr checks <PR>` until nothing is pending. Any failing check: stop and tell the user. With
-  no PR, run `./scripts/commit-preflight.sh` (or the repo's equivalent) and stop if it fails. Then
+  no PR, and only with `RUN_CODE=yes` (SKILL.md Phase 0a), run `./scripts/commit-preflight.sh` (or
+  the repo's equivalent) and stop if it fails; with `RUN_CODE=no`, skip it and say so in the report. Then
   run only the adversary find command from T1, with no Claude reviewers. Give it the whole diff,
   lockfiles included; Phase 0 would leave them out, and the diff would be empty. There are no
   Claude findings, so write `{"findings":[]}` to `<RUN_DIR>/r1-claude.json` and `{"verdicts":[]}` to
@@ -131,6 +132,10 @@ and `report.md` carry the outcome before T4 picks the survivors. Never edit `rep
 hand: Step 2.5, the re-check and any replay scoring read it.
 
 ### T4 Fix
+
+Only with `RUN_CODE=yes` (SKILL.md Phase 0a). In report-only mode, skip T4 and T5: no implementer
+is dispatched. Write the report with the survivors unfixed; its first line is
+`Not signed off: report only (<PR_AUTHOR>'s change, no code run)`.
 
 One fix wave for all survivors, as Step 2.5 says: check cites first, then one implementer sub-agent
 on `model: "sonnet"`. Never give the fixes to the adversary's model (Codex, or Gemini on the

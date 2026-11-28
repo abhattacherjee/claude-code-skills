@@ -1,0 +1,285 @@
+#!/usr/bin/env python3
+"""pr_trust.py - author trust check and base-ref instruction files.
+
+Subcommands:
+  author --pr <N>                 Is PR <N> mine, and is my checkout its head?
+  author --local --base <ref>     Are the commits on top of <ref> mine?
+  instructions --base <ref> --out <dir>
+                                  Write the base ref's CLAUDE.md, AGENTS.md,
+                                  GEMINI.md and .claude/rules/* files to <dir>
+                                  and list the ones the diff changes.
+
+Every KEY=VALUE line goes to stdout. Human messages go to stderr.
+
+Exit codes:
+  author:        0 = TRUST=self, 3 = TRUST=other, 2 = usage error
+  instructions:  0 = ok, 2 = any error
+
+Security gate: anything unclear, failing or unexpected ends as TRUST=other
+(exit 3). TRUST=self is printed only after every check passed.
+
+Runs `gh` and `git` from PATH in the current directory's repo.
+"""
+import argparse
+import os
+import posixpath
+import re
+import subprocess
+import sys
+
+TIMEOUT = 120
+INSTRUCTION_NAMES = ("CLAUDE.md", "AGENTS.md", "GEMINI.md")
+RULES_PREFIX = ".claude/rules/"
+
+
+class CmdError(Exception):
+    """A gh or git call failed, timed out or could not start."""
+
+
+def run(argv):
+    """Run an argument list (never a shell); return stdout text or raise."""
+    try:
+        p = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           timeout=TIMEOUT)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise CmdError("%s: %s" % (argv[0], exc))
+    if p.returncode != 0:
+        raise CmdError("%s exited %d" % (" ".join(argv[:3]), p.returncode))
+    return p.stdout.decode("utf-8", "replace")
+
+
+def run_bytes(argv):
+    try:
+        p = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           timeout=TIMEOUT)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise CmdError("%s: %s" % (argv[0], exc))
+    if p.returncode != 0:
+        raise CmdError("%s exited %d" % (" ".join(argv[:3]), p.returncode))
+    return p.stdout
+
+
+def emit(*lines):
+    for line in lines:
+        sys.stdout.write(line + "\n")
+    sys.stdout.flush()
+
+
+def other(reason):
+    emit("TRUST=other", "REASON=" + reason)
+    return 3
+
+
+def single_line(value):
+    """True when value is one printable line (safe to print as KEY=VALUE)."""
+    return not re.search(r"[\x00-\x1f\x7f]", value)
+
+
+# ---------------------------------------------------------------- author
+
+def author_pr(pr):
+    try:
+        pr_login = run(["gh", "pr", "view", pr, "--json", "author",
+                        "--jq", ".author.login"]).strip()
+        head = run(["gh", "pr", "view", pr, "--json", "headRefOid",
+                    "--jq", ".headRefOid"]).strip()
+        me = run(["gh", "api", "user", "--jq", ".login"]).strip()
+        local_head = run(["git", "rev-parse", "HEAD"]).strip()
+    except CmdError as exc:
+        sys.stderr.write("pr_trust: %s\n" % exc)
+        return other("gh-failed")
+    # A value with a newline could forge KEY=VALUE lines; refuse it unprinted.
+    if not (single_line(pr_login) and single_line(me)
+            and single_line(head) and single_line(local_head)):
+        return other("gh-failed")
+    emit("PR_AUTHOR=" + pr_login, "GH_USER=" + me)
+    if not pr_login or not me:
+        return other("login-empty")
+    if pr_login.lower() != me.lower():
+        return other("author-differs")
+    # Both heads must be present: "" == "" must never count as a match.
+    if not head or not local_head or head.lower() != local_head.lower():
+        return other("head-mismatch")
+    emit("TRUST=self")
+    return 0
+
+
+def author_local(base):
+    try:
+        sha = run(["git", "rev-parse", "HEAD"]).strip()
+    except CmdError as exc:
+        sys.stderr.write("pr_trust: %s\n" % exc)
+        return other("git-failed")
+    if not sha or not single_line(sha):
+        return other("git-failed")
+    logins = None
+    me = ""
+    try:
+        me = run(["gh", "api", "user", "--jq", ".login"]).strip()
+        pulls = run(["gh", "api",
+                     "repos/{owner}/{repo}/commits/%s/pulls" % sha,
+                     "--jq", ".[].user.login"])
+        found = [x.strip() for x in pulls.splitlines() if x.strip()]
+        if found:
+            logins = found
+    except CmdError as exc:
+        sys.stderr.write("pr_trust: %s\n" % exc)
+        logins = None
+    if logins is not None:
+        if not all(single_line(x) for x in logins) or not single_line(me):
+            return other("pr-author-differs")
+        emit("PR_AUTHORS=" + ",".join(logins))
+        if not me or any(x.lower() != me.lower() for x in logins):
+            return other("pr-author-differs")
+        emit("TRUST=self", "CHECK=commit-pr-lookup")
+        return 0
+    emit("CHECK=email-heuristic")
+    try:
+        log = run(["git", "log", "--format=%ae", base + "..HEAD"])
+    except CmdError as exc:
+        sys.stderr.write("pr_trust: %s\n" % exc)
+        return other("git-failed")
+    try:
+        mine = run(["git", "config", "user.email"]).strip()
+    except CmdError:
+        return other("no-user-email")
+    if not mine:
+        return other("no-user-email")
+    # One line per commit. An empty line is a commit with an empty author
+    # email: keep it, so it counts as foreign.
+    emails = log.split("\n")
+    if emails and emails[-1] == "":
+        emails.pop()
+    for email in emails:
+        if email.strip().lower() != mine.lower():
+            return other("foreign-commit-email")
+    emit("TRUST=self")
+    return 0
+
+
+# ---------------------------------------------------------- instructions
+
+def is_instruction(path):
+    return (posixpath.basename(path) in INSTRUCTION_NAMES
+            or path.startswith(RULES_PREFIX))
+
+
+def fail(msg):
+    sys.stderr.write("pr_trust: %s\n" % msg)
+    return 2
+
+
+def instructions(base, out):
+    try:
+        run(["git", "rev-parse", "--verify", "--quiet", base + "^{commit}"])
+    except CmdError:
+        return fail("unknown ref: %s" % base)
+    try:
+        tree = run_bytes(["git", "ls-tree", "-r", "--name-only", "-z", base])
+        diff = run_bytes(["git", "diff", "--name-only", "--no-renames", "-z",
+                          base + "...HEAD"])
+    except CmdError as exc:
+        return fail(str(exc))
+    kept = sorted(set(p for p in _paths(tree) if is_instruction(p)))
+    changed = sorted(set(p for p in _paths(diff) if is_instruction(p)))
+    for p in kept + changed:
+        if not single_line(p):
+            return fail("refusing path with control characters: %r" % p)
+    for p in kept:
+        if p.startswith("/") or ".." in p.split("/"):
+            return fail("refusing unsafe path: %r" % p)
+    try:
+        os.makedirs(out, exist_ok=True)
+    except OSError as exc:
+        return fail("cannot create %s: %s" % (out, exc))
+    root = os.path.realpath(out)
+    written = []
+    for p in kept:
+        try:
+            data = run_bytes(["git", "show", "%s:%s" % (base, p)])
+        except CmdError as exc:
+            return fail(str(exc))
+        target = os.path.join(root, *p.split("/"))
+        parent = os.path.dirname(target)
+        # Check before writing: a symlinked directory or file in <dir> must
+        # not redirect the write outside it.
+        try:
+            os.makedirs(parent, exist_ok=True)
+            if not _inside(os.path.realpath(parent), root):
+                return fail("path escapes output dir: %r" % p)
+            if os.path.islink(target):
+                return fail("refusing to write through symlink: %r" % p)
+            with open(target, "wb") as f:
+                f.write(data)
+            if not _inside(os.path.realpath(target), root):
+                return fail("path escapes output dir: %r" % p)
+        except OSError as exc:
+            return fail("cannot write %r: %s" % (p, exc))
+        written.append(p)
+    for p in written:
+        emit("BASE_INSTRUCTION=" + p)
+    for p in changed:
+        emit("CHANGED_INSTRUCTION=" + p)
+    return 0
+
+
+def _paths(raw):
+    return [x.decode("utf-8", "surrogateescape")
+            for x in raw.split(b"\0") if x]
+
+
+def _inside(path, root):
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+# ------------------------------------------------------------------ main
+
+def parser():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd")
+    sub.required = True
+    a = sub.add_parser("author", help="author trust check")
+    g = a.add_mutually_exclusive_group(required=True)
+    g.add_argument("--pr", help="PR number (digits only)")
+    g.add_argument("--local", action="store_true")
+    a.add_argument("--base", help="base ref (required with --local)")
+    i = sub.add_parser("instructions", help="base-ref instruction files")
+    i.add_argument("--base", required=True)
+    i.add_argument("--out", required=True)
+    return ap
+
+
+def main(argv=None):
+    ap = parser()
+    args = ap.parse_args(argv)
+    if args.cmd == "author":
+        if args.pr is not None:
+            if args.base is not None:
+                ap.error("--base is only for --local")
+            if not re.fullmatch(r"[0-9]+", args.pr):
+                ap.error("--pr must be all digits")
+            return guarded(lambda: author_pr(args.pr))
+        if not args.base:
+            ap.error("--local requires --base")
+        if args.base.startswith("-"):
+            ap.error("--base must not start with '-'")
+        return guarded(lambda: author_local(args.base))
+    if args.base.startswith("-"):
+        ap.error("--base must not start with '-'")
+    try:
+        return instructions(args.base, args.out)
+    except Exception as exc:  # fail closed: any surprise is an error exit
+        return fail("unexpected error: %s" % exc)
+
+
+def guarded(fn):
+    """Any unexpected error in a trust check ends as TRUST=other, exit 3."""
+    try:
+        return fn()
+    except Exception as exc:
+        sys.stderr.write("pr_trust: unexpected error: %s\n" % exc)
+        return other("internal-error")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
