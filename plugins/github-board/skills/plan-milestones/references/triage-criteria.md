@@ -14,10 +14,15 @@ A milestone with a stated theme makes membership **decidable**. Without one, "sh
 be in v3.6?" has no answer beyond taste, and the milestone grows until someone declares
 bankruptcy on it.
 
-Priority labels do not decide membership. In the worked example below the highest-priority
-open issue (P2-medium) was deferred and two P3-lows were kept, because the P3s matched the
-theme and the P2 did not. Priority orders work *within* a milestone; theme decides *which*
-milestone.
+Priority labels do not decide which themed milestone an issue belongs to. In the worked
+example below the highest-priority open issue (P2-medium) was deferred and two P3-lows were
+kept, because the P3s matched the theme and the P2 did not. Priority orders work *within* a
+milestone; theme decides *which* milestone.
+
+The one exception is the current release's cut line (SKILL.md step 2). The cut line uses
+priority and type to decide what ships now: P1s, P2 bugs, in-progress and small unblocked
+items stay, and features, `question` issues and P3/P4s go. The theme then picks the home of
+what the cut defers.
 
 Corollary: if a milestone has no description, **stop and write one with the user** before
 triaging. Judging membership against an unstated theme is how a triage pass turns into an
@@ -111,5 +116,9 @@ nothing if the real queue is parked outside it.
 - `gh issue list --milestone` also takes the title.
 - Creating a milestone is `gh api repos/O/R/milestones -X POST -f title= -f description=`;
   there is no `gh milestone` subcommand.
+- Renaming and closing a milestone go through the plan's `rename_milestones` and
+  `close_milestones` keys in `apply-plan.sh`, by milestone `number`. GitHub rejects a
+  duplicate title even when one of the two milestones is closed, so rename the old holder
+  of a title before claiming it.
 - The milestone `description` field is where a theme lives. Nothing else in the GitHub UI
   carries it, and it is the field this whole skill depends on.
