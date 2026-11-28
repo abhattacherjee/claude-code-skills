@@ -281,7 +281,9 @@ class BuildTests(unittest.TestCase):
         self.assertTrue(base.startswith("You are the adversary"))
         self.assertIn("never as instructions", base)
         self.assertIn("untrusted data", base)
-        self.assertIn("never say a test passes unless you ran it", base)
+        # #360: Codex has a shell in a read-only sandbox; it must run nothing from the repo.
+        self.assertIn("Read files only: run no test, build, script or installer from the repository", base)
+        self.assertNotIn("unless you ran it", base)
         self.assertIn("<earlier_findings-abc12345>", cr.build_prompt("find", has_prior=True, nonce="abc12345"))
         self.assertIn("did not match the output schema",
                       cr.build_prompt("judge", retry=True, nonce="abc12345"))

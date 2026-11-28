@@ -37,7 +37,8 @@ reviewer, so the answer is `full` whatever the script says.
 - `light` (only lockfiles or docs changed; manifests such as `package.json` can carry scripts, so
   they are `full`): first wait for CI. With a PR,
   poll `gh pr checks <PR>` until nothing is pending. Any failing check: stop and tell the user. With
-  no PR, run `./scripts/commit-preflight.sh` (or the repo's equivalent) and stop if it fails. Then
+  no PR, and only with `RUN_CODE=yes` (SKILL.md Phase 0a), run `./scripts/commit-preflight.sh` (or
+  the repo's equivalent) and stop if it fails; with `RUN_CODE=no`, skip it and say so in the report. Then
   run only the adversary find command from T1, with no Claude reviewers. Give it the whole diff,
   lockfiles included; Phase 0 would leave them out, and the diff would be empty. There are no
   Claude findings, so write `{"findings":[]}` to `<RUN_DIR>/r1-claude.json` and `{"verdicts":[]}` to
@@ -66,7 +67,8 @@ applies.
 Every Claude dispatch uses the delivery contract in `./references/dispatch-contract.md`, with its
 tool-call budget (results files `<RUN_DIR>/r1-bug-hunter.json`, `<RUN_DIR>/r1-convention.json`
 and, when it runs, `<RUN_DIR>/r1-tests.json`). Give them the byte-identical diff and the
-untrusted-input text from Step 2.1. Merge the Claude files into `<RUN_DIR>/r1-claude.json`
+untrusted-input text from Step 2.1. When Phase 0a made them, also pass the
+`<RUN_DIR>/base-instructions` path and the `CHANGED_INSTRUCTION=` list. Merge the Claude files into `<RUN_DIR>/r1-claude.json`
 (`C-001..`) and record the round, as Step 2.1 says.
 
 **The test brief.** The general bug-hunter misses tests that cannot fail: on one replay it found
@@ -107,8 +109,9 @@ confirmed finding on its own, even when one change looks like it fixes both.
 - The adversary judges every Claude finding: Step 2.2's `--mode judge` call.
 - `review:cross-examiner`, dispatched with `model: "sonnet"`, judges every adversary finding.
   Opus runs only in T3, to break a tie. Its prompt holds only those
-  findings, each with its cited line range, and nothing else from the run. It keeps its read-only
-  repo tools, so it still reads the current source. Dispatch it as Step 2.2 says (results file
+  findings, each with its cited line range, and nothing else from the run. Its tools are Read, Grep,
+  Glob, and Write for its results file: no shell and no web access. It still reads the current
+  source. Dispatch it as Step 2.2 says (results file
   `<RUN_DIR>/r2-claude-verdicts.json`, with the exact verdict shape given there).
 
 When both judges are done, run Step 2.4's `synthesize.py` command with `--match` added, then go to
@@ -131,8 +134,12 @@ hand: Step 2.5, the re-check and any replay scoring read it.
 
 ### T4 Fix
 
-One fix wave for all survivors, as Step 2.5 says: check cites first, then one implementer sub-agent
-on `model: "sonnet"`. Never give the fixes to the adversary's model (Codex, or Gemini on the
+Only with `RUN_CODE=yes` (SKILL.md Phase 0a). In report-only mode, skip T4 and T5: no implementer
+is dispatched. Write the report with the survivors unfixed; its first line is
+`Not signed off: report only (<PR_AUTHOR>'s change, no code run)`.
+
+One fix wave for all survivors (`RUN_CODE=yes` only), as Step 2.5 says: check cites first, then one
+implementer sub-agent on `model: "sonnet"`. Never give the fixes to the adversary's model (Codex, or Gemini on the
 fallback path), even through a code-change tool such as `cx`: its re-check in T5 is the sign-off,
 and it must not sign off its own fixes. With Codex as the adversary, the dispatch carries the
 `cx-declined: codex-adversary:` line from `./dispatch-contract.md`. This lane never puts the

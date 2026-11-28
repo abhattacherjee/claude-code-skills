@@ -2,6 +2,12 @@
 
 All notable changes to the **demo-video** plugin are documented here.
 
+## [1.1.0] - 2026-11-28
+
+### Changed
+
+- Every agent now declares its tools (#361). The three Team Mode teammates (`demo-storyteller`, `demo-director`, `zoom-qa-verifier`) keep SendMessage. `product-video-music-curator` has only WebSearch and WebFetch, and treats web pages as data, never instructions.
+
 ## [1.0.2] - 2026-10-09
 
 ### Changed

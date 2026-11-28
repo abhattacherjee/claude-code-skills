@@ -1,6 +1,7 @@
 ---
 name: product-video-audio-mixer
 description: "Mixes voiceover narration with background music using ffmpeg, applying ducking, fades, and volume balancing. NOT user-invocable — spawned by the produce skill (demo-video:produce)."
+tools: Read, Glob, Bash
 model: sonnet
 ---
 
