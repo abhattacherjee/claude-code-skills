@@ -251,6 +251,27 @@ if [[ -n "$ADD_PLUGIN" ]] && is_standalone_plugin "$ADD_PLUGIN"; then
   early_fail "$ADD_PLUGIN ships from its own marketplace; not adding it to this monorepo"
 fi
 
+# Split only on commas. The line-based discovery lists are safe to build
+# after this check, including when an argument contained a trailing newline.
+HIDDEN_MANIFESTS=()
+check_skill_arguments() {
+  local flag="$1" rest="$2," name src
+  while [[ -n "$rest" ]]; do
+    name=${rest%%,*}
+    rest=${rest#*,}
+    [[ -n "$name" ]] || continue
+    is_path_component "$name" || early_fail "$flag: $(printf %q "$name") is not a single path component"
+    # An explicit dot-directory is a valid skill source. Its agents are
+    # copied by the main sync loop, but */plugin-manifest.json won't see it.
+    if [[ "$name" == .* ]]; then
+      src=$(skill_source_dir "$name")
+      [[ -z "$src" ]] || HIDDEN_MANIFESTS+=("$src/plugin-manifest.json")
+    fi
+  done
+}
+check_skill_arguments --skills "$SKILLS_LIST"
+check_skill_arguments --add "$ADD_SKILL"
+
 # check_plugin_build: the checks --add-plugin makes on ./build/$ADD_PLUGIN/
 # before anything is copied. Prints the reason on stderr and returns 1.
 # refuse_plugin_symlinks: plugins/ itself, and every entry directly under it,
@@ -629,9 +650,10 @@ fi
 MANIFEST_SKILL_SOURCES=""
 MANIFEST_PLUGINS=""
 map_manifest_skill_sources() {
-  local m pname seen="" pairs sname ssrc sok dir bad="" jqerr published
+  local m pname seen="" pairs sname ssrc sok dir bad="" jqerr published parent fallback errors line
   local us=$'\037'
-  for m in "$SKILLS_HOME"/*/plugin-manifest.json "$MONOREPO_DIR"/*/plugin-manifest.json; do
+  for m in "$SKILLS_HOME"/*/plugin-manifest.json "$MONOREPO_DIR"/*/plugin-manifest.json \
+           ${HIDDEN_MANIFESTS[@]+"${HIDDEN_MANIFESTS[@]}"}; do
     [[ -f "$m" ]] || continue
     if ! jqerr=$(jq empty "$m" 2>&1); then
       echo "Error: $m is not valid JSON:" >&2
@@ -644,8 +666,17 @@ map_manifest_skill_sources() {
       bad=1
       continue
     fi
-    pname=$(jq -r '.name // "" | if type == "string" then . else "" end' "$m")
-    [[ -z "$pname" ]] && pname=$(basename "$(dirname "$m")")
+    parent=${m%/*}
+    fallback=${parent##*/}
+    if ! errors=$(manifest_name_errors "$m" "$fallback"); then
+      while IFS= read -r line; do printf 'Error: %s: %s\n' "$m" "$line" >&2; done <<< "$errors"
+      bad=1
+      continue
+    fi
+    # Explicitly selected hidden skills do not participate in plugin discovery.
+    [[ "$fallback" == .* ]] && continue
+    pname=$(jq -r '.name // ""' "$m")
+    [[ -n "$pname" ]] || pname="$fallback"
     if printf '%s' "$seen" | grep -qxF -- "$pname"; then continue; fi
     seen="${seen}${pname}"$'\n'
     is_standalone_plugin "$pname" && continue
@@ -1531,7 +1562,7 @@ if [[ -x "$PREPARE_SCRIPT" ]]; then
   # caller's cwd — otherwise a sync run from the monorepo root leaves an
   # untracked ./build/ tree that a routine `git add -A` would commit. One temp
   # dir covers the whole auto-build stage; each plugin gets its own subdir.
-  _AUTO_BUILD_TMP="$(mktemp -d)"
+  _AUTO_BUILD_TMP="$(mktemp -d "${TMPDIR:-/tmp}/sync-autobuild.XXXXXX")"
   trap 'rm -rf "$_AUTO_BUILD_TMP"' EXIT
 
   # Manifests live either in the local skills home or in an in-repo top-level
@@ -1541,9 +1572,20 @@ if [[ -x "$PREPARE_SCRIPT" ]]; then
 
   for _MANIFEST in "$SKILLS_HOME"/*/plugin-manifest.json "$MONOREPO_DIR"/*/plugin-manifest.json; do
     [[ ! -f "$_MANIFEST" ]] && continue
-    _MANIFEST_SKILL=$(basename "$(dirname "$_MANIFEST")")
-    _MANIFEST_NAME=$(jq -r '.name // ""' "$_MANIFEST" 2>/dev/null)
-    [[ -z "$_MANIFEST_NAME" ]] && _MANIFEST_NAME="$_MANIFEST_SKILL"
+    _MANIFEST_PARENT=${_MANIFEST%/*}
+    _MANIFEST_SKILL=${_MANIFEST_PARENT##*/}
+    _MANIFEST_NAME=$(jq -jr 'if .name == null then empty else .name, "." end' "$_MANIFEST")
+    if [[ -z "$_MANIFEST_NAME" ]]; then
+      _MANIFEST_NAME="$_MANIFEST_SKILL"
+    else
+      _MANIFEST_NAME=${_MANIFEST_NAME%.}
+    fi
+    # Backstop: the early pass checks the same manifests; this re-check guards
+    # the path built below in case this read differs.
+    if ! is_path_component "$_MANIFEST_NAME"; then
+      printf '  ERROR: %s: plugin name <%q> is not a single path component\n' "$_MANIFEST" "$_MANIFEST_NAME" >&2
+      exit 1
+    fi
 
     # Local-first precedence. Announce every shadowed manifest by name — a
     # silent skip here is exactly what makes a stale source invisible.
@@ -1754,15 +1796,7 @@ if [[ -x "$PREPARE_SCRIPT" ]]; then
           # re-run. The exit happens at the end of this loop — still ahead of
           # every stage that regenerates the catalogue.
           #
-          # The record is written FIRST, before the log is echoed. $_BUILD_LOG
-          # is named after $_MANIFEST_NAME, which is free text out of the
-          # manifest's `.name`: a `/` in it makes the `>"$_BUILD_LOG"` redirect
-          # fail, so no log file exists, so `sed` on it fails, and under `set -e`
-          # that kills the run before _FAILED_BUILDS is ever assigned — losing
-          # the whole point of collecting failures, since the summary that names
-          # every broken manifest in one pass then never prints. `|| true` on
-          # the sed for the same reason: reporting the failure must not be able
-          # to destroy the record of it.
+          # Record the failure even when its log could not be written.
           echo "  ERROR: prepare-plugin.sh failed for $_MANIFEST" >&2
           _FAILED_BUILDS="${_FAILED_BUILDS:+$_FAILED_BUILDS }$_MANIFEST"
           sed 's/^/    | /' "$_BUILD_LOG" >&2 || true

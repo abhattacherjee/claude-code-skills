@@ -2,11 +2,17 @@
 
 All notable changes to the **publish** skill (was `skill-publishing`) are documented here.
 
-## [1.3.1] - 2026-11-28
+## [1.3.2] - 2026-11-28
 
 ### Changed
 
 - `validate-plugin.sh` now requires a non-empty `tools:` line (not `*`) in every agent's frontmatter, in any YAML form: an indented or unindented list, quotes, brackets, YAML tags or anchors, or a trailing comment (#361).
+
+## [1.3.1] - 2026-11-28
+
+### Security
+
+- A plugin, skill, command or agent name in `plugin-manifest.json` must be a single path component. An empty name, `.`, `..`, a slash or a control character stops the run before it writes output. The error identifies the manifest and field. Sync also refuses a `--skills` or `--add` name that is `.` or `..` or contains `/` or a control character, before writing (#94).
 
 ## [1.3.0] - 2026-10-09
 

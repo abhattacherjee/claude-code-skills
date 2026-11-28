@@ -66,9 +66,11 @@ check() {
     bad "$label" "exit $RC, want $want. stdout: $(printf '%s' "$OUT" | head -2) stderr: $(printf '%s' "$ERR" | head -2)"
     return 0
   fi
-  if [[ -n "$ore" ]] && ! printf '%s' "$OUT" | grep -Eq -- "$ore"; then
+  # A here-string, not `printf | grep -q`: under pipefail, grep -q exits at the
+  # first match, printf can take SIGPIPE, and the pipeline then reads as no match.
+  if [[ -n "$ore" ]] && ! grep -Eq -- "$ore" <<< "$OUT"; then
     bad "$label" "stdout lacks /$ore/: $(printf '%s' "$OUT" | head -4)"
-  elif [[ -n "$ere" ]] && ! printf '%s' "$ERR" | grep -Eq -- "$ere"; then
+  elif [[ -n "$ere" ]] && ! grep -Eq -- "$ere" <<< "$ERR"; then
     bad "$label" "stderr lacks /$ere/: $(printf '%s' "$ERR" | head -4)"
   else
     ok "$label"
