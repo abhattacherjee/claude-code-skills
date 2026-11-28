@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# apply-plan.sh — apply a milestone-focus plan: create target milestones, move issues,
-# and comment the rationale on each moved issue. closed_moves fix the milestone of a
-# closed issue with no comment. Every milestone write is REST by number
-# (`gh api -X PATCH repos/O/R/issues/N -F milestone=<number>`). Unlike
-# `gh issue edit --milestone <title>`, REST by number can assign a closed milestone.
+# apply-plan.sh — rename milestones, create targets, move issues, then close empty
+# milestones. Renames and closes identify milestones in the original listing. Moves
+# use the resulting titles and assign by REST number, even for closed milestones.
+# Each move gets a rationale comment. closed_moves fix a closed issue without one.
 #
 # The rationale comment is not optional decoration. Six months later the milestone
 # assignment is visible but the reasoning is not, and "why isn't this in the release?"
@@ -27,6 +26,9 @@ Options:
 Plan shape:
   {
     "repo": "owner/repo",
+    "rename_milestones": [
+      {"number": 13, "new_title": "Fitness coach", "description": "Theme: ..."}
+    ],
     "create_milestones": [
       {"title": "v3.7", "description": "Theme: ... (why these belong together)"}
     ],
@@ -38,6 +40,9 @@ Plan shape:
     ],
     "keep": [
       {"issue": 336, "note": "Why it stays (optional, not written anywhere)"}
+    ],
+    "close_milestones": [
+      {"number": 11}, {"title": "Old backlog"}
     ]
   }
 
@@ -45,16 +50,29 @@ Every move REQUIRES a rationale of at least 10 characters, posted as a comment; 
 script refuses the plan otherwise. closed_moves set the release milestone of a closed
 issue: no rationale, no comment. The target may be a closed milestone.
 
-Refused before anything is written: moves, closed_moves, create_milestones or keep
-that is not a list, or an entry that is not an object; a repo that is not OWNER/REPO
-or has a . or .. part; an issue that is not a positive integer; a create_milestones
-entry without a non-empty string title; an issue listed more than once; a target
-that does not exist and is not in create_milestones; a target title held by two
-milestones; an empty milestone list; and a closed_moves issue that is open or whose
-state cannot be read. A create_milestones title that exists is not created again.
+Each of the six action keys takes a list of objects. The repo must be OWNER/REPO
+with no . or .. part. Each moved issue needs a positive integer number and may
+appear only once across moves and closed_moves. Each create needs a non-empty
+string title. Each move target must exist or be created by the plan. An ambiguous
+target, an unreadable milestone listing, or an open or unreadable closed_moves
+issue causes the script to refuse the plan before any write.
 
-A write fails when gh fails (its error and the response body are printed) or when
-the reply names another milestone. The rest of the plan still runs.
+Renames and closes each require exactly one positive integer number or non-empty
+string title matching one milestone in the original listing (all states). Each list
+may name a milestone only once. A rename needs a non-empty string new_title, a
+string description, or both. Milestone titles and rename descriptions passed to
+gh cannot contain NUL. Renames must leave unique titles. Rename the holder of a
+desired title first. To swap titles, use an interim title in a separate plan.
+Use numbers for plans you may retry, since each run resolves titles anew.
+
+Renames run in list order, followed by creates, moves (including closed_moves),
+then closes. Create and move targets use the titles after all renames. An existing
+title skips creation. A move into a milestone being closed is refused. Every open
+item in a closing milestone must move out via moves. An unreadable list refuses
+the plan. A close also requires a fresh open_issues count of zero at apply time.
+
+A failed rename stops all further writes. Other write failures are collected and
+reported at the end. Already renamed and already closed milestones skip their PATCH.
 
 Exit codes: 0 ok · 1 error, or any write failed ("completed with N failure(s): #11 #12")
             · 2 usage
@@ -79,17 +97,25 @@ done
 [ -f "$PLAN" ] || { echo "ERROR: plan file not found: $PLAN" >&2; exit 1; }
 command -v gh >/dev/null 2>&1 || { echo "ERROR: gh not found on PATH" >&2; exit 1; }
 command -v jq >/dev/null 2>&1 || { echo "ERROR: jq not found on PATH" >&2; exit 1; }
-jq -e . "$PLAN" >/dev/null 2>&1 || { echo "ERROR: plan is not valid JSON" >&2; exit 1; }
+# Preflight and writes must read the same single plan, even if FILE is edited.
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+ERRF="$WORK/gh.err"
+if ! jq -ces 'if length == 1 then .[0] else error("expected one plan") end' "$PLAN" > "$WORK/plan.json"; then
+  echo "ERROR: the plan must contain a single valid JSON object" >&2
+  exit 1
+fi
+PLAN="$WORK/plan.json"
 
 # --- validate the plan's shape before anything reads it ---------------------
 # A list where an object belongs, or the other way round, used to crash a jq filter below
-# (exit 5) instead of saying which key is wrong.
+# (exit 5) instead of saying which key is wrong. Legacy keys accept null as absent.
 SHAPE=$(jq -r '
   if type != "object" then "  the plan is a \(type), not an object"
   else
-    [ ("moves", "closed_moves", "create_milestones", "keep") as $k
+    [ ("moves", "closed_moves", "create_milestones", "keep", "rename_milestones", "close_milestones") as $k
       | .[$k] as $v
-      | if $v == null then empty
+      | if (has($k) | not) or ($v == null and $k != "rename_milestones" and $k != "close_milestones") then empty
         elif ($v | type) != "array" then "  \($k) is a \($v | type), not a list"
         else ($v | to_entries[] | select((.value | type) != "object")
               | "  \($k)[\(.key)] is a \(.value | type), not an object")
@@ -154,9 +180,6 @@ if [ -n "$DUP" ]; then
   exit 1
 fi
 
-ERRF=$(mktemp)
-trap 'rm -f "$ERRF"' EXIT
-
 # No --jq here: gh applies --jq to each page, so past 100 milestones it printed one array per
 # page and `jq --argjson` below failed. `jq -s add` joins the pages whether gh merged them into
 # one array or printed them back to back. A failed read stops the script: an empty list would
@@ -166,17 +189,87 @@ if ! MS_RAW=$(gh api "repos/$REPO/milestones?state=all&per_page=100" --paginate)
   echo "ERROR: could not list milestones for $REPO (see above); nothing was changed." >&2
   exit 1
 fi
-# Every state, with its number. Unlike `gh issue edit --milestone`, REST by number can
-# assign a closed milestone.
-EXISTING=$(printf '%s' "$MS_RAW" | jq -cs 'add // [] | map({title, number, state})') || {
+# Keep descriptions until the no-op check. Passing the unabridged listing as a
+# command-line argument can exceed the OS argument size limit.
+BEFORE=$(jq -cs 'if length > 0 and all(.[]; type == "array")
+                  then add | map({title, number, state, description})
+                  else error("expected milestone pages") end' <<< "$MS_RAW") || {
   echo "ERROR: could not read the milestone list for $REPO; nothing was changed." >&2
   exit 1
 }
+
+# Resolve *both* lists before simulating anything. A title freed and reused
+# during this plan must still identify its original owner in these two lists.
+MILESTONE_PLAN=$(jq -c --slurpfile plans "$PLAN" '
+  def refuse: "ERROR: \(.)\n" | halt_error(1);
+  def positive_number: type == "number" and (tostring | test("^[1-9][0-9]*$"));
+  def nonempty_title: type == "string" and length > 0;
+  def identified($entries; $key):
+    . as $before |
+    [$entries[] | . as $e |
+     if has("number") == has("title") then
+       "\($key): give exactly one of number or title" | refuse
+     elif has("number") and (.number | positive_number | not) then
+       "\($key): number must be a positive integer" | refuse
+     elif has("title") and (.title | nonempty_title | not) then
+       "\($key): title must be a non-empty string" | refuse
+     else
+       [$before[] | select(if $e | has("number") then .number == $e.number
+                           else .title == $e.title end)]
+     end |
+     if length == 0 then "\($key): unknown milestone \($e.number // $e.title)" | refuse
+     elif length > 1 then "\($key): ambiguous milestone \($e.number // $e.title)" | refuse
+     else .[0] end |
+     if (.number | positive_number | not) or (.title | nonempty_title | not)
+        or (.state != "open" and .state != "closed") then
+       "\($key): invalid milestone in listing: \(.)" | refuse
+     else {ms: ., entry: $e} end] |
+    (group_by(.ms.number) | map(select(length > 1)) | first) as $dup |
+    if $dup then "\($key): milestone #\($dup[0].ms.number) listed more than once" | refuse
+    else . end;
+
+  $plans[0] as $p |
+  identified($p.rename_milestones // []; "rename_milestones") as $renames |
+  identified($p.close_milestones // []; "close_milestones") as $closes |
+  reduce $renames[] as $r ({milestones: map({title, number, state}), renames: []};
+    $r.entry as $e | $r.ms as $ms |
+    if ($e | has("new_title") or has("description") | not) then
+      "rename #\($ms.number) needs new_title and/or description" | refuse
+    elif ($e | has("new_title")) and ($e.new_title | nonempty_title | not) then
+      "rename #\($ms.number): new_title must be a non-empty string" | refuse
+    elif ($e | has("description")) and ($e.description | type != "string") then
+      "rename #\($ms.number): description must be a string" | refuse
+    else . end |
+    ($e.new_title // $ms.title) as $title |
+    (first(.milestones[] | select(.title == $e.new_title and .number != $ms.number)) // null) as $holder |
+    if $holder then
+      "rename \($ms.title) -> \($title): \($title) is still held by #\($holder.number); rename it first. For a swap, use an interim title in a separate plan." | refuse
+    else
+      (.milestones[] | select(.number == $ms.number)).title = $title |
+      .renames += [{number: $ms.number, old_title: $ms.title, title: $title, description: $e.description,
+                    noop: ($title == $ms.title and (($e | has("description") | not)
+                                                    or $ms.description == $e.description))}]
+    end) |
+  .closes = [$closes[].ms.number as $n | .milestones[] | select(.number == $n)] |
+  # NUL cannot occur in a gh argument. Truncating a move target here could
+  # direct it into a milestone that passed the close check under another title.
+  if (.renames != [] or .closes != []) and
+     any((.renames[].title, (.renames[] | .description // ""), .closes[].title,
+          $p.create_milestones[]?.title, $p.moves[]?.to, $p.closed_moves[]?.to);
+         index("\u0000") != null) then
+    "milestone titles and rename descriptions passed to gh cannot contain NUL" | refuse
+  else . end
+' <<< "$BEFORE") || exit 1
+EXISTING=$(jq -c '.milestones' <<< "$MILESTONE_PLAN")
+TOTAL_RENAMES=$(jq '.renames | length' <<< "$MILESTONE_PLAN")
+RENAMES=$(jq -c '.renames[] | select(.noop | not)' <<< "$MILESTONE_PLAN")
+CLOSING_TITLES=$(jq -c '[.closes[].title]' <<< "$MILESTONE_PLAN")
+OPEN_CLOSES=$(jq -c '.closes[] | select(.state == "open")' <<< "$MILESTONE_PLAN")
 UNKNOWN=$(jq -r --argjson have "$EXISTING" '
   ([.create_milestones // [] | .[].title]) as $new | [$have[].title] as $titles |
   [(.moves // []) + (.closed_moves // []) | .[].to] | unique
   | map(select((. as $t | $titles | index($t)) == null and (. as $t | $new | index($t)) == null))
-  | join(", ")' "$PLAN")
+  | map(@json) | join(", ")' "$PLAN")
 if [ -n "$UNKNOWN" ]; then
   echo "ERROR: move targets that neither exist nor are being created: $UNKNOWN" >&2
   echo "       add them to create_milestones, or fix the title (titles are case-sensitive)." >&2
@@ -195,6 +288,43 @@ if [ -n "$AMBIGUOUS" ]; then
   echo "ERROR: ambiguous move target(s), so no single milestone number: $AMBIGUOUS" >&2
   echo "       rename one of the milestones, then re-run." >&2
   exit 1
+fi
+
+if [ "$TOTAL_RENAMES" -gt 0 ]; then
+  DUP=$(jq -r 'group_by(.title)[] | select(length > 1) | .[0].title | @json' <<< "$EXISTING")
+  if [ -n "$DUP" ]; then
+    echo "ERROR: duplicate milestone titles after renames: $DUP" >&2
+    exit 1
+  fi
+fi
+
+if [ "$CLOSING_TITLES" != '[]' ]; then
+  INTO_CLOSE=$(jq -r --argjson titles "$CLOSING_TITLES" '
+    ((.moves // []) + (.closed_moves // []))[] |
+    select(.to as $t | $titles | index($t)) | "#\(.issue) -> \(.to)"' "$PLAN")
+  if [ -n "$INTO_CLOSE" ]; then
+    echo "ERROR: move targets a milestone being closed: $INTO_CLOSE" >&2
+    exit 1
+  fi
+
+  # With moves into any closing milestone ruled out, every matched move goes
+  # elsewhere. closed_moves cannot account for an item on the open issues list.
+  MOVED=$(jq -c '[.moves[]?.issue | tostring]' "$PLAN")
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    num=$(jq -r '.number' <<< "$row")
+    if ! items=$(gh api "repos/$REPO/issues?milestone=$num&state=open&per_page=100" --paginate --jq '.[].number'); then
+      echo "ERROR: could not list open issues for milestone #$num; nothing was changed." >&2
+      exit 1
+    fi
+    [ -n "$items" ] || continue
+    left=$(jq -Rnr --argjson moved "$MOVED" '
+      [inputs | select(. as $n | $moved | index($n) == null) | "#\(.)"] | join(" ")' <<< "$items")
+    if [ -n "$left" ]; then
+      echo "ERROR: milestone #$num still has open issues: $left" >&2
+      exit 1
+    fi
+  done <<< "$OPEN_CLOSES"
 fi
 
 # closed_moves skip the rationale comment, so they are for closed issues only. Read each
@@ -225,6 +355,9 @@ echo "repo: $REPO"
 [ "$APPLY" -eq 1 ] && echo "mode: APPLY" || echo "mode: DRY-RUN (pass --apply to write)"
 echo
 
+jq -r '.renames[] | "RENAME milestone #\(.number) \(.old_title)" +
+  if .noop then ": already renamed"
+  else " -> \(.title)" + (if .description != null then " (description)" else "" end) end' <<< "$MILESTONE_PLAN"
 jq -r --argjson have "$EXISTING" '
   def closed($t): if ([$have[] | select(.title == $t and .state == "closed")] | length) > 0
                   then " [closed milestone]" else "" end;
@@ -237,7 +370,9 @@ jq -r --argjson have "$EXISTING" '
   ((.closed_moves // []) | map("FIX    #\(.issue) -> \(.to)\(closed(.to))  (closed_moves: no comment)")
    | join("\n")) as $f |
   ((.keep // []) | map("KEEP   #\(.issue)") | join("\n")) as $k |
-  [$c, $m, $f, $k] | map(select(. != "")) | join("\n")' "$PLAN"
+  ($c, $m, $f, $k) | select(. != "")' "$PLAN"
+jq -r '.closes[] | "CLOSE  milestone #\(.number) \(.title)" +
+  if .state == "closed" then ": already closed" else "" end' <<< "$MILESTONE_PLAN"
 echo
 
 if [ "$APPLY" -eq 0 ]; then
@@ -251,13 +386,49 @@ FAILED=0
 FAILED_LIST=""
 fail() { FAILED=$((FAILED + 1)); FAILED_LIST="$FAILED_LIST $1"; }
 
+# Preserve the existing argument handling for legacy plans. With milestone edits,
+# gh must receive the exact string used in the simulation, including trailing newlines.
+read_field() {
+  if [ "$TOTAL_RENAMES" = 0 ] && [ "$CLOSING_TITLES" = '[]' ]; then
+    REPLY=$(jq -r "$1" <<< "$row")
+  else
+    IFS= read -r -d '' REPLY < <(jq -j "$1"', "\u0000"' <<< "$row")
+  fi
+}
+
+# --- rename milestones -----------------------------------------------------
+applied=0
+while IFS= read -r row; do
+  [ -n "$row" ] || continue
+  num=$(jq -r '.number' <<< "$row")
+  read_field '.title'
+  title=$REPLY
+  fields=(-f title="$title")
+  has_desc=$(jq '.description != null' <<< "$row")
+  if [ "$has_desc" = true ]; then
+    read_field '.description'
+    fields+=(-f description="$REPLY")
+  fi
+  # Remove only the newline gh appends to the returned title.
+  if gh api -X PATCH "repos/$REPO/milestones/$num" "${fields[@]}" --jq .title >"$WORK/reply" 2>"$ERRF" &&
+     jq -Rse --arg title "$title" 'rtrimstr("\n") == $title' "$WORK/reply" >/dev/null; then
+    applied=$((applied + 1))
+    echo "renamed milestone #$num: $title"
+  else
+    echo "milestone #$num: FAILED to rename to $title — $(cat "$ERRF") $(cat "$WORK/reply")" >&2
+    echo "stopped after a failed rename ($applied of $TOTAL_RENAMES renames applied); nothing else was written" >&2
+    exit 1
+  fi
+done <<< "$RENAMES"
+
 # --- create milestones -----------------------------------------------------
 # Rows are captured first, not read from a process substitution: a jq failure there would
 # feed zero rows and read as "nothing to do".
 CREATES=$(jq -c '.create_milestones // [] | .[]' "$PLAN")
 while IFS= read -r row; do
   [ -n "$row" ] || continue
-  title=$(printf '%s' "$row" | jq -r '.title')
+  read_field '.title'
+  title=$REPLY
   desc=$(printf '%s' "$row" | jq -r '.description // ""')
   state=$(printf '%s' "$EXISTING" | jq -r --arg t "$title" '[.[] | select(.title == $t)][0].state // empty')
   if [ -n "$state" ]; then
@@ -290,7 +461,8 @@ ROWS=$(jq -c '((.moves // []) | map(. + {kind: "move"}))
 while IFS= read -r row; do
   [ -n "$row" ] || continue
   num=$(printf '%s' "$row" | jq -r '.issue | tostring')
-  target=$(printf '%s' "$row" | jq -r '.to')
+  read_field '.to'
+  target=$REPLY
   kind=$(printf '%s' "$row" | jq -r '.kind')
   msnum=$(printf '%s' "$MS_MAP" | jq -r --arg t "$target" '.[$t] // empty')
   if [ -z "$msnum" ]; then
@@ -334,6 +506,26 @@ while IFS= read -r row; do
   fi
   echo "  #$num -> $target (rationale posted)"
 done <<< "$ROWS"
+
+# --- close milestones ------------------------------------------------------
+# Recheck after moves. A failed move or new open issue can invalidate preflight.
+while IFS= read -r row; do
+  [ -n "$row" ] || continue
+  num=$(jq -r '.number' <<< "$row")
+  read_field '.title'
+  title=$REPLY
+  if ! OUT=$(gh api "repos/$REPO/milestones/$num" --jq .open_issues 2>"$ERRF") || [ "$OUT" != 0 ]; then
+    echo "milestone #$num ($title): FAILED to close — expected open_issues=0, got '$OUT' $(cat "$ERRF")" >&2
+    fail "milestone:$title"
+    continue
+  fi
+  if ! OUT=$(gh api -X PATCH "repos/$REPO/milestones/$num" -f state=closed --jq .state 2>"$ERRF") || [ "$OUT" != closed ]; then
+    echo "milestone #$num ($title): FAILED to close — expected closed, got '$OUT' $(cat "$ERRF")" >&2
+    fail "milestone:$title"
+    continue
+  fi
+  echo "closed milestone #$num: $title"
+done <<< "$OPEN_CLOSES"
 
 echo
 if [ "$FAILED" -gt 0 ]; then
