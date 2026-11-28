@@ -135,20 +135,22 @@ section above the per-milestone report:
   starts with `vX.Y` or `vX.Y.Z`. `open=` and `closed=` are GitHub's milestone counts and
   include PRs; the list of issues below counts issues only, so the two can differ.
   `[SHIPPED]` milestones are not counted in `N open`. A configured `next_release` is
-  always the current one. After it come the higher versions, lowest first; the lower ones
-  come last and are never `[NEXT]`.
+  always the current one. After it come the higher versions, lowest first; the ones at or
+  below it (an equal version too) come last and are never `[NEXT]`. `[NEXT]` is the lowest
+  version strictly above the current one.
   An issue is in progress when an open PR closes it (`closingIssuesReferences`, or a closing
   keyword in the PR body: GitHub records no link for a PR into a non-default base) or its
   board Status is In Progress. Keywords are `close`, `closes`, `closed`, `fix`, `fixes`,
   `fixed`, `resolve`, `resolves` and `resolved`, followed by `#N`, `owner/repo#N` or an
-  `http(s)` issue URL. Keywords inside HTML comments, code fences, code spans (any
-  backtick width) and indented code blocks are ignored, as GitHub ignores them, and the
-  text on each side of a stripped region is never joined into a reference.
+  `http(s)` issue URL, for this repo only. The keywords are read with plan-week's parser
+  (`weekly-focus.py`), so both skills agree; a test checks the two stay identical. Known
+  limit: a stripped region (comment, fence or code span) becomes a space, so
+  ``Fixes `#1` #44`` marks #44. The signal is a hint, never a refusal.
 - Flags:
   - `[PARALLEL]`: two or more numbered milestones have work in progress. Finish the
     current one first.
-  - `[TOO-MANY-NUMBERED]`: more numbered milestones are open than the limit. It names the
-    ones to unnumber.
+  - `[TOO-MANY-NUMBERED]`: more numbered milestones are open than the limit, not counting
+    `[SHIPPED]` ones. It names the ones to unnumber.
   - `[SHIPPED]`: a numbered milestone at or below the last tag. Close it once it is empty.
   - `[BELOW-CURRENT]`: a numbered milestone is at or below the current release (a lower
     version, or the same version under another title, such as `v1.7.0` beside `v1.7`). It

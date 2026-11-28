@@ -65,7 +65,9 @@ passes because v1.5 has no open issues. `apply-plan.sh` would refuse it otherwis
 
 ## What the report flagged
 
-Run `milestone-report.sh --release` before the plan and these lines show up:
+Run `milestone-report.sh --release` before the plan and these lines show up. The
+`[TOO-MANY-NUMBERED]` count leaves out `[SHIPPED]` milestones: v1.5 is shipped, so the 5 are
+v1.6 to v1.10.
 
 ```text
 [TOO-MANY-NUMBERED] 5 numbered milestones open, limit 2: unnumber v1.8, v1.9, v1.10 (rename each to a theme).

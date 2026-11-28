@@ -9,6 +9,7 @@ from importlib import util
 
 import pytest
 
+import gbtest
 from gbtest import SKILLS_DIR, WEEKLY_FOCUS, gh_calls, install_fake_gh, write_config
 
 
@@ -193,21 +194,30 @@ def test_full_issue_url_counts(scheme):
 
 
 @pytest.mark.parametrize("body, expected", [
-    ("Fixes `#1` #44", set()),
-    ("Fixes <!-- note --> #44", set()),
-    ("Closes ```x``` #44", set()),
-    ("``Closes #42`` and Closes #43", {43}),
-    ("`` `Closes #42` `` ok", set()),
-    ("```` Closes #42 ````", set()),
+    ("<!-- Fixes #42 -->Fixes #43", {43}),
+    ("```\nCloses #42\n```\nCloses #44", {44}),
+    ("`Closes #42` and Closes #43", {43}),
     ("Closes #1 `x` and `y`", {1}),
-    ("Intro\n\n    Closes #42\n    Fixes #43\n\nFixes #44", {44}),
-    ("    Closes #42\nFixes #43", {43}),
-    ("\tCloses #42\n\nFixes #43", {43}),
-    ("Intro\n    Closes #42", {42}),
+    # Known limit, shared with plan-week: a stripped region becomes a space.
+    ("Fixes `#1` #44", {44}),
 ])
-def test_stripped_regions_never_join_into_a_reference(body, expected):
+def test_comments_and_code_are_stripped_as_plan_week_does(body, expected):
     pr = dict(number=1, body=body, closingIssuesReferences=[])
     assert load_focus().closing_issues(REPO, [pr]) == expected
+
+
+def test_other_repos_do_not_count_in_either_form():
+    body = (f"Fixes other-org/other#1. Fixes https://github.com/other-org/other/issues/2. "
+            f"Fixes {REPO.upper()}#3. Fixes https://github.com/{REPO.lower()}/issues/4.")
+    assert load_focus().closing_issues(REPO, [dict(number=1, body=body, closingIssuesReferences=[])]) == {3, 4}
+
+
+def test_body_regexes_stay_identical_to_plan_weeks():
+    wf = gbtest.load_weekly_focus()
+    focus = load_focus()
+    for name in ("CLOSING_RE", "NON_TEXT_RE"):
+        assert getattr(focus, name).pattern == getattr(wf, name).pattern
+        assert getattr(focus, name).flags == getattr(wf, name).flags
 
 
 def test_dot_in_repo_name_is_literal():
@@ -327,6 +337,21 @@ def test_lower_milestones_are_never_next_after_a_higher_configured_current(tmp_p
     assert below[0]["text"] == ("v1.6 #6 is at or below the current release v1.8: it ships with or before it; "
                                 "move its issues into v1.8 or unnumber it.")
     assert report["notes"] == []
+
+
+def test_next_skips_equal_versions_with_or_without_a_configured_current(tmp_path):
+    rows = [milestone("v1.7", 7), milestone("v1.7.0", 8), milestone("v1.8", 9)]
+    for config in (None, {"next_release": {REPO: "v1.7"}}):
+        report = json.loads(output(run(tmp_path, "--json", milestones=rows, config=config)))
+        assert (report["current"], report["next"]) == ("v1.7", "v1.8")
+        assert [f["milestone"] for f in report["flags"] if f["kind"] == "BELOW-CURRENT"] == ["v1.7.0"]
+
+
+def test_equal_versions_count_toward_the_limit(tmp_path):
+    rows = [milestone("v1.7", 7), milestone("v1.7.0", 8), milestone("v1.8", 9)]
+    report = json.loads(output(run(tmp_path, "--json", milestones=rows)))
+    too_many = [f for f in report["flags"] if f["kind"] == "TOO-MANY-NUMBERED"]
+    assert "unnumber v1.7.0 " in too_many[0]["text"] and "v1.8" not in too_many[0]["text"].split("unnumber")[1]
 
 
 def test_next_is_the_lowest_version_above_a_configured_current(tmp_path):

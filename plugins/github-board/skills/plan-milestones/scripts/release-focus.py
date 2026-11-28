@@ -93,39 +93,17 @@ def release_history(repo, branch):
     return dict(last_tag=tag, tag_date=date, branch=branch, commits_since=ahead, behind_by=behind)
 
 
-# Non-text GitHub ignores for closing keywords: comments, fenced blocks, code spans of any
-# backtick width (a run of N to the next run of exactly N) and indented code blocks.
-NON_TEXT_RE = re.compile(r"<!--.*?-->|```.*?```|~~~.*?~~~"
-                         r"|(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)", re.S)
-# A stripped region becomes this token, which the keyword regex cannot cross, so
-# "Fixes `#1` #44" does not join into "Fixes   #44".
-GAP = " \x00 "
-
-
-def strip_indented_code(text):
-    out, prev_blank, in_code = [], True, False
-    for line in text.split("\n"):
-        blank = not line.strip()
-        indented = line.startswith(("    ", "\t"))
-        if in_code and (indented or blank):
-            out.append(line if blank else GAP)
-            continue
-        in_code = prev_blank and indented and not blank
-        out.append(GAP if in_code else line)
-        prev_blank = blank
-    return "\n".join(out)
-
-
-def strip_non_text(body):
-    return strip_indented_code(NON_TEXT_RE.sub(GAP, body))
+# Copied from plan-week's weekly-focus.py so both read PR bodies the same way;
+# test_release_focus.py checks they stay identical. Known limit: a stripped region becomes a
+# space, so "Fixes `#1` #44" marks #44. The signal is a hint, never a refusal.
+CLOSING_RE = re.compile(
+    r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[ \t]*:?[ \t]+"
+    r"(?:(?:([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+))?#|"
+    r"https?://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/issues/)(\d+)\b")
+NON_TEXT_RE = re.compile(r"<!--.*?-->|```.*?```|~~~.*?~~~|`[^`\n]*`", re.S)
 
 
 def closing_issues(repo, prs):
-    # Port of CLOSE_RE in release-reconcile.sh. A dot in the repo name is literal.
-    name = re.escape(repo)
-    closes = re.compile(r"(^|[^A-Za-z0-9_])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)"
-                        rf"(?::\s*|\s+)(?:(?:{name})?#|https?://github\.com/{name}/issues/)"
-                        r"(?P<number>[0-9]+)\b", re.I)
     numbers = set()
     for pr in prs:
         for ref in pr["closingIssuesReferences"]:
@@ -138,7 +116,11 @@ def closing_issues(repo, prs):
                 same_repo = ref["url"].casefold() == issue_url.casefold()
             if same_repo:
                 numbers.add(ref["number"])
-        numbers.update(int(m["number"]) for m in closes.finditer(strip_non_text(pr["body"] or "")))
+        text = NON_TEXT_RE.sub(" ", pr["body"] or "")
+        for m in CLOSING_RE.finditer(text):
+            owner, name = (m.group(1), m.group(2)) if m.group(2) else (m.group(3), m.group(4))
+            if not name or f"{owner}/{name}".casefold() == repo.casefold():
+                numbers.add(int(m.group(5)))
     return numbers
 
 
@@ -214,15 +196,18 @@ def numbered_milestones(rows, by_title, tag, configured, limit, notes):
             text = f'{label}: the description mentions "paused", so plan-week skips it (#349). Reword it.'
             milestone_flags.append(dict(kind="PAUSED-WORDING", milestone=title, text=text))
 
-    # Order: the configured current, then higher versions ascending, then lower ones.
-    # A milestone below the configured current ships with or before it, so it is never Next.
+    # Order: the current (the configured one, else the lowest), then strictly higher versions
+    # ascending, then those at or below it. A milestone at or below the current ships with or
+    # before it, so it is never Next, and the search for Next goes on past it.
+    def by_version(m):
+        return (gbconfig.numbered_key(m["title"]), m["number"])
+
     pinned = next((m for m in numbered if m["title"] == configured), None)
-    pinned_key = gbconfig.numbered_key(configured) if pinned else None
+    first = pinned or (min(numbered, key=by_version) if numbered else None)
 
     def order(m):
-        key = gbconfig.numbered_key(m["title"])
-        below = pinned_key is not None and m is not pinned and key <= pinned_key
-        return (m is not pinned, below, key, m["number"])
+        below = m is not first and gbconfig.numbered_key(m["title"]) <= gbconfig.numbered_key(first["title"])
+        return (m is not first, below) + by_version(m)
 
     numbered.sort(key=order)
     titles = [m["title"] for m in numbered]
