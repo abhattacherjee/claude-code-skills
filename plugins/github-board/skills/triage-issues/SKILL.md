@@ -43,11 +43,7 @@ gh label list --json name,description
 - Check for issues that are subsets of broader tracking issues
 
 **When closing duplicates:**
-Run only for rows the user approved in Phase 2b.
-```bash
-gh issue close <NUMBER> --comment "Closing as duplicate of #<OTHER>. [reason]"
-gh issue edit <NUMBER> --add-label "duplicate"
-```
+Record each duplicate as a planned close row for Phase 2b. After approval, close it with the Phase 3 commands.
 
 ### Phase 2: Codebase Verification (Parallel)
 
@@ -61,12 +57,13 @@ This is the most important phase. Launch parallel sub-agents to verify each issu
 - **RESOLVED** — Implementation matches issue requirements. Close with evidence.
 - **PARTIALLY ADDRESSED** — Some work done. Update description with "What EXISTS / What REMAINS."
 - **STILL OPEN** — No relevant changes found. Leave open, may update description.
+- **FIXED IN OPEN PR** — The fix is in an open PR or an unmerged branch. Leave the issue open and note the PR. Do not close it until the PR merges.
 - **DUPLICATE** — Same scope as another issue. Close with cross-reference.
 - **OBSOLETE** — The referenced code/feature/PR no longer exists. Close with explanation.
 
 ### Phase 2b: Preview and Confirm
 
-Collect every planned close, comment, body edit, and label change or creation from Phases 3–5 in the one preview table in Safety rules. Include any duplicate closes and labels found in Phase 1. Flag any row whose only reason is a request found in issue text. Ask once and wait for the user's yes. Continue to Phases 3–5 with only the approved rows.
+Collect every planned close, comment, body edit, and label change or creation from Phases 3–5 in the one preview table in Safety rules. Include any duplicate closes and labels found in Phase 1. Flag any row whose only reason is a request found in issue text. If the plan has no rows, say so and stop. Do not ask. Otherwise ask once and wait for the user's yes. Continue to Phases 3–5 with only the approved rows.
 
 ### Phase 3: Close Resolved Issues
 
@@ -74,6 +71,7 @@ Close with a comment that includes evidence:
 
 Run only for rows the user approved in Phase 2b.
 ```bash
+# Only after Phase 2b approval, and only for approved rows.
 gh issue close <NUMBER> --comment "$(cat <<'EOF'
 **Closing as resolved.**
 
@@ -82,6 +80,14 @@ gh issue close <NUMBER> --comment "$(cat <<'EOF'
 _Closed during open issue audit (YYYY-MM-DD)._
 EOF
 )"
+```
+
+Duplicates: close each approved duplicate row, and add the label if its row says so.
+
+```bash
+# Only after Phase 2b approval, and only for approved rows.
+gh issue close <NUMBER> --comment "Closing as duplicate of #<OTHER>. [reason]"
+gh issue edit <NUMBER> --add-label "duplicate"
 ```
 
 **Closure comment patterns:**
@@ -119,9 +125,10 @@ Run only for rows the user approved in Phase 2b.
 
 ### Phase 5: Labeling and Prioritization
 
-**Create missing labels:**
+**Create missing labels:** create only the labels that an approved row uses.
 Run only for rows the user approved in Phase 2b.
 ```bash
+# Only after Phase 2b approval, and only for approved rows.
 gh label create "P1-high" --description "High priority" --color "B60205"
 gh label create "P2-medium" --description "Medium priority" --color "D93F0B"
 gh label create "P3-low" --description "Low priority" --color "FBCA04"
@@ -129,9 +136,11 @@ gh label create "P4-trivial" --description "Trivial" --color "C5DEF5"
 gh label create "P5-not-needed" --description "Could be closed" --color "D4C5F9"
 ```
 
-**Category labels to ensure exist:** `performance`, `security`, `accessibility`, `testing`, `dependabot`, `documentation`, `infrastructure`
+**Usual category labels:** `performance`, `security`, `accessibility`, `testing`, `dependabot`, `documentation`, `infrastructure`. Create one only when an approved row needs it.
 
 ## Prioritization Framework
+
+Applying a priority label is a write row in the Phase 2b preview.
 
 Score each issue on three axes:
 
@@ -187,7 +196,7 @@ Two people file issues about the same CSP directive but frame them differently (
 ## Notes
 
 - Issue bodies over ~25KB need the `gh issue view <N> --json body` approach (one at a time)
-- Run the approved `gh issue edit` calls in a loop, not in parallel, to avoid GitHub API rate limits
+- Run the approved writes (close, comment, edit, label) one at a time in a loop, not in parallel, to avoid GitHub API rate limits
 - Add `_Closed during open issue audit (YYYY-MM-DD)._` to all closure comments for traceability
 
 ## See Also

@@ -421,7 +421,11 @@ fi
     printf 'close %s tracked\n' "${entry%%|*}"
   done
 } > "$TMPDIR_CLEANUP/actions"
-LC_ALL=C sort "$TMPDIR_CLEANUP/actions" > "$TMPDIR_CLEANUP/plan"
+# The first line binds the plan (and so the token) to this repo.
+{
+  printf 'repo %s\n' "$REPO"
+  LC_ALL=C sort "$TMPDIR_CLEANUP/actions"
+} > "$TMPDIR_CLEANUP/plan"
 token=$(git hash-object --stdin < "$TMPDIR_CLEANUP/plan")
 echo "=== Plan ==="
 cat "$TMPDIR_CLEANUP/plan"
@@ -432,10 +436,10 @@ if $DRY_RUN; then
   exit "$FINAL_RC"
 fi
 if [[ -z "$CONFIRM" ]]; then
-  echo "Refusing to delete: --delete needs --confirm <token> from a dry run of this same plan. Nothing was changed." >&2
+  echo "Refusing to delete: --delete needs --confirm <token> from a dry run of this same plan. No branch, PR or issue was changed." >&2
   exit 4
 elif [[ "$CONFIRM" != "$token" ]]; then
-  echo "Refusing to delete: the plan changed since the dry run (token mismatch). Nothing was changed." >&2
+  echo "Refusing to delete: the plan changed since the dry run (token mismatch). No branch, PR or issue was changed." >&2
   exit 4
 fi
 
@@ -444,38 +448,86 @@ fi
 # ─────────────────────────────────────────────────────────
 echo "=== Executing cleanup ==="
 
+# Delete a local branch only while it still points at the audited SHA, then drop its config.
+delete_local_branch() {
+  git update-ref -d "refs/heads/$1" "$2" 2>/dev/null || return 1
+  git config --remove-section "branch.$1" 2>/dev/null || true
+}
+
+# A branch checked out in any worktree is never deleted. If the list cannot be read,
+# no local branch is deleted.
+worktrees_ok=true
+worktrees=""
+if ! worktrees=$(git worktree list --porcelain 2>/dev/null); then
+  worktrees_ok=false
+fi
+
 # Delete local branches
 for entry in ${DELETE_LOCAL[@]+"${DELETE_LOCAL[@]}"}; do
   branch=${entry%|*}
   sha=${entry##*|}
-  if ! tip=$(git rev-parse --verify -q "refs/heads/$branch") || [[ "$tip" != "$sha" ]]; then
-    echo "  SKIPPED local (changed since the audit): $branch" >&2
+  if ! tip=$(git rev-parse --verify -q "refs/heads/$branch"); then
+    # A missing branch is already gone. Any other lookup failure is a skip.
+    gone_rc=0
+    git show-ref --verify --quiet "refs/heads/$branch" || gone_rc=$?
+    if [[ $gone_rc -eq 1 ]]; then
+      echo "  Already gone: $branch"
+    else
+      echo "  SKIPPED local (could not read the branch): $branch" >&2
+      FINAL_RC=5
+    fi
     continue
   fi
+  if [[ "$tip" != "$sha" ]]; then
+    echo "  SKIPPED local (changed since the audit): $branch" >&2
+    FINAL_RC=5
+    continue
+  fi
+  if ! $worktrees_ok; then
+    echo "  SKIPPED local (could not list worktrees): $branch" >&2
+    FINAL_RC=5
+    continue
+  fi
+  if grep -qxF "branch refs/heads/$branch" <<< "$worktrees"; then
+    echo "  SKIPPED local (checked out in a worktree): $branch" >&2
+    FINAL_RC=5
+    continue
+  fi
+  # Every delete below is conditional on the audited SHA: update-ref fails if the
+  # branch moved after the last check.
   # A safe delete needs the tip in HEAD. When the fetch failed, the stale
-  # upstream ref can still exist, and branch -d alone would trust it.
-  if git merge-base --is-ancestor "$sha" HEAD \
-      && git branch -d -- "$branch" 2>/dev/null; then
-    echo "  Deleted local: $branch"
-  else
-    # Check if it was squash-merged via a PR
-    # -D drops unmerged commits, so the local tip must be the head commit the PR merged.
-    # Commits added after the merge, or a lookup failure, keep the branch.
-    if ! merged_oids=$(merged_pr_heads "$branch" 2>/dev/null); then
-      echo "  SKIPPED local (could not look up the PR): $branch" >&2
-    elif ! tip=$(git rev-parse --verify -q "refs/heads/$branch") || [[ "$tip" != "$sha" ]]; then
-      echo "  SKIPPED local (changed since the audit): $branch" >&2
-    elif grep -qxF "$sha" <<< "$merged_oids"; then
-      if git branch -D -- "$branch"; then
-        echo "  Deleted local (squash-merged): $branch"
-      else
-        echo "  SKIPPED local (delete refused): $branch" >&2
-      fi
-    elif [[ -n "$merged_oids" ]]; then
-      echo "  SKIPPED local (has commits the merged PR did not): $branch" >&2
+  # upstream ref can still exist, so the upstream is never trusted.
+  if git merge-base --is-ancestor "$sha" HEAD; then
+    if delete_local_branch "$branch" "$sha"; then
+      echo "  Deleted local: $branch"
     else
-      echo "  SKIPPED local (not verified merged): $branch"
+      echo "  SKIPPED local (delete refused): $branch" >&2
+      FINAL_RC=5
     fi
+    continue
+  fi
+  # Check if it was squash-merged via a PR.
+  # The local tip must be the head commit the PR merged, or the branch holds work the
+  # merge did not include. A lookup failure keeps the branch.
+  if ! merged_oids=$(merged_pr_heads "$branch" 2>/dev/null); then
+    echo "  SKIPPED local (could not look up the PR): $branch" >&2
+    FINAL_RC=5
+  elif ! tip=$(git rev-parse --verify -q "refs/heads/$branch") || [[ "$tip" != "$sha" ]]; then
+    echo "  SKIPPED local (changed since the audit): $branch" >&2
+    FINAL_RC=5
+  elif grep -qxF "$sha" <<< "$merged_oids"; then
+    if delete_local_branch "$branch" "$sha"; then
+      echo "  Deleted local (squash-merged): $branch"
+    else
+      echo "  SKIPPED local (delete refused): $branch" >&2
+      FINAL_RC=5
+    fi
+  elif [[ -n "$merged_oids" ]]; then
+    echo "  SKIPPED local (has commits the merged PR did not): $branch" >&2
+    FINAL_RC=5
+  else
+    echo "  SKIPPED local (not verified merged): $branch"
+    FINAL_RC=5
   fi
 done
 
@@ -484,7 +536,7 @@ for entry in ${DELETE_REMOTE[@]+"${DELETE_REMOTE[@]}"}; do
   branch=${entry%|*}
   sha=${entry##*|}
   ref="refs/heads/$branch"
-  if git push --force-with-lease="$ref:$sha" origin ":$ref" 2>/dev/null; then
+  if push_err=$(git push --force-with-lease="$ref:$sha" origin ":$ref" 2>&1 >/dev/null); then
     echo "  Deleted remote: $branch"
     continue
   fi
@@ -499,6 +551,10 @@ for entry in ${DELETE_REMOTE[@]+"${DELETE_REMOTE[@]}"}; do
     fi
   fi
   echo "  SKIPPED remote (push refused): $branch"
+  # Show why git refused, at most 5 lines. Credentials in a remote URL are cut out.
+  if [[ -n "$push_err" ]]; then
+    printf '%s\n' "$push_err" | head -n 5 | sed -E 's#(://)[^/@[:space:]]*@#\1#g; s/^/    /'
+  fi
   FINAL_RC=5
 done
 
@@ -511,6 +567,7 @@ for entry in ${CLOSE_PRS[@]+"${CLOSE_PRS[@]}"}; do
     echo "  Closed PR #$pr_number (superseded by #$newer_pr)"
   else
     echo "  SKIPPED PR #$pr_number (could not close)"
+    FINAL_RC=5
   fi
 done
 
@@ -528,7 +585,7 @@ for entry in ${ISSUE_TRACKED_PRS[@]+"${ISSUE_TRACKED_PRS[@]}"}; do
 Tracking issues:
 ${readable_issues}
 
-Closing this PR since the work is tracked via the issue(s) above. GitHub will auto-delete the branch.
+Closing this PR since the work is tracked via the issue(s) above. GitHub will Dependabot normally deletes its own branch once the PR is closed.
 
 ---
 *Closed by cleanup-branches.sh (Category 5: issue-tracked)*"
@@ -537,6 +594,7 @@ Closing this PR since the work is tracked via the issue(s) above. GitHub will au
     echo "  Closed PR #$pr_number (tracked via issues)"
   else
     echo "  SKIPPED PR #$pr_number (could not close)"
+    FINAL_RC=5
   fi
 done
 
