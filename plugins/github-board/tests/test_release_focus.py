@@ -5,6 +5,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+from importlib import util
 
 import pytest
 
@@ -48,8 +49,15 @@ def issue(number, title="Issue title", ms="v1.6", labels=(), boards=()):
                 milestone={"title": ms} if ms else None, projectItems=boards)
 
 
+def load_focus():
+    spec = util.spec_from_file_location("release_focus_under_test", FOCUS)
+    module = util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def run(tmp_path, *args, script=FOCUS, repo=REPO, config=None, overrides=(),
-        milestones=(), issues=(), prs=()):
+        milestones=(), issues=(), prs=(), owner="octo-user"):
     # First match wins. Keep the regular report's all-state issues separate from release reads.
     routes = [
         *overrides,
@@ -65,7 +73,7 @@ def run(tmp_path, *args, script=FOCUS, repo=REPO, config=None, overrides=(),
     env = dict(os.environ, XDG_CONFIG_HOME=str(tmp_path / "config"),
                XDG_CACHE_HOME=str(tmp_path / "cache"), GB_PYTHON=sys.executable)
     if config is not None:
-        write_config(tmp_path / "config", {"version": 1, "owner": "octo-user", "milestones": config})
+        write_config(tmp_path / "config", {"version": 1, "owner": owner, "milestones": config})
     env.update(install_fake_gh(tmp_path / "bin", routes, tmp_path / "gh.log"))
     return subprocess.run([script, "--repo", repo, *args], capture_output=True, text=True,
                           env=env, timeout=30)
@@ -88,7 +96,8 @@ def test_release_section_and_handoff(tmp_path):
     assert lines[:5] == [
         "═══ RELEASE FOCUS",
         "last tag: v1.5.0 (2026-11-18), 14 commits on develop since",
-        "numbered milestones: 3 open, limit 2 (milestones.max_numbered_open)",
+        "numbered milestones: 3 open, limit 2 (milestones.max_numbered_open); "
+        "counts are GitHub's, PRs included",
         "  v1.6  #12  open=9 closed=3  in progress=1: #560  [CURRENT]",
         "  v1.7  #13  open=1 closed=0  in progress=0  [NEXT]",
     ]
@@ -108,7 +117,9 @@ def test_release_section_and_handoff(tmp_path):
     calls = gh_calls(tmp_path / "gh.log")
     graph = calls[2]
     assert graph[:3] == ["api", "graphql", "-f"]
-    assert graph[4:] == ["-F", "owner=octo-user", "-F", "name=season-repo"]
+    # -f, never -F: gh turns -F values like 123 or true into non-strings.
+    assert graph[4:] == ["-f", "owner=octo-user", "-f", "name=season-repo"]
+    assert "-F" not in graph
     for fragment in ["query=", "repository(owner:$owner,name:$name)",
                      'ref(qualifiedName:"refs/heads/develop"){name}', "defaultBranchRef{name}"]:
         assert fragment in graph[3]
@@ -118,6 +129,21 @@ def test_release_section_and_handoff(tmp_path):
         ["api", f"{API}/compare/{TAG}...develop", "--jq", "{ahead_by, behind_by}"],
         MILESTONES, OPEN + [FIELDS + ",projectItems"], PRS,
     ]
+
+
+def test_handoff_for_another_owners_repo_prints_one_line(tmp_path):
+    data = dict(milestones=[milestone("v1.6", 12, 1)], issues=[issue(1)])
+    report = json.loads(output(run(tmp_path, "--json", config={}, owner="Other-Org", **data)))
+    assert report["handoff"] == [
+        f"plan-week tracks Other-Org's repos; {REPO} belongs to octo-user, so set its cards by hand.",
+        "/release once v1.6 has no open issues (open now: 1)"]
+
+
+def test_handoff_owner_match_ignores_case_and_no_config_keeps_set_lines(tmp_path):
+    data = dict(milestones=[milestone("v1.6", 12, 1)], issues=[issue(1)])
+    for kwargs in (dict(config={}, owner="OCTO-USER"), {}):
+        handoff = json.loads(output(run(tmp_path, "--json", **kwargs, **data)))["handoff"]
+        assert len(handoff) == 2 and handoff[0].endswith(' set "This week" season-repo#1')
 
 
 def test_in_progress_sources_and_repo_boundaries(tmp_path):
@@ -144,17 +170,52 @@ def test_in_progress_sources_and_repo_boundaries(tmp_path):
     assert "[PARALLEL] " + report["flags"][0]["text"] in output(run(tmp_path, **data))
 
 
+@pytest.mark.parametrize("keyword", ["fix #", "fixes #", "fixed #", "resolves #", "Closes: #"])
+def test_each_closing_keyword_counts(keyword):
+    pr = dict(number=1, body=f"{keyword}5", closingIssuesReferences=[])
+    assert load_focus().closing_issues(REPO, [pr]) == {5}
+
+
+def test_full_issue_url_counts():
+    pr = dict(number=1, body=f"Fixes https://github.com/{REPO}/issues/7", closingIssuesReferences=[])
+    assert load_focus().closing_issues(REPO, [pr]) == {7}
+
+
+def test_dot_in_repo_name_is_literal():
+    repo = "octo-user/season.repo"
+    body = ("Fixes octo-user/season.repo#5. Fixes octo-user/seasonXrepo#6. "
+            "Fixes https://github.com/octo-user/seasonXrepo/issues/8.")
+    assert load_focus().closing_issues(repo, [dict(number=1, body=body, closingIssuesReferences=[])]) == {5}
+
+
+def test_closing_keywords_in_comments_and_code_do_not_count(tmp_path):
+    body = "<!-- Closes #42 -->\n```\nFixes #42\n```\n~~~\nResolves #42\n~~~\n`Closes #42`\nCloses #43"
+    report = json.loads(output(run(tmp_path, "--json", milestones=[milestone("v1.6", 12, 2)],
+                                   issues=[issue(42), issue(43)],
+                                   prs=[dict(number=9, body=body, closingIssuesReferences=[])])))
+    assert [i["number"] for i in report["current_issues"] if i["in_progress"]] == [43]
+
+
+def test_open_pr_limit_adds_a_note(tmp_path):
+    prs = [dict(number=n, body="", closingIssuesReferences=[]) for n in range(1, 1001)]
+    report = json.loads(output(run(tmp_path, "--json", milestones=[milestone("v1.6", 12)], prs=prs)))
+    assert "1000 open PRs returned (the limit), so in-progress may be undercounted." in report["notes"]
+    assert not any("PRs returned" in n for n in json.loads(
+        output(run(tmp_path, "--json", milestones=[milestone("v1.6", 12)], prs=prs[:999])))["notes"])
+
+
 @pytest.mark.parametrize("limit, excess", [(None, "v1.8, v1.9, v1.10"), (3, "v1.9, v1.10"),
                                            (1, "v1.7, v1.8, v1.9, v1.10")])
 def test_numbered_limit(tmp_path, limit, excess):
     rows = [milestone(f"v1.{n}", n) for n in [10, 9, 8, 7, 6]]
     text = output(run(tmp_path, config={"max_numbered_open": limit} if limit else None,
-                      milestones=rows, issues=[issue(22, ms=None, labels=["P0", "P1"])]))
+                      milestones=rows, issues=[issue(22, ms=None, labels=["P0", "P1"]),
+                                               issue(23, ms="v1.7")]))
     assert (f"[TOO-MANY-NUMBERED] 5 numbered milestones open, limit {limit or 2}: "
             f"unnumber {excess} (rename each to a theme).") in text
     assert ("[NEXT]" in text) == (limit != 1)
     assert "  #22  P1  no milestone  Issue title" in text
-    assert "set Next " not in text
+    assert ("set Next " in text) == (limit != 1)
     assert "/release now: v1.6 has no open issues" in text
 
 
@@ -167,7 +228,8 @@ def test_shipped_themed_and_paused_flags(tmp_path):
     assert "numbered milestones: 1 open" in text
     assert "[SHIPPED] v1.5 #11 is at or below v1.5.0 (open=0): close it." in text
     assert "[SHIPPED] 1.4.2 #6 is at or below v1.5.0 (open=3): move its 3 open issues, then close it." in text
-    assert "[VERSION-TITLE] v1.6 — Fitness #12: text after the version" in text
+    assert ("[VERSION-TITLE] v1.6 — Fitness #12: text after the version; release-reconcile and "
+            "move-card read only titles that are exactly vX.Y or vX.Y.Z (#325).") in text
     assert "[PAUSED-WORDING] v1.6 — Fitness #12:" in text
     assert "[PAUSED-WORDING] Backlog #3:" in text
     assert "v1.7" not in text
@@ -194,13 +256,29 @@ def test_no_p1s_prints_none_under_the_header(tmp_path):
     assert not lines[at + 2].startswith("  #")
 
 
-def test_configured_current_keeps_lowest_remaining_version(tmp_path):
+def test_lower_milestones_are_never_next_after_a_higher_configured_current(tmp_path):
     rows = [milestone(f"v1.{n}", n) for n in [6, 7, 8]]
     report = json.loads(output(run(tmp_path, "--json", milestones=rows,
                                    config={"next_release": {REPO.upper(): "v1.8"}})))
-    assert (report["current"], report["next"]) == ("v1.8", "v1.6")
+    assert (report["current"], report["next"]) == ("v1.8", None)
+    assert [m["title"] for m in report["numbered"]] == ["v1.8", "v1.6", "v1.7"]
     assert "unnumber v1.7 " in report["flags"][0]["text"]
+    below = [f for f in report["flags"] if f["kind"] == "BELOW-CURRENT"]
+    assert [f["milestone"] for f in below] == ["v1.6", "v1.7"]
+    assert below[0]["text"] == ("v1.6 #6 is below the current release v1.8: it ships with or before it; "
+                                "move its issues into v1.8 or unnumber it.")
     assert report["notes"] == []
+
+
+def test_next_is_the_lowest_version_above_a_configured_current(tmp_path):
+    rows = [milestone(f"v1.{n}", n) for n in [9, 6, 8, 7]]
+    text = output(run(tmp_path, config={"max_numbered_open": 4,
+                                        "next_release": {REPO: "v1.7"}}, milestones=rows))
+    order = [line.split()[0] for line in text.splitlines() if line.startswith("  v1.")]
+    assert order == ["v1.7", "v1.8", "v1.9", "v1.6"]
+    assert "v1.8  #8  open=0 closed=0  in progress=0  [NEXT]" in text
+    assert "[BELOW-CURRENT] v1.6 #6 is below the current release v1.7:" in text
+    assert text.count("[BELOW-CURRENT]") == 1 and "[TOO-MANY-NUMBERED]" not in text
 
 
 @pytest.mark.parametrize("title, reason", [("v2.0", "missing"), ("v1.7", "closed"), ("v1.5", "shipped")])
@@ -237,6 +315,14 @@ def test_no_tag_or_numbered_milestone(tmp_path):
     assert len(calls) == 5 and calls[2:] == [MILESTONES, OPEN + [FIELDS + ",projectItems"], PRS]
 
 
+def test_no_version_tag_with_numbered_milestones(tmp_path):
+    text = output(run(tmp_path, overrides=[route(f"{API}/tags", [{"name": "preview"}])],
+                      milestones=[milestone("v1.6", 12, 1), milestone("v1.7", 13)]))
+    assert "[SHIPPED]" not in text
+    assert "v1.6  #12  open=1 closed=0  in progress=0  [CURRENT]" in text
+    assert "v1.7  #13  open=0 closed=0  in progress=0  [NEXT]" in text
+
+
 def test_tag_date_at_year_boundary(tmp_path):
     overrides = [{"match": ["/commits/"], "stdout": "2027-01-01T00:00:01+14:00\n"}]
     report = json.loads(output(run(tmp_path, "--json", overrides=overrides)))
@@ -251,7 +337,8 @@ def test_branch_and_diverged_tag(tmp_path, args, expected):
     text = output(run(tmp_path, *args, overrides=overrides))
     assert f"15 commits on {expected} since" in text
     assert f"{TAG} is not in {expected}'s history" in text
-    assert "count includes released work" in text
+    assert "a squashed release, or a tag on main not yet merged back?" in text
+    assert "count may include released work" in text
     assert [c[:2] for c in gh_calls(tmp_path / "gh.log")].count(GRAPH) == (0 if args else 1)
 
 

@@ -36,8 +36,8 @@ case "$1" in
   {"subject":"Judge each open issue against its milestone theme","activeForm":"Judging issues against themes","description":"Inline classification over the report JSON: does this issue's failure mode match the theme? Priority label is NOT the criterion."},
   {"subject":"Check effort on every keep candidate","activeForm":"Checking effort on keep candidates","description":"For each issue staying, probe blast radius (callers, test references, signature changes). Keep must mean shippable."},
   {"subject":"Confirm the plan with the user","activeForm":"Confirming the plan","description":"Present keep vs defer with one-line rationale each, plus the deferral milestone's own theme. Get explicit approval before writing."},
-  {"subject":"Apply and verify","activeForm":"Applying and verifying","description":"Run scripts/apply-plan.sh --apply, then re-run milestone-report.sh to confirm the resulting split."},
-  {"subject":"Hand off to plan-week and release","activeForm":"Handing off","description":"Step 8. Run the report's handoff lines: weekly-focus.py set \"This week\" for the current milestone, set Next for the next one, and /release once the current milestone has no open issues."}
+  {"subject":"Apply and verify","activeForm":"Applying and verifying","description":"Run scripts/apply-plan.sh --apply, then re-run milestone-report.sh --release to confirm the resulting split and refresh the handoff lines."},
+  {"subject":"Hand off to plan-week and release","activeForm":"Handing off","description":"Step 8. Run the handoff lines from the fresh milestone-report.sh --release report of the Apply step, not the pre-plan one: weekly-focus.py set \"This week\" for the current milestone, set Next for the next one, and /release once the current milestone has no open issues."}
 ]
 JSON
     ;;

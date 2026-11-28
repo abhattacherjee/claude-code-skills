@@ -509,10 +509,11 @@ def test_freed_title_is_created_and_all_actions_follow_plan_order(tmp_path, appl
         assert not _patches(calls) and not _posts(calls) and COUNT_11 not in calls
 
 
-def test_ordered_chain_and_close_identified_by_original_titles(tmp_path):
-    plan = {"rename_milestones": [{"title": "v1.7", "new_title": "Fitness"},
-                                  {"title": "v1.8", "new_title": "v1.7"}],
-            "moves": [_move(565, "v1.7")], "close_milestones": [{"title": "v1.7"}]}
+def test_ordered_chain_and_close_identified_by_number(tmp_path):
+    # A title that the plan reuses is identified by number (see the refusal tests below).
+    plan = {"rename_milestones": [{"number": 13, "new_title": "Fitness"},
+                                  {"number": 14, "new_title": "v1.7"}],
+            "moves": [_move(565, "v1.7")], "close_milestones": [{"number": 13}]}
     r, calls, _ = _run(tmp_path, plan, "--apply", milestones=RELEASE_MS, MS_ISSUES='{"13":[565]}')
     assert r.returncode == 0, r.stderr
     assert "CLOSE  milestone #13 Fitness" in r.stdout
@@ -692,14 +693,59 @@ def test_second_rename_failure_stops_all_later_writes_and_retry_succeeds(tmp_pat
     assert len(_posts(calls)) == 1
 
 
-@pytest.mark.parametrize("key", ["moves", "closed_moves"])
-def test_move_into_renamed_milestone_being_closed_is_refused(tmp_path, key):
-    move = _move(565, "Fitness") if key == "moves" else {"issue": 565, "to": "Fitness"}
+def test_move_into_renamed_milestone_being_closed_is_refused(tmp_path):
     plan = {"rename_milestones": [{"number": 13, "new_title": "Fitness"}],
-            "close_milestones": [{"title": "v1.7"}], key: [move]}
+            "close_milestones": [{"title": "v1.7"}], "moves": [_move(565, "Fitness")]}
     r, calls, _ = _run(tmp_path, plan, "--apply", milestones=RELEASE_MS)
     assert r.returncode == 1 and "being closed" in r.stderr and "Fitness" in r.stderr
     assert calls == [MS_LIST]
+
+
+def test_closed_move_into_a_milestone_being_closed_is_allowed(tmp_path):
+    # Closed issues do not block a close; release reconciliation relies on this.
+    plan = {"rename_milestones": [{"number": 13, "new_title": "Fitness"}],
+            "close_milestones": [{"title": "v1.7"}],
+            "closed_moves": [{"issue": 565, "to": "Fitness"}]}
+    r, calls, _ = _run(tmp_path, plan, milestones=RELEASE_MS)
+    assert r.returncode == 0, r.stderr
+    assert "FIX    #565 -> Fitness" in r.stdout and not _patches(calls)
+    r, calls, _ = _run(tmp_path, plan, "--apply", milestones=RELEASE_MS)
+    assert r.returncode == 0, r.stderr
+    assert _patches(calls) == [
+        "api -X PATCH repos/O/R/milestones/13 -f title=Fitness --jq .title",
+        "api -X PATCH repos/O/R/issues/565 -F milestone=13 --jq .milestone.number",
+        "api -X PATCH repos/O/R/milestones/13 -f state=closed --jq .state",
+    ]
+
+
+def test_close_by_title_is_refused_when_the_plan_reuses_the_title(tmp_path):
+    plan = {"rename_milestones": [{"number": 13, "new_title": "Fitness"}],
+            "create_milestones": [{"title": "v1.7"}], "close_milestones": [{"title": "v1.7"}]}
+    r, calls, _ = _run(tmp_path, plan, "--apply", milestones=RELEASE_MS, post_number="15")
+    assert r.returncode == 1
+    assert ('close_milestones: title "v1.7" is also claimed by this plan; '
+            'identify the milestone by number') in r.stderr
+    assert calls == [MS_LIST]
+    r, calls, _ = _run(tmp_path, dict(plan, close_milestones=[{"number": 13}]), milestones=RELEASE_MS)
+    assert r.returncode == 0, r.stderr
+    assert "CLOSE  milestone #13 Fitness" in r.stdout
+
+
+def test_rename_by_title_is_refused_when_another_rename_claims_the_title(tmp_path):
+    plan = {"rename_milestones": [{"title": "v1.7", "new_title": "Fitness"},
+                                  {"number": 14, "new_title": "v1.7"}]}
+    r, calls, _ = _run(tmp_path, plan, "--apply", milestones=RELEASE_MS)
+    assert r.returncode == 1
+    assert ('rename_milestones: title "v1.7" is also claimed by this plan; '
+            'identify the milestone by number') in r.stderr
+    assert calls == [MS_LIST]
+    plan["rename_milestones"][0] = {"number": 13, "new_title": "Fitness"}
+    r, calls, _ = _run(tmp_path, plan, "--apply", milestones=RELEASE_MS)
+    assert r.returncode == 0, r.stderr
+    # A title kept as its own new_title (a description-only edit) claims nothing else.
+    own = {"rename_milestones": [{"title": "v1.7", "new_title": "v1.7", "description": "Next"}]}
+    r, _, _ = _run(tmp_path, own, milestones=RELEASE_MS)
+    assert r.returncode == 0, r.stderr
 
 
 @pytest.mark.parametrize("env,reason", [

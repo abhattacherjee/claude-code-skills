@@ -73,8 +73,9 @@ def release_history(repo, branch):
         date = datetime.fromisoformat(stamp.replace("Z", "+00:00")).date().isoformat()
     if branch is None:
         owner, name = repo.split("/")
+        # -f, not -F: -F turns a name like 123 or true into a non-string GraphQL value.
         reply = json.loads(gh("api", "graphql", "-f", f"query={BRANCH_QUERY}",
-                              "-F", f"owner={owner}", "-F", f"name={name}"))
+                              "-f", f"owner={owner}", "-f", f"name={name}"))
         if reply.get("errors"):
             raise ReadError(f"branch query failed: {reply['errors']}")
         repository = reply["data"]["repository"]
@@ -90,6 +91,10 @@ def release_history(repo, branch):
         ahead = count(comparison["ahead_by"], "ahead_by")
         behind = count(comparison["behind_by"], "behind_by")
     return dict(last_tag=tag, tag_date=date, branch=branch, commits_since=ahead, behind_by=behind)
+
+
+# Same non-text regex as CLOSING_RE's in plan-week: GitHub ignores keywords in these.
+NON_TEXT_RE = re.compile(r"<!--.*?-->|```.*?```|~~~.*?~~~|`[^`\n]*`", re.S)
 
 
 def closing_issues(repo, prs):
@@ -110,7 +115,7 @@ def closing_issues(repo, prs):
                 same_repo = ref["url"].casefold() == issue_url.casefold()
             if same_repo:
                 numbers.add(ref["number"])
-        numbers.update(int(m["number"]) for m in closes.finditer(pr["body"] or ""))
+        numbers.update(int(m["number"]) for m in closes.finditer(NON_TEXT_RE.sub(" ", pr["body"] or "")))
     return numbers
 
 
@@ -134,6 +139,8 @@ def read_issues(repo, notes):
         notes.append("1000 open issues returned (the limit), so the list may be cut.")
     prs = object_list(gh("pr", "list", "--repo", repo, "--state", "open", "--limit", "1000",
                          "--json", "number,body,closingIssuesReferences"), "PRs")
+    if len(prs) == 1000:
+        notes.append("1000 open PRs returned (the limit), so in-progress may be undercounted.")
     closing = closing_issues(repo, prs)
     result = []
     for row in issues:
@@ -147,6 +154,10 @@ def read_issues(repo, notes):
                            priority=priority, milestone=milestone["title"] if milestone else None,
                            in_progress=row["number"] in closing or on_board))
     return sorted(result, key=lambda issue: (issue["priority"], issue["number"]))
+
+
+def below_current(m, current):
+    return m is not current and gbconfig.numbered_key(m["title"]) < gbconfig.numbered_key(current["title"])
 
 
 def numbered_milestones(rows, by_title, tag, configured, limit, notes):
@@ -172,16 +183,24 @@ def numbered_milestones(rows, by_title, tag, configured, limit, notes):
                 numbered.append(dict(row, in_progress=progress))
             if gbconfig._version_key(title) is None:
                 text = (f"{label}: text after the version; release-reconcile and move-card "
-                        "read only plain vX.Y titles (#325).")
+                        "read only titles that are exactly vX.Y or vX.Y.Z (#325).")
                 milestone_flags.append(dict(kind="VERSION-TITLE", milestone=title, text=text))
         # A milestone paused on purpose says so in its title; only a stray mention is noise.
         if "paused" in (row["description"] or "").casefold() and "paused" not in title.casefold():
             text = f'{label}: the description mentions "paused", so plan-week skips it (#349). Reword it.'
             milestone_flags.append(dict(kind="PAUSED-WORDING", milestone=title, text=text))
 
-    # Pin the configured current first, then keep the lowest versions up to the limit.
-    numbered.sort(key=lambda m: (m["title"] != configured, gbconfig.numbered_key(m["title"]),
-                                 m["number"]))
+    # Order: the configured current, then higher versions ascending, then lower ones.
+    # A milestone below the configured current ships with or before it, so it is never Next.
+    pinned = next((m for m in numbered if m["title"] == configured), None)
+    pinned_key = gbconfig.numbered_key(configured) if pinned else None
+
+    def order(m):
+        key = gbconfig.numbered_key(m["title"])
+        below = pinned_key is not None and m is not pinned and key < pinned_key
+        return (m is not pinned, below, key, m["number"])
+
+    numbered.sort(key=order)
     titles = [m["title"] for m in numbered]
     if configured and configured not in titles:
         states = {m["title"]: m["state"] for m in rows}
@@ -201,13 +220,25 @@ def numbered_milestones(rows, by_title, tag, configured, limit, notes):
         text = (f"{len(titles)} numbered milestones open, limit {limit}: "
                 f"unnumber {', '.join(titles[limit:])} (rename each to a theme).")
         flags.append(dict(kind="TOO-MANY-NUMBERED", milestone=None, text=text))
+    if pinned:
+        for m in numbered:
+            if below_current(m, pinned):
+                text = (f"{m['title']} #{m['number']} is below the current release {pinned['title']}: "
+                        f"it ships with or before it; move its issues into {pinned['title']} "
+                        "or unnumber it.")
+                flags.append(dict(kind="BELOW-CURRENT", milestone=m["title"], text=text))
     return numbered, flags + milestone_flags
 
 
-def handoff(repo, current, following, by_title):
+def handoff(repo, current, following, by_title, owner=None):
     lines = []
-    repo_name = repo.split("/")[1]
-    for milestone, focus in [(current, '"This week"'), (following, "Next")]:
+    repo_owner, repo_name = repo.split("/")
+    # plan-week keys are repo#N under its configured owner, so another owner's repo cannot be set.
+    foreign = bool(owner) and owner.casefold() != repo_owner.casefold()
+    if foreign:
+        lines.append(f"plan-week tracks {owner}'s repos; {repo} belongs to {repo_owner}, "
+                     "so set its cards by hand.")
+    for milestone, focus in ([] if foreign else [(current, '"This week"'), (following, "Next")]):
         if milestone and by_title[milestone["title"]]:
             keys = " ".join(f"{repo_name}#{i['number']}" for i in by_title[milestone["title"]])
             lines.append(f"python3 {shlex.quote(str(WEEKLY_FOCUS))} set {focus} {keys}")
@@ -225,7 +256,8 @@ def release_focus(repo, branch, cfg):
     notes = []
     if history["behind_by"]:
         notes.append(f"warning: {history['last_tag']} is not in {history['branch']}'s history "
-                     "(squashed release?), so the count includes released work.")
+                     "(a squashed release, or a tag on main not yet merged back?), so the count "
+                     "may include released work.")
     rows = gbconfig.fetch_milestone_rows(repo)
     issues = read_issues(repo, notes)
     by_title = defaultdict(list)
@@ -237,7 +269,7 @@ def release_focus(repo, branch, cfg):
     focus = numbered[:min(limit, 2)]
     titles = [m["title"] for m in focus]
     current = focus[0] if focus else None
-    following = focus[1] if len(focus) == 2 else None
+    following = focus[1] if len(focus) == 2 and not below_current(focus[1], current) else None
     pull_in = []
     for issue in issues:
         if issue["milestone"] not in titles:
@@ -248,7 +280,8 @@ def release_focus(repo, branch, cfg):
                 current=current["title"] if current else None,
                 next=following["title"] if following else None,
                 current_issues=by_title[current["title"]] if current else [],
-                pull_in=pull_in, handoff=handoff(repo, current, following, by_title), notes=notes)
+                pull_in=pull_in, handoff=handoff(repo, current, following, by_title, cfg.get("owner")),
+                notes=notes)
 
 
 def text_report(report):
@@ -260,7 +293,7 @@ def text_report(report):
     else:
         lines.append(f"last tag: none, commits since: n/a (branch: {branch})")
     lines.append(f"numbered milestones: {len(report['numbered'])} open, limit {report['limit']} "
-                 "(milestones.max_numbered_open)")
+                 "(milestones.max_numbered_open); counts are GitHub's, PRs included")
     current, following = report["current"], report["next"]
     for m in report["numbered"]:
         title, progress = m["title"], m["in_progress"]

@@ -77,15 +77,10 @@ ISSUES=$(gh issue list --repo "$REPO" --state all --limit 1000 \
 
 report_jq() {
   local filter="$1"
-  if [ "$SHOW_RELEASE" -eq 1 ]; then
-    # A 1000-issue list can exceed the OS argument limit. Read it from stdin, followed
-    # by every milestone page (gh --paginate can emit consecutive arrays).
-    printf '%s\n' "$ISSUES" "$MILESTONES" | jq -n --arg only "$ONLY_MS" --arg repo "$REPO" \
-      "input as \$iss | ([inputs] | add) as \$ms | $filter"
-  else
-    jq -n --argjson ms "$MILESTONES" --argjson iss "$ISSUES" \
-      --arg only "$ONLY_MS" --arg repo "$REPO" "$filter"
-  fi
+  # A 1000-issue list can exceed the OS argument limit. Read it from stdin, followed
+  # by every milestone page (gh --paginate can emit consecutive arrays).
+  printf '%s\n' "$ISSUES" "$MILESTONES" | jq -n --arg only "$ONLY_MS" --arg repo "$REPO" \
+    "input as \$iss | ([inputs] | add) as \$ms | $filter"
 }
 
 REPORT=$(report_jq '

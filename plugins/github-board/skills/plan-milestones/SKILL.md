@@ -129,30 +129,43 @@ section above the per-milestone report:
 
 - `last tag: <tag> (<date>), N commits on <branch> since`: the newest version tag and the
   commits on the integration branch (`develop`, else the default branch) after it.
-- `numbered milestones: N open, limit L (milestones.max_numbered_open)`, then one line per
-  numbered milestone: `open=`, `closed=`, `in progress=` with the issue numbers, and a
-  `[CURRENT]` or `[NEXT]` tag. "Numbered" means the title starts with `vX.Y` or `vX.Y.Z`.
+- `numbered milestones: N open, limit L (milestones.max_numbered_open); counts are GitHub's,
+  PRs included`, then one line per numbered milestone: `open=`, `closed=`, `in progress=`
+  with the issue numbers, and a `[CURRENT]` or `[NEXT]` tag. "Numbered" means the title
+  starts with `vX.Y` or `vX.Y.Z`. `open=` and `closed=` are GitHub's milestone counts and
+  include PRs; the list of issues below counts issues only, so the two can differ.
+  `[SHIPPED]` milestones are not counted in `N open`. A configured `next_release` is
+  always the current one. After it come the higher versions, lowest first; the lower ones
+  come last and are never `[NEXT]`.
   An issue is in progress when an open PR closes it (`closingIssuesReferences`, or a closing
   keyword in the PR body: GitHub records no link for a PR into a non-default base) or its
-  board Status is In Progress.
+  board Status is In Progress. Keywords inside HTML comments, code fences and inline code
+  are ignored, as GitHub ignores them.
 - Flags:
   - `[PARALLEL]`: two or more numbered milestones have work in progress. Finish the
     current one first.
   - `[TOO-MANY-NUMBERED]`: more numbered milestones are open than the limit. It names the
     ones to unnumber.
   - `[SHIPPED]`: a numbered milestone at or below the last tag. Close it once it is empty.
+  - `[BELOW-CURRENT]`: a numbered milestone is below the configured current release. It
+    ships with or before the current one, so move its issues into the current one or
+    unnumber it.
   - `[VERSION-TITLE]`: text after the version (`v1.6 — Fitness`). `release-reconcile.sh` and
-    `move-card` read only plain `vX.Y` titles (#325).
+    `move-card` read only titles that are exactly `vX.Y` or `vX.Y.Z` (#325).
   - `[PAUSED-WORDING]`: the description mentions "paused" and the title does not.
 - `current milestone <title>, open issues:` with priority, labels and `[IN PROGRESS]` for
   each.
 - `P1s outside <current> and <next> (pull in):` every open P1 elsewhere, or `(none)`.
-- `handoff:` the commands for step 8.
+- `handoff:` the commands for step 8. plan-week keys are `repo#N` under plan-week's
+  configured `owner`. When the repo belongs to another owner, the report prints one line
+  saying so (`set its cards by hand`) instead of the two `set` commands, and keeps the
+  `/release` line.
 - `note:` lines for anything the report could not read or had to guess.
 
-**One numbered milestone at a time.** Only the current release and at most one queued
-next one carry version numbers (`milestones.max_numbered_open`, default 2). Every other
-milestone is an unnumbered theme, and gets a number only when it is next.
+**Few numbered milestones at a time.** By default (`milestones.max_numbered_open`, 2) only
+the current release and one queued next carry version numbers. A higher limit lets more
+queued milestones keep theirs, but only the first two get `[CURRENT]` and `[NEXT]`. Every
+other milestone is an unnumbered theme, and gets a number only when it is next.
 `[TOO-MANY-NUMBERED]` names the ones to unnumber.
 
 **Renumbering belongs in this step, not only after a pivot.** A version number is a claim
@@ -267,6 +280,9 @@ Write the plan, dry-run it, then apply:
 "${CLAUDE_SKILL_DIR}/scripts/milestone-report.sh" --release             # verify the split and the release state
 ```
 
+Re-run `milestone-report.sh --release` after the apply. Step 8 uses the `handoff:` lines
+of that fresh report, not the one from before the plan.
+
 The script checks the whole plan before it writes anything, and exits 1 without a
 write when any check fails. It **refuses**:
 
@@ -288,7 +304,11 @@ write when any check fails. It **refuses**:
   milestone, by exactly one of `number` or `title`, or that names the same milestone twice;
 - a rename with neither `new_title` nor `description`, or a `new_title` that another
   milestone still holds when that rename runs;
-- a move into a milestone the plan closes;
+- a `moves` entry into a milestone the plan closes. A `closed_moves` entry into one is
+  fine: closed issues do not block a close, and release reconciliation does exactly this;
+- a `title` identifier in `rename_milestones` or `close_milestones` when the same plan also
+  uses that title as a `new_title` or a `create_milestones` title. After a partial apply a
+  re-run would bind the title to a different milestone. Identify the milestone by number;
 - a close of a milestone that still has open issues (PRs count) that the plan does not
   move out.
 
@@ -321,7 +341,8 @@ exits 1 with `completed with N failure(s): #11 #12`.
 
 ### 8. Hand off
 
-Run the `handoff:` lines the report prints:
+Run the `handoff:` lines of the report you re-ran in step 7 (the post-apply one, not the
+pre-plan one):
 
 - `weekly-focus.py set "This week" <repo>#N ...` for the current milestone's issues, and
   `weekly-focus.py set Next <repo>#N ...` for the next one's. These are plan-week's
@@ -368,8 +389,9 @@ A title that says "(paused)" is on purpose: `[PAUSED-WORDING]` does not flag it.
   matters.
 - **Never close an issue as part of this pass.** Closing is `triage-issues`'s job and
   a different decision with different evidence.
-- **One numbered milestone at a time.** Only the current release and at most one queued
-  next one carry version numbers. Everything else is an unnumbered theme.
+- **Few numbered milestones at a time.** By default only the current release and one
+  queued next one carry version numbers (a higher `max_numbered_open` allows more).
+  Everything else is an unnumbered theme.
 - **Ship the current milestone before numbering the next.** A number goes on the next
   milestone when it becomes next, not before.
 - **A version number is a claim that something shipped.** Never leave one on a milestone

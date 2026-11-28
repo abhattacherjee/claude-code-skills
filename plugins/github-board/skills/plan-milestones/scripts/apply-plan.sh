@@ -213,6 +213,12 @@ MILESTONE_PLAN=$(jq -c --slurpfile plans "$PLAN" '
        "\($key): number must be a positive integer" | refuse
      elif has("title") and (.title | nonempty_title | not) then
        "\($key): title must be a non-empty string" | refuse
+     elif has("title") and
+          ((([$plans[0].create_milestones // [] | .[].title?]
+             + [$plans[0].rename_milestones // [] | .[] | select(. != $e) | .new_title?])
+            | index($e.title)) != null) then
+       # After a partial apply, a re-run would bind this title to a different milestone.
+       "\($key): title \"\($e.title)\" is also claimed by this plan; identify the milestone by number" | refuse
      else
        [$before[] | select(if $e | has("number") then .number == $e.number
                            else .title == $e.title end)]
@@ -300,7 +306,7 @@ fi
 
 if [ "$CLOSING_TITLES" != '[]' ]; then
   INTO_CLOSE=$(jq -r --argjson titles "$CLOSING_TITLES" '
-    ((.moves // []) + (.closed_moves // []))[] |
+    (.moves // [])[] |
     select(.to as $t | $titles | index($t)) | "#\(.issue) -> \(.to)"' "$PLAN")
   if [ -n "$INTO_CLOSE" ]; then
     echo "ERROR: move targets a milestone being closed: $INTO_CLOSE" >&2
@@ -308,7 +314,9 @@ if [ "$CLOSING_TITLES" != '[]' ]; then
   fi
 
   # With moves into any closing milestone ruled out, every matched move goes
-  # elsewhere. closed_moves cannot account for an item on the open issues list.
+  # elsewhere. A closed_moves entry into a closing milestone is fine: its issue is closed
+  # (checked below), so it never blocks the close. closed_moves cannot account for an
+  # item on the open issues list.
   MOVED=$(jq -c '[.moves[]?.issue | tostring]' "$PLAN")
   while IFS= read -r row; do
     [ -n "$row" ] || continue
