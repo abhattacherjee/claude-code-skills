@@ -7854,6 +7854,13 @@ printf '%s\n' '{"name":"..\u0000"}' > "$i94_manifest_path"
 i94_rc=0
 i94_errors=$(r195_lib manifest_name_errors "$i94_manifest_path" 2>/dev/null) || i94_rc=$?
 assert_eq "#94 a name that is .. once the NUL is dropped exits 1" 1 "$i94_rc"
+# A trailing NUL on an otherwise valid name: only the NUL check can refuse it,
+# so a check that skipped the last character would turn this red.
+printf '%s\n' '{"name":"ab\u0000"}' > "$i94_manifest_path"
+i94_rc=0
+i94_errors=$(r195_lib manifest_name_errors "$i94_manifest_path" 2>/dev/null) || i94_rc=$?
+assert_eq "#94 a trailing NUL in ab\\u0000 exits 1" 1 "$i94_rc"
+assert_eq "#94 a trailing NUL is identified" "name: contains a NUL byte, not a single path component" "$i94_errors"
 
 # Fail closed: when the record read yields nothing, the loop processes no
 # record. A shadowed jq that prints nothing and exits 0 drives that path.
