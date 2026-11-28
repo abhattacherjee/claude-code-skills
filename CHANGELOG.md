@@ -7,6 +7,10 @@ Format: Monorepo-level events only. For per-skill change details, see `plugins/<
 
 ## [Unreleased]
 
+### Security
+
+- **CI: workflow actions are pinned to commit SHAs, and the workflow token is read-only (#358).** `validate-skill.yml` pins `actions/checkout` (v4.4.0) and `actions/setup-python` (v5.6.0) by SHA and sets `permissions: contents: read`. New `SECURITY.md` asks for private vulnerability reports.
+
 ## [4.4.0] - 2026-11-28
 
 ### Changed
