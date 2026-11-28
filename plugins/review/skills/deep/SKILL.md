@@ -153,9 +153,9 @@ dimension** AND the previous round's fixes introduced nothing new.
   round** (a concern added to that list after a fix cannot retroactively excuse it), which converge
   as *deferred to CI* (or *UNCOVERED*) rather than as verified.
 
-Commit Phase 1 with a clear message summarizing rounds + classes of issues fixed. Follow the
-repo's commit discipline (run any preflight, which needs `RUN_CODE=yes`; if a hook requires preflight and commit as separate
-calls, do so; respect changelog/branch rules).
+Commit Phase 1 with a clear message summarizing rounds + classes of issues fixed. With Phase 0a's `TRUST=other`, show the user the diff and commit or push only after they confirm (a yes to run code is not a yes to commit).
+Follow the repo's commit discipline (run any preflight, which needs `RUN_CODE=yes`; if a hook requires preflight and commit as
+separate calls, do so; respect changelog/branch rules).
 
 ---
 

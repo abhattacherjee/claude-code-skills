@@ -77,6 +77,19 @@ def single_line(value):
 
 # ---------------------------------------------------------------- author
 
+def commits_are_mine(pr, me):
+    try:
+        authors = run(["gh", "pr", "view", pr, "--json", "commits",
+                       "--jq", ".commits[].authors[].login"])
+    except CmdError as exc:
+        sys.stderr.write("pr_trust: %s\n" % exc)
+        return False
+    # Remove only the output terminator. A blank record is an unmapped author.
+    logins = authors.removesuffix("\n").split("\n")
+    return all(login and single_line(login) and login.lower() == me.lower()
+               for login in logins)
+
+
 def author_pr(pr):
     try:
         pr_login = run(["gh", "pr", "view", pr, "--json", "author",
@@ -100,6 +113,8 @@ def author_pr(pr):
     # Both heads must be present: "" == "" must never count as a match.
     if not head or not local_head or head.lower() != local_head.lower():
         return other("head-mismatch")
+    if not commits_are_mine(pr, me):
+        return other("foreign-commit-author")
     emit("TRUST=self")
     return 0
 
@@ -112,25 +127,30 @@ def author_local(base):
         return other("git-failed")
     if not sha or not single_line(sha):
         return other("git-failed")
-    logins = None
-    me = ""
     try:
         me = run(["gh", "api", "user", "--jq", ".login"]).strip()
         pulls = run(["gh", "api",
                      "repos/{owner}/{repo}/commits/%s/pulls" % sha,
-                     "--jq", ".[].user.login"])
-        found = [x.strip() for x in pulls.splitlines() if x.strip()]
-        if found:
-            logins = found
+                     "--jq", ".[] | [.number, .user.login] | @tsv"])
     except CmdError as exc:
         sys.stderr.write("pr_trust: %s\n" % exc)
-        logins = None
-    if logins is not None:
+        pulls = ""
+    if pulls:
+        numbers = []
+        logins = []
+        for row in pulls.removesuffix("\n").split("\n"):
+            number, _, login = row.partition("\t")
+            if not re.fullmatch(r"[0-9]+", number):
+                return other("foreign-commit-author")
+            numbers.append(number)
+            logins.append(login)
         if not all(single_line(x) for x in logins) or not single_line(me):
             return other("pr-author-differs")
         emit("PR_AUTHORS=" + ",".join(logins))
         if not me or any(x.lower() != me.lower() for x in logins):
             return other("pr-author-differs")
+        if not all(commits_are_mine(pr, me) for pr in numbers):
+            return other("foreign-commit-author")
         emit("TRUST=self", "CHECK=commit-pr-lookup")
         return 0
     emit("CHECK=email-heuristic")
@@ -171,13 +191,22 @@ def fail(msg):
 
 def instructions(base, out):
     try:
-        run(["git", "rev-parse", "--verify", "--quiet", base + "^{commit}"])
+        top = run_bytes(["git", "rev-parse", "--show-toplevel"]).removesuffix(b"\n")
+    except CmdError as exc:
+        return fail(str(exc))
+    git = ["git", "-C", os.fsdecode(top)]
+    try:
+        run(git + ["rev-parse", "--verify", "--quiet", base + "^{commit}"])
     except CmdError:
         return fail("unknown ref: %s" % base)
     try:
-        tree = run_bytes(["git", "ls-tree", "-r", "--name-only", "-z", base])
-        diff = run_bytes(["git", "diff", "--name-only", "--no-renames", "-z",
-                          base + "...HEAD"])
+        tree = run_bytes(git + ["ls-tree", "--full-tree", "-r", "--name-only", "-z", base])
+        merge_base = run(git + ["merge-base", base, "HEAD"]).strip()
+        diff_cmd = git + ["diff", "--name-only", "--no-renames", "-z"]
+        diff = run_bytes(diff_cmd + [merge_base, "HEAD", "--"])
+        diff += run_bytes(diff_cmd + ["--cached", merge_base, "--"])
+        diff += run_bytes(diff_cmd + [merge_base, "--"])
+        diff += run_bytes(git + ["ls-files", "--others", "--exclude-standard", "-z"])
     except CmdError as exc:
         return fail(str(exc))
     kept = sorted(set(p for p in _paths(tree) if is_instruction(p)))
@@ -196,7 +225,7 @@ def instructions(base, out):
     written = []
     for p in kept:
         try:
-            data = run_bytes(["git", "show", "%s:%s" % (base, p)])
+            data = run_bytes(git + ["show", "%s:%s" % (base, p)])
         except CmdError as exc:
             return fail(str(exc))
         target = os.path.join(root, *p.split("/"))

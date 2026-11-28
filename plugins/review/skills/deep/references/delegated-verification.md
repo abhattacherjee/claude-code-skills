@@ -2,7 +2,8 @@
 
 When you dispatch a sub-agent — or any delegated command — to mutate state (commit,
 push, write a file, revert, update an issue/board, run tests, delete a branch, merge a
-PR), the agent's narration is a **claim, not evidence**. Verify every claim against
+PR), the agent's narration is a **claim, not evidence**. (Running tests or any code from the
+change needs `RUN_CODE=yes`, SKILL.md Phase 0a.) Verify every claim against
 ground truth **in your own (orchestrator) context** before repeating it to the user.
 
 > "The subagent said done" must never become "I told the user it was done, and it wasn't."

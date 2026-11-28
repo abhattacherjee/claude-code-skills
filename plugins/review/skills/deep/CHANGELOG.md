@@ -14,6 +14,12 @@ All notable changes to the **deep** skill (was `deep-review`) are documented her
 
 - The three review agents have no shell (#361), so their dispatch text, `references/dispatch-contract.md`, `references/delegated-verification.md`, `references/vacuous-tests.md` and the tiered lane's cross-examiner line now say so.
 - "Prerequisites & composition" moved to `references/composition.md`, to keep SKILL.md under 500 lines.
+- Reviewer dispatches pass `<RUN_DIR>/base-instructions` and the `CHANGED_INSTRUCTION=` list (tiered lane T1), so the base ref's instruction files reach every reviewer (#360).
+- `references/trust-gate.md`: the checkout's project settings and hooks load at session start and the gate cannot stop them, so review someone else's change from a session started outside the checkout; the report says so (#360).
+- `references/trust-gate.md`: report-only stays report-only for the adversary too, because Codex and Gemini run outside the checkout (#360).
+- `references/trust-gate.md`: with no `origin` remote, local mode passes the local base ref and the report says the instructions came from it (#360).
+- Phase 1 on someone else's change commits or pushes only after the user confirms; a yes to run code is not a yes to commit (#360).
+- The doc test that looks for an ungated step now knows more ways to say "run code" (`npm test`, `cargo test`, `make test`, the build, the implementer, ...) and checks that each paragraph names the gate, not just its section (#360).
 
 ## [1.5.1] - 2026-11-28
 

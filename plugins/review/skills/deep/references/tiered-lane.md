@@ -67,7 +67,8 @@ applies.
 Every Claude dispatch uses the delivery contract in `./references/dispatch-contract.md`, with its
 tool-call budget (results files `<RUN_DIR>/r1-bug-hunter.json`, `<RUN_DIR>/r1-convention.json`
 and, when it runs, `<RUN_DIR>/r1-tests.json`). Give them the byte-identical diff and the
-untrusted-input text from Step 2.1. Merge the Claude files into `<RUN_DIR>/r1-claude.json`
+untrusted-input text from Step 2.1. When Phase 0a made them, also pass the
+`<RUN_DIR>/base-instructions` path and the `CHANGED_INSTRUCTION=` list. Merge the Claude files into `<RUN_DIR>/r1-claude.json`
 (`C-001..`) and record the round, as Step 2.1 says.
 
 **The test brief.** The general bug-hunter misses tests that cannot fail: on one replay it found
@@ -137,8 +138,8 @@ Only with `RUN_CODE=yes` (SKILL.md Phase 0a). In report-only mode, skip T4 and T
 is dispatched. Write the report with the survivors unfixed; its first line is
 `Not signed off: report only (<PR_AUTHOR>'s change, no code run)`.
 
-One fix wave for all survivors, as Step 2.5 says: check cites first, then one implementer sub-agent
-on `model: "sonnet"`. Never give the fixes to the adversary's model (Codex, or Gemini on the
+One fix wave for all survivors (`RUN_CODE=yes` only), as Step 2.5 says: check cites first, then one
+implementer sub-agent on `model: "sonnet"`. Never give the fixes to the adversary's model (Codex, or Gemini on the
 fallback path), even through a code-change tool such as `cx`: its re-check in T5 is the sign-off,
 and it must not sign off its own fixes. With Codex as the adversary, the dispatch carries the
 `cx-declined: codex-adversary:` line from `./dispatch-contract.md`. This lane never puts the

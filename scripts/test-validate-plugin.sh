@@ -100,7 +100,7 @@ add_agent() {
 agent_case() {
   local P; P="$(new_plugin "$2")"; add_skill "$P" s good; add_agent "$P" a "$3"
   run "$P"
-  [[ $RC -eq "$4" && "$OUT" == *"$5"* ]] && ok "$1" || bad "$1" "rc=$RC (want $4), want line '$5': $OUT"
+  [[ $RC -eq "$4" ]] && grep -Fxq -- "  $5" <<< "$OUT" && ok "$1" || bad "$1" "rc=$RC (want $4), want line '$5': $OUT"
 }
 
 NL=$'\n'
@@ -119,6 +119,24 @@ agent_case "CRLF frontmatter is read" ag-crlf "---"$'\r'"${NL}name: a"$'\r'"${NL
 agent_case "tools: [] fails" ag-brackets "---${NL}name: a${NL}tools: []${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: is empty"
 agent_case "a list item * fails" ag-liststar "---${NL}name: a${NL}tools:${NL}  - *${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: must not be *"
 agent_case "empty tools: followed by a list in the body only still fails" ag-bodylist "---${NL}name: a${NL}tools:${NL}---${NL}  - Read" 1 "FAIL  agents/a.md: tools: is empty"
+agent_case "tools: [*] fails" ag-bracketstar "---${NL}name: a${NL}tools: [*]${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: must not be *"
+agent_case "tools: [\"*\"] fails" ag-bracketqstar "---${NL}name: a${NL}tools: [\"*\"]${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: must not be *"
+agent_case "tools: Read, * fails" ag-comma-star "---${NL}name: a${NL}tools: Read, *${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: must not be *"
+agent_case "tools: Read,* fails" ag-tight-star "---${NL}name: a${NL}tools: Read,*${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: must not be *"
+agent_case "tools: * with a comment fails" ag-comment-star "---${NL}name: a${NL}tools: * # comment${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: must not be *"
+agent_case "a list containing Read and * fails" ag-list-mixed-star "---${NL}name: a${NL}tools:${NL}  - Read${NL}  - *${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: must not be *"
+agent_case "a double-quoted list item * fails" ag-list-qstar "---${NL}name: a${NL}tools:${NL}  - \"*\"${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: must not be *"
+agent_case "a single-quoted list item * fails" ag-list-sqstar "---${NL}name: a${NL}tools:${NL}  - '*'${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: must not be *"
+agent_case "tools: with only a comment fails" ag-comment-empty "---${NL}name: a${NL}tools: # none${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: is empty"
+agent_case "tools: [] with a comment fails" ag-bracket-comment "---${NL}name: a${NL}tools: [] # none${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: is empty"
+agent_case "tools: ~ fails" ag-tilde "---${NL}name: a${NL}tools: ~${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: is empty"
+agent_case "tools: null fails" ag-null "---${NL}name: a${NL}tools: null${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: is empty"
+agent_case "an unindented YAML list of tools passes" ag-unindented "---${NL}name: a${NL}tools:${NL}- Read${NL}- Grep${NL}---${NL}Body" 0 "PASS  agents/a.md: tools: Read, Grep"
+agent_case "a quoted inline list passes" ag-inline-quoted "---${NL}name: a${NL}tools: [\"Read\", \"Grep\"]${NL}---${NL}Body" 0 "PASS  agents/a.md: tools: Read, Grep"
+agent_case "an inline value with a comment passes" ag-inline-comment "---${NL}name: a${NL}tools: Read, Grep # c${NL}---${NL}Body" 0 "PASS  agents/a.md: tools: Read, Grep"
+agent_case "a block list skips comments and blank lines and ends at the next key" ag-list-comments "---${NL}name: a${NL}tools: # list follows${NL}  - \"Read\" # c${NL}${NL}  # comment between items${NL}  - 'Grep' # c${NL}other:${NL}  - Glob${NL}---${NL}Body" 0 "PASS  agents/a.md: tools: Read, Grep"
+agent_case "a hash inside quotes is kept" ag-quoted-hash "---${NL}name: a${NL}tools: [\"Read # tag\", 'Grep # tag'] # c${NL}---${NL}Body" 0 "PASS  agents/a.md: tools: Read # tag, Grep # tag"
+agent_case "a list containing only empty strings fails" ag-empty-items "---${NL}name: a${NL}tools: [\"\", '']${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: is empty"
 
 P="$(new_plugin ag-noagents)"; add_skill "$P" s good
 run "$P"

@@ -624,8 +624,10 @@ VALIDATE_ERR_FILE="$(mktemp /tmp/adversarial-validate-err.XXXXXX)"
 # only when it kills a call for running too long. It is our own mktemp file, not a
 # name derived from another one, so no other local user can plant it.
 TIMEOUT_MARKER_FILE="$(mktemp /tmp/adversarial-gemini-timeout.XXXXXX)"
+EMPTY_DIR=""
 
-trap 'rm -f "$SENT_FINDINGS_FILE" "$SENT_PRIOR_FILE" "$BRIEF_FILE" "$COMBINED_INPUT_FILE" "$RAW_OUTPUT_FILE" "$EXTRACTED_JSON_FILE" "$GEMINI_STDERR_FILE" "$VALIDATE_ERR_FILE" "$TIMEOUT_MARKER_FILE"' EXIT
+trap 'rm -f "$SENT_FINDINGS_FILE" "$SENT_PRIOR_FILE" "$BRIEF_FILE" "$COMBINED_INPUT_FILE" "$RAW_OUTPUT_FILE" "$EXTRACTED_JSON_FILE" "$GEMINI_STDERR_FILE" "$VALIDATE_ERR_FILE" "$TIMEOUT_MARKER_FILE"
+      rm -rf "$EMPTY_DIR"' EXIT
 
 # A signal to this script alone (a harness kill sends SIGTERM to one pid) must
 # not leave the runner and gemini running until the time limit. The runner runs
@@ -704,10 +706,14 @@ call_gemini() {
   : > "$TIMEOUT_MARKER_FILE"
   : > "$GEMINI_STDERR_FILE"
   : > "$RAW_OUTPUT_FILE"
+  # Start each attempt outside the checkout so Gemini cannot load its project settings.
+  EMPTY_DIR="$(mktemp -d /tmp/adversarial-gemini-cwd.XXXXXX)" || exit 1
   RUNNER_STARTING=1
-  python3 "$SCRIPT_DIR/run_bounded.py" "$TIMEOUT" "$COMBINED_INPUT_FILE" "$RAW_OUTPUT_FILE" \
-    "$GEMINI_STDERR_FILE" "$TIMEOUT_MARKER_FILE" \
-    gemini -p "$GEMINI_P_CONSTANT" -o json -m "$MODEL" &
+  (
+    cd "$EMPTY_DIR" && exec python3 "$SCRIPT_DIR/run_bounded.py" "$TIMEOUT" \
+      "$COMBINED_INPUT_FILE" "$RAW_OUTPUT_FILE" "$GEMINI_STDERR_FILE" "$TIMEOUT_MARKER_FILE" \
+      gemini -p "$GEMINI_P_CONSTANT" -o json -m "$MODEL"
+  ) &
   RUNNER_PID=$!
   wait "$RUNNER_PID" || gemini_rc=$?
   PREV_RUNNER_PID="$RUNNER_PID"
@@ -749,6 +755,7 @@ call_gemini() {
 if ! call_gemini "$FORCE_STRICT"; then
   # Retry with strict prompt (always true on retry)
   echo "Warning: Failed to parse Gemini output, retrying with stricter prompt..." >&2
+  rm -rf "$EMPTY_DIR"
   if ! call_gemini "true"; then
     echo "ADVERSARY_UNAVAILABLE: Could not extract valid JSON from Gemini output after retry" >&2
     exit 3

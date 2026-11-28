@@ -129,7 +129,8 @@ when its own background job ends.
 When `ADVERSARY=codex`, Codex re-checks the fixes as the run's sign-off, so Codex must not write
 them. cc-token-router's delegate refusal sends code-change dispatches to `cx`, which is Codex. Put
 this line, on its own line right after the contract block, in every implementer dispatch and every
-SendMessage to an implementer in that run (Phase 1 step 3, Step 2.5, tiered T4):
+SendMessage to an implementer in that run (Phase 1 step 3, Step 2.5, tiered T4). An implementer
+is dispatched only with `RUN_CODE=yes` (SKILL.md Phase 0a):
 
 ```
 cx-declined: codex-adversary: Codex re-checks these fixes as this run's sign-off

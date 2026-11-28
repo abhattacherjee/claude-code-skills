@@ -14,6 +14,7 @@ All notable changes to the **adversarial** skill (was `adversarial-review`) are 
 
 - R1 and R2 dispatches say the Claude reviewers have no shell and run nothing (#361).
 - The Codex prompt says to read files only and run no test, build, script or installer from the repository (#360).
+- When `review:deep`'s Phase 0a made them, R1 and R2 dispatches pass the `base-instructions` folder and the `CHANGED_INSTRUCTION=` list, and the review agents read the project's instruction files from that folder (#360).
 
 ## [1.4.2] - 2026-11-28
 

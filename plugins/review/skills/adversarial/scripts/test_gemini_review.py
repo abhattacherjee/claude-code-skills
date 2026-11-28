@@ -37,7 +37,8 @@ STUB = r'''#!%(py)s
 import json, os, sys
 log = os.environ["GEMINI_STUB_LOG"]
 calls = json.load(open(log)) if os.path.exists(log) else []
-calls.append({"argv": sys.argv[1:], "stdin": sys.stdin.read()})
+calls.append({"argv": sys.argv[1:], "stdin": sys.stdin.read(),
+              "cwd": os.getcwd(), "cwd_entries": os.listdir("."), "ppid": os.getppid()})
 json.dump(calls, open(log, "w"))
 if os.environ.get("GEMINI_STUB_PIDS"):
     import subprocess
@@ -108,6 +109,18 @@ class ArgvAndStdinTests(unittest.TestCase):
         argv = "\n".join(self.judge()["argv"])
         for needle in (DIFF_MARK, FIND_MARK, "@theme", "touch pwned", "C-001"):
             self.assertNotIn(needle, argv)
+
+    def test_each_attempt_runs_in_a_fresh_empty_directory(self):
+        h = GeminiHarness(self, ["retry", VERDICTS])
+        res = h.run("--diff", h.diff, "--findings", h.findings, "--mode", "judge")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        first, retry = h.calls()
+        self.assertNotEqual(first["cwd"], retry["cwd"])
+        for call in (first, retry):
+            cwd = Path(call["cwd"])
+            self.assertNotEqual(cwd, Path.cwd())
+            self.assertEqual(call["cwd_entries"], [])
+            self.assertFalse(cwd.exists())
 
     def test_p_gets_one_fixed_constant(self):
         first = self.judge()["argv"]
@@ -483,8 +496,8 @@ class TimeoutTests(unittest.TestCase):
                 while time.time() < end and not (pids.exists() and pids.read_text().strip()):
                     time.sleep(0.1)
                 stub, child = self.stub_pids(pids)
-                runner = int(subprocess.run(["ps", "-o", "ppid=", "-p", str(stub)], capture_output=True,
-                                            text=True).stdout.strip())
+                call, = h.calls()
+                runner = call["ppid"]
                 self.addCleanup(kill_quietly, runner)
                 self.assertNotEqual(runner, proc.pid)
                 os.kill(proc.pid, sig)
@@ -493,6 +506,7 @@ class TimeoutTests(unittest.TestCase):
                 except subprocess.TimeoutExpired:
                     self.fail("the script's output stayed open: the runner outlived %s" % sig)
                 self.assertEqual(proc.returncode, 128 + sig)
+                self.assertFalse(Path(call["cwd"]).exists())
                 for pid in (runner, stub, child):
                     self.assertTrue(wait_dead(pid), "pid %d survived %s" % (pid, sig))
 

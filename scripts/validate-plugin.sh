@@ -299,20 +299,56 @@ if [[ ${#AGENT_FILES[@]} -gt 0 ]]; then
     base="$(basename "$f")"
     # awk prints one line: NOFM | NOTOOLS | EMPTY | STAR | TOOLS<TAB><value>
     RESULT="$(awk '
+      function trim(value) {
+        sub(/^[[:space:]]+/, "", value)
+        sub(/[[:space:]]+$/, "", value)
+        return value
+      }
+      function strip_comment(value,    rest, offset) {
+        if (value ~ /^#/) return ""
+        rest = value
+        # Skip quoted spans before looking for a whitespace-prefixed comment.
+        while (match(rest, /[[:space:]]#|"(\\.|[^"\\])*"|\047[^\047]*\047/)) {
+          if (substr(rest, RSTART, 1) ~ /[[:space:]]/) {
+            return substr(value, 1, offset + RSTART - 1)
+          }
+          offset += RSTART + RLENGTH - 1
+          rest = substr(value, offset + 1)
+        }
+        return value
+      }
+      function add_item(item) {
+        item = trim(item)
+        if (item == "~" || item == "null") return
+        if (item ~ /^".*"$/ || item ~ /^\047.*\047$/) {
+          item = substr(item, 2, length(item) - 2)
+        }
+        if (item == "*") star = 1
+        if (item != "") items = (items == "" ? item : items ", " item)
+      }
       { sub(/\r$/, "") }
       NR == 1 { if ($0 != "---") { print "NOFM"; done = 1; exit } ; infm = 1; next }
       infm && $0 == "---" { closed = 1; infm = 0; exit }
       infm {
         if (!seen && $0 ~ /^tools:/) {
-          seen = 1; v = $0; sub(/^tools:[[:space:]]*/, "", v); sub(/[[:space:]]+$/, "", v)
-          inline = v; inlist = 1; next
-        }
-        if (seen && inlist) {
-          if ($0 ~ /^[[:space:]]+-[[:space:]]+[^[:space:]]/) {
-            it = $0; sub(/^[[:space:]]+-[[:space:]]+/, "", it); sub(/[[:space:]]+$/, "", it)
-            items = (items == "" ? it : items ", " it); next
+          seen = 1
+          v = trim(strip_comment(substr($0, length("tools:") + 1)))
+          inlist = (v == "")
+          if (!inlist) {
+            if (v ~ /^\[.*\]$/) v = substr(v, 2, length(v) - 2)
+            count = split(v, parts, ",")
+            for (i = 1; i <= count; i++) add_item(parts[i])
           }
-          if ($0 ~ /^[[:space:]]*$/) next
+          next
+        }
+        if (inlist) {
+          if ($0 ~ /^[[:space:]]*-[[:space:]]+/) {
+            it = $0
+            sub(/^[[:space:]]*-[[:space:]]+/, "", it)
+            add_item(strip_comment(it))
+            next
+          }
+          if ($0 ~ /^[[:space:]]*(#|$)/) next
           inlist = 0
         }
       }
@@ -320,13 +356,9 @@ if [[ ${#AGENT_FILES[@]} -gt 0 ]]; then
         if (done) exit
         if (!closed) { print "NOFM"; exit }
         if (!seen) { print "NOTOOLS"; exit }
-        if (inline == "*" || inline == "\"*\"" || inline == "\047*\047") { print "STAR"; exit }
-        if (inline == "" || inline == "\"\"" || inline == "\047\047" || inline == "[]") {
-          if (items == "") { print "EMPTY"; exit }
-          if (items == "*") { print "STAR"; exit }
-          print "TOOLS\t" items; exit
-        }
-        print "TOOLS\t" inline
+        if (star) { print "STAR"; exit }
+        if (items == "") { print "EMPTY"; exit }
+        print "TOOLS\t" items
       }' "$f")"
     case "$RESULT" in
       NOFM)    fail "agents/$base: no YAML frontmatter" ;;
