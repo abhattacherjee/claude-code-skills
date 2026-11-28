@@ -4,6 +4,17 @@ All notable changes to the **adversarial** skill (was `adversarial-review`) are 
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-11-28
+
+### Added
+
+- `scripts/pr_trust.py` (#360). `author --pr <N>` prints `TRUST=self` (exit 0) only when your `gh` login is the PR author and the PR head is the checked-out commit; `author --local --base <ref>` asks GitHub which PRs hold `HEAD`, then falls back to commit emails. Anything else is `TRUST=other` with a `REASON=` line (exit 3). `instructions --base <ref> --out <dir>` writes the base ref's `CLAUDE.md`, `AGENTS.md`, `GEMINI.md` and `.claude/rules/` files and lists the ones the change edits.
+
+### Changed
+
+- R1 and R2 dispatches say the Claude reviewers have no shell and run nothing (#361).
+- The Codex prompt says to read files only and run no test, build, script or installer from the repository (#360).
+
 ## [1.4.2] - 2026-11-28
 
 ### Fixed

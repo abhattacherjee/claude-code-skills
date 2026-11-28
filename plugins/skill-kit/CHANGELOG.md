@@ -2,6 +2,12 @@
 
 All notable changes to the **skill-kit** plugin are documented here.
 
+## [1.3.1] - 2026-11-28
+
+### Changed
+
+- `publish` 1.3.1: the bundled `validate-plugin.sh` fails an agent with no `tools:` line in its frontmatter, or one that is empty or `*` (#361).
+
 ## [1.3.0] - 2026-10-09
 
 ### Changed

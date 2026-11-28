@@ -4,6 +4,14 @@ All notable changes to the **review** plugin are documented here.
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-11-28
+
+### Changed
+
+- `deep` 1.6.0: on a change you did not write, review:deep runs none of its code until you say yes (#360). It checks the PR author, and that the PR head is the commit you have checked out. If the change is not clearly yours, the run is report-only: the tiered lane reviews it, but no test, build, preflight, installer or fix runs, and the report's first line says `Not signed off: report only`. Reviewers read `CLAUDE.md`, `AGENTS.md`, `GEMINI.md` and `.claude/rules/` from the base branch, not from the change. A yes to run code is still not a yes to push.
+- `bug-hunter`, `convention-reviewer` and `cross-examiner` now have only Read, Grep, Glob and Write: no shell (#361). They run nothing, and name the command that would settle a claim instead.
+- `adversarial` 1.5.0: adds `pr_trust.py`, which `deep` uses for the check above, and tells the Codex adversary to read files only and run nothing from the repo.
+
 ## [1.5.1] - 2026-11-28
 
 ### Fixed

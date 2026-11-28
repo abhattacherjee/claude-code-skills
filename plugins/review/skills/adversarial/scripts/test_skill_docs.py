@@ -1622,6 +1622,10 @@ class TrustGateDocTests(unittest.TestCase):
         self.assertIn("Exit 0 (`TRUST=self`) sets `RUN_CODE=yes`.", n)
         self.assertIn("**Exit 3 (`TRUST=other`), or any other exit code, sets `RUN_CODE=no`.**", n)
         self.assertIn("Until they say yes, `RUN_CODE` stays `no`.", n)
+        # Dogfood (canary fixture): a headless run stopped to ask; with no one to
+        # answer it must go on report-only, not stop.
+        self.assertIn("When no one can answer (a headless or non-interactive run), do not stop: "
+                      "go on report-only", n)
 
     def test_a_yes_to_run_code_is_not_a_yes_to_push(self):
         self.assertIn("A yes to run code is not a yes to push", norm(self.p0a))

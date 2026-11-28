@@ -2,6 +2,12 @@
 
 All notable changes to the **shield** skill (was `context-shield`) are documented here.
 
+## [1.1.0] - 2026-11-28
+
+### Changed
+
+- Figma sources: the orchestrator calls `get_design_context`, saves the result to `<OUTPUT_DIR>/figma-<index>.md` and passes that path to `content-distiller`, which has no Figma tool (#361). Ralph mode does the same.
+
 ## [1.0.2] - 2026-10-09
 
 ### Changed

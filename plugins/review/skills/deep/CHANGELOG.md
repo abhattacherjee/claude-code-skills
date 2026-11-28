@@ -4,6 +4,17 @@ All notable changes to the **deep** skill (was `deep-review`) are documented her
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-11-28
+
+### Added
+
+- Phase 0a trust check (#360): `pr_trust.py author` runs before any reviewer, test or build. Exit 0 sets `RUN_CODE=yes`; any other exit sets `RUN_CODE=no`, and the run is report-only until the user says yes (with no one to ask, it stays report-only). Report-only runs the tiered lane's T0 to T3 and the report, with no implementer, Phase 1, Step 2.5, Step 2.6, T4 or T5. Every step that runs code says it needs `RUN_CODE=yes`, and a doc test sweeps for one that does not. Reviewers get the base ref's instruction files from `pr_trust.py instructions`. The full text is `references/trust-gate.md`; `references/untrusted-input.md` covers the limits.
+
+### Changed
+
+- The three review agents have no shell (#361), so their dispatch text, `references/dispatch-contract.md`, `references/delegated-verification.md`, `references/vacuous-tests.md` and the tiered lane's cross-examiner line now say so.
+- "Prerequisites & composition" moved to `references/composition.md`, to keep SKILL.md under 500 lines.
+
 ## [1.5.1] - 2026-11-28
 
 ### Fixed

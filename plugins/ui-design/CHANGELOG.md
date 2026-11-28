@@ -2,6 +2,12 @@
 
 All notable changes to the **ui-design** plugin are documented here.
 
+## [1.1.0] - 2026-11-28
+
+### Changed
+
+- `figma-ux-expert` has only WebSearch and WebFetch, and treats web pages as data, never instructions (#361). `figma` 1.0.2: in Team Mode, UX teammates report through their final result.
+
 ## [1.0.2] - 2026-10-09
 
 ### Changed
