@@ -23,7 +23,9 @@ for a in "$@"; do
 done
 out() { if [ -n "$jqf" ]; then printf '%s' "$1" | jq -r "$jqf"; else printf '%s\n' "$1"; fi; }
 case "$1 $2" in
-  "repo view") out "{\"nameWithOwner\":\"${REPO_NAME:-octo/app}\"}"; exit 0 ;;
+  "repo view")
+    case "$*" in *"--json url"*) [ "${URL_RC:-0}" != 0 ] && exit "$URL_RC" ;; esac
+    out "{\"nameWithOwner\":\"${REPO_NAME:-octo/app}\",\"url\":\"https://github.com/${REPO_NAME:-octo/app}\"}"; exit 0 ;;
   "pr list")
     case "$*" in
       *app/dependabot*) printf '%s\n' "${PRS:-}"; exit 0 ;;
@@ -38,7 +40,10 @@ case "$1 $2" in
     esac
     out '[]'; exit 0 ;;
   "issue list") out "${PR_ISSUES:-[]}"; exit 0 ;;
-  "pr close") exit "${CLOSE_RC:-0}" ;;
+  "pr close")
+    # One line per flag (a close comment spans lines, so the call log cannot be split by word).
+    for a in "$@"; do case "$a" in -*) echo "$a" >> "$GH_LOG.flags" ;; esac; done
+    exit "${CLOSE_RC:-0}" ;;
 esac
 exit 1
 '''
@@ -105,6 +110,15 @@ def _gone_branch(tmp_path, repo):
     _git("push", "-q", "origin", "--delete", "feat", cwd=repo)
     _git("fetch", "-q", "--prune", cwd=repo)
     return _git("rev-parse", "feat", cwd=repo)
+
+
+def _push_url(repo):
+    return _git("remote", "get-url", "--push", "origin", cwd=repo)
+
+
+def _flags(tmp_path):
+    log = tmp_path / "gh.log.flags"
+    return log.read_text().split() if log.exists() else []
 
 
 def _branches(repo):
@@ -357,6 +371,7 @@ def test_temp_branch_equal_to_merged_head_is_deleted(tmp_path):
     tip = _unmerged_temp(repo, "feature/temp-x")
     done, calls = _run(tmp_path, repo, ALL_JSON=_merged_pr(tip))
     assert done.returncode == 0, done.stderr
+    assert any(c.startswith("pr list --state open --head feature/temp-x ") for c in calls), calls
     assert any(c.startswith("pr list --state all --head feature/temp-x ") for c in calls), calls
     assert "ORPHAN (merged, no open PR): feature/temp-x" in done.stdout
     assert _origin_tip(tmp_path, "feature/temp-x") is None
@@ -470,6 +485,8 @@ def test_superseded_dependabot_close_does_not_delete_branch(tmp_path):
     assert done.returncode == 0
     closes = [c for c in calls if c.startswith("pr close 12 ")]
     assert len(closes) == 1 and "--delete-branch" not in closes[0].split()
+    flags = _flags(tmp_path)
+    assert flags and not {"--delete-branch", "-d"} & set(flags), flags
 
 
 def test_token_hashes_the_exact_sorted_action_lines(tmp_path):
@@ -483,7 +500,7 @@ def test_token_hashes_the_exact_sorted_action_lines(tmp_path):
     git_log = tmp_path / "git.log"
     env["GIT_CALL_LOG"] = str(git_log)
     _wrap_git(tmp_path, 'echo "$*" >> "$GIT_CALL_LOG"')
-    lines = (f"repo octo/app\nclose 10 tracked\nclose 8 superseded-by 10\nlocal feat {local}\n"
+    lines = (f"repo https://github.com/octo/app\npush {_push_url(repo)}\nclose 10 tracked\nclose 8 superseded-by 10\nlocal feat {local}\n"
              f"remote release/r {main}\nremote temp-x|y {main}\n")
     token = subprocess.check_output(["git", "hash-object", "--stdin"], input=lines, text=True, cwd=repo).strip()
     expected = f"=== Plan ===\n{lines}Plan token: {token}\n"
@@ -555,19 +572,29 @@ def test_the_token_is_bound_to_the_repo(tmp_path):
     app, _ = _run(tmp_path, repo, dry_run=True, PRS=_TWO_PRS)
     other, _ = _run(tmp_path, repo, dry_run=True, PRS=_TWO_PRS, REPO_NAME="octo/other")
     assert _token(app) and _token(other) and _token(app) != _token(other)
-    assert "=== Plan ===\nrepo octo/app\nclose 1 superseded-by 2\n" in app.stdout
-    assert "=== Plan ===\nrepo octo/other\nclose 1 superseded-by 2\n" in other.stdout
+    push = _push_url(repo)
+    assert f"=== Plan ===\nrepo https://github.com/octo/app\npush {push}\nclose 1 superseded-by 2\n" in app.stdout
+    assert f"=== Plan ===\nrepo https://github.com/octo/other\npush {push}\nclose 1 superseded-by 2\n" in other.stdout
     done, calls = _run(tmp_path, repo, token=_token(app), PRS=_TWO_PRS, REPO_NAME="octo/other")
     assert done.returncode == 4, done.stdout + done.stderr
     assert not any(c.startswith("pr close") for c in calls)
 
 
+def _sort_order(locale):
+    names = "remote temp-B\nremote temp-a\n"
+    return subprocess.run(["sort"], input=names, text=True, capture_output=True,
+                          env=dict(os.environ, LC_ALL=locale)).stdout
+
+
 def test_the_plan_lists_branches_in_c_order_whatever_the_locale(tmp_path):
+    if _sort_order("en_US.UTF-8") == _sort_order("C"):
+        pytest.skip("this host's sort orders temp-B and temp-a the same under en_US.UTF-8 as under C "
+                    "(the en_US.UTF-8 locale is missing or sorts like C), so the test cannot tell them apart")
     repo = _setup(tmp_path)
     _git("push", "-q", "origin", "main:temp-B", "main:temp-a", cwd=repo)
     main = _git("rev-parse", "main", cwd=repo)
     dry, _ = _run(tmp_path, repo, dry_run=True, LC_ALL="en_US.UTF-8")
-    plan = f"repo octo/app\nremote temp-B {main}\nremote temp-a {main}\n"
+    plan = f"repo https://github.com/octo/app\npush {_push_url(repo)}\nremote temp-B {main}\nremote temp-a {main}\n"
     assert f"=== Plan ===\n{plan}" in dry.stdout
     expected = subprocess.check_output(["git", "hash-object", "--stdin"], input=plan, text=True,
                                        cwd=repo).strip()
@@ -590,7 +617,8 @@ def test_dry_run_with_a_failed_lookup_exits_3_and_still_prints_the_plan_and_toke
     _unmerged_temp(repo)
     done, _ = _run(tmp_path, repo, dry_run=True, ALL_RC="1")
     assert done.returncode == 3, done.stdout + done.stderr
-    assert "=== Plan ===\nrepo octo/app\nremote release/merged " in done.stdout
+    assert "=== Plan ===\nrepo https://github.com/octo/app\npush " in done.stdout
+    assert "\nremote release/merged " in done.stdout
     assert _token(done)
     assert "remote temp-x" not in done.stdout
 
@@ -605,8 +633,12 @@ def test_the_tracked_pr_close_does_not_delete_the_branch_or_promise_that_github_
     assert any(c.startswith("pr close 12 ") for c in calls), calls
     log = "\n".join(calls)
     assert "--delete-branch" not in log
-    assert "Dependabot normally deletes its own branch once the PR is closed." in log
+    assert ("Closing this PR since the work is tracked via the issue(s) above. "
+            "Dependabot normally deletes its own branch once the PR is closed.") in log
+    assert "GitHub will" not in log
     assert "auto-delete" not in log
+    flags = _flags(tmp_path)
+    assert flags and not {"--delete-branch", "-d"} & set(flags), flags
 
 
 def test_a_failed_pr_close_exits_5(tmp_path):
@@ -629,7 +661,7 @@ def test_a_local_branch_checked_out_in_another_worktree_is_not_deleted(tmp_path)
     tip = _gone_branch(tmp_path, repo)
     _git("worktree", "add", "-q", str(tmp_path / "wt"), "feat", cwd=repo)
     done, _ = _run(tmp_path, repo, ALL_JSON=_merged_pr(tip))
-    assert "SKIPPED local (checked out in a worktree): feat" in done.stdout + done.stderr
+    assert "SKIPPED local (in use by a worktree): feat" in done.stdout + done.stderr
     assert _git("rev-parse", "feat", cwd=repo) == tip
     assert done.returncode == 5, done.stdout + done.stderr
 
@@ -649,7 +681,7 @@ def test_a_local_branch_that_moves_just_before_the_delete_is_kept(tmp_path):
     main = _git("rev-parse", "main", cwd=repo)
     # Move the branch right before the script deletes it. The delete is conditional on the
     # audited SHA, so it must refuse.
-    _wrap_git(tmp_path, '[ "$1" = update-ref ] && [ "$2" = -d ] && '
+    _wrap_git(tmp_path, '[ "$1" = update-ref ] && [ "$2" = --no-deref ] && [ "$3" = -d ] && '
                         f'"$REAL_GIT" update-ref refs/heads/feat {main}')
     done, _ = _run(tmp_path, repo, ALL_JSON=_merged_pr(tip))
     assert _git("rev-parse", "feat", cwd=repo) == main, done.stdout + done.stderr
@@ -699,3 +731,153 @@ def test_a_refused_remote_delete_shows_git_s_reason_under_the_skipped_line(tmp_p
     assert 1 <= len(shown) <= 5, out
     assert "reason line 0" in "\n".join(shown)
     assert done.returncode == 5
+
+
+def test_every_fetch_names_the_remote_tracking_refspec_and_nothing_else(tmp_path):
+    repo = _setup(tmp_path)
+    _git("push", "-q", "origin", "main:temp-x", cwd=repo)
+    git_log = tmp_path / "git.log"
+    _wrap_git(tmp_path, f'echo "$*" >> {shlex.quote(str(git_log))}')
+    done, _ = _run(tmp_path, repo)
+    assert done.returncode == 0, done.stdout + done.stderr
+    fetches = [ln for ln in git_log.read_text().splitlines() if ln.startswith("fetch")]
+    assert len(fetches) >= 3, fetches  # dry run, confirmed run, final prune
+    assert set(fetches) == {"fetch --prune origin +refs/heads/*:refs/remotes/origin/*"}, fetches
+
+
+def test_a_refused_push_shows_what_git_wrote_to_stdout_too(tmp_path):
+    repo = _setup(tmp_path)
+    _git("push", "-q", "origin", "main:release/refused", cwd=repo)
+    _wrap_git(tmp_path, '[ "$1" = push ] && { echo "hook said no (stdout)"; exit 1; }')
+    done, _ = _run(tmp_path, repo)
+    assert "    hook said no (stdout)" in done.stdout, done.stdout + done.stderr
+    assert done.returncode == 5
+
+
+def test_a_credential_in_the_push_url_is_not_shown_in_the_plan_and_changes_the_token(tmp_path):
+    repo = _setup(tmp_path)
+    _git("push", "-q", "origin", "main:temp-x", cwd=repo)
+    plain, _ = _run(tmp_path, repo, dry_run=True)
+    _git("remote", "set-url", "--push", "origin", "https://bob:s3cret@example.invalid/octo/app.git",
+         cwd=repo)
+    # A push URL that differs from the fetch URL must change the token. The fetch still uses origin's url.
+    other, _ = _run(tmp_path, repo, dry_run=True)
+    assert _token(plain) and _token(other) and _token(plain) != _token(other)
+    assert "push https://example.invalid/octo/app.git\n" in other.stdout
+    assert "s3cret" not in other.stdout + other.stderr and "bob" not in other.stdout
+    _git("remote", "set-url", "--push", "origin", "ssh://git:tok@example.invalid/o/a.git", cwd=repo)
+    third, _ = _run(tmp_path, repo, dry_run=True)
+    assert "push ssh://example.invalid/o/a.git\n" in third.stdout
+    assert "tok" not in third.stdout.replace("token", "")
+
+
+@pytest.mark.parametrize("which", ["repo url", "push url"])
+def test_a_failed_url_lookup_exits_1_before_the_plan_and_names_which(tmp_path, which):
+    repo = _setup(tmp_path)
+    _git("push", "-q", "origin", "main:temp-x", cwd=repo)
+    if which == "repo url":
+        env = {"URL_RC": "1"}
+    else:
+        env = {}
+        _wrap_git(tmp_path, '[ "$1" = remote ] && [ "$2" = get-url ] && exit 128')
+    done, _ = _run(tmp_path, repo, dry_run=True, **env)
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert which in done.stderr
+    assert "=== Plan ===" not in done.stdout and not _token(done)
+
+
+def test_a_symbolic_ref_branch_is_never_deleted_and_its_target_survives(tmp_path):
+    repo = _setup(tmp_path)
+    _git("push", "-q", "origin", "main:release/merged", cwd=repo)
+    _git("symbolic-ref", "refs/heads/alias", "refs/heads/main", cwd=repo)
+    _git("config", "branch.alias.remote", "origin", cwd=repo)
+    _git("config", "branch.alias.merge", "refs/heads/alias", cwd=repo)
+    main = _git("rev-parse", "main", cwd=repo)
+    done, _ = _run(tmp_path, repo)
+    assert "SKIPPED local (symbolic ref): alias" in done.stdout + done.stderr
+    assert "local alias " not in done.stdout
+    assert _git("rev-parse", "main", cwd=repo) == main
+    assert "alias" in _git("for-each-ref", "--format=%(refname:short)", "refs/heads", cwd=repo).split()
+    assert _origin_tip(tmp_path, "release/merged") is None
+
+
+def test_the_local_delete_does_not_follow_a_symbolic_ref(tmp_path):
+    repo = _setup(tmp_path)
+    tip = _gone_branch(tmp_path, repo)
+    git_log = tmp_path / "git.log"
+    _wrap_git(tmp_path, f'echo "$*" >> {shlex.quote(str(git_log))}')
+    done, _ = _run(tmp_path, repo, ALL_JSON=_merged_pr(tip))
+    assert "feat" not in _branches(repo), done.stdout + done.stderr
+    deletes = [ln for ln in git_log.read_text().splitlines() if ln.startswith("update-ref")]
+    assert deletes == [f"update-ref --no-deref -d refs/heads/feat {tip}"], deletes
+
+
+@pytest.mark.parametrize("state_file", ["rebase-merge/head-name", "rebase-apply/head-name"])
+def test_a_branch_named_by_a_rebase_in_progress_is_kept(tmp_path, state_file):
+    repo = _setup(tmp_path)
+    tip = _gone_branch(tmp_path, repo)
+    state = repo / ".git" / state_file
+    state.parent.mkdir(parents=True)
+    state.write_text("refs/heads/feat\n")
+    done, _ = _run(tmp_path, repo, ALL_JSON=_merged_pr(tip))
+    assert "SKIPPED local (in use by a worktree): feat" in done.stdout + done.stderr
+    assert _git("rev-parse", "feat", cwd=repo) == tip
+    assert done.returncode == 5
+
+
+def test_a_branch_named_by_a_linked_worktrees_bisect_is_kept(tmp_path):
+    repo = _setup(tmp_path)
+    tip = _gone_branch(tmp_path, repo)
+    _git("worktree", "add", "-q", "--detach", str(tmp_path / "wt"), "main", cwd=repo)
+    admin = next((repo / ".git" / "worktrees").iterdir())
+    (admin / "BISECT_START").write_text("feat\n")
+    done, _ = _run(tmp_path, repo, ALL_JSON=_merged_pr(tip))
+    assert "SKIPPED local (in use by a worktree): feat" in done.stdout + done.stderr
+    assert _git("rev-parse", "feat", cwd=repo) == tip
+    assert done.returncode == 5
+
+
+def test_the_worktree_list_is_read_again_for_each_local_branch(tmp_path):
+    repo = _setup(tmp_path)
+    tip = _gone_branch(tmp_path, repo)
+    _git("checkout", "-q", "-b", "feat2", cwd=repo)
+    _git("commit", "-q", "--allow-empty", "-m", "work2", cwd=repo)
+    _git("push", "-q", "-u", "origin", "feat2", cwd=repo)
+    _git("checkout", "-q", "main", cwd=repo)
+    _git("push", "-q", "origin", "--delete", "feat2", cwd=repo)
+    _git("fetch", "-q", "--prune", cwd=repo)
+    tip2 = _git("rev-parse", "feat2", cwd=repo)
+    git_log = tmp_path / "git.log"
+    _wrap_git(tmp_path, f'echo "$*" >> {shlex.quote(str(git_log))}')
+    merged = json.dumps([{"state": "MERGED", "headRefOid": tip, "isCrossRepository": False},
+                         {"state": "MERGED", "headRefOid": tip2, "isCrossRepository": False}])
+    done, _ = _run(tmp_path, repo, ALL_JSON=merged)
+    assert done.returncode == 0, done.stdout + done.stderr
+    # The confirmed run reads the list once per branch (the dry run reads none).
+    assert git_log.read_text().splitlines().count("worktree list --porcelain") == 2
+
+
+def test_a_squash_branch_that_vanishes_before_the_second_tip_check_is_already_gone(tmp_path):
+    repo = _setup(tmp_path)
+    tip = _gone_branch(tmp_path, repo)
+    count = tmp_path / "count"
+    _wrap_git(tmp_path, f'''if [ "$*" = "rev-parse --verify -q refs/heads/feat" ]; then
+  n=$(cat {shlex.quote(str(count))} 2>/dev/null || echo 0); n=$((n + 1)); echo $n > {shlex.quote(str(count))}
+  [ "$n" = 4 ] && "$REAL_GIT" update-ref -d refs/heads/feat
+fi''')
+    done, _ = _run(tmp_path, repo, ALL_JSON=_merged_pr(tip))
+    # Reads of refs/heads/feat: dry-run audit, confirmed audit, first tip check, second tip check
+    # (the fourth read is the one that finds the branch gone). The count catches a changed call order.
+    assert count.read_text().strip() == "4", done.stdout + done.stderr
+    assert "Already gone: feat" in done.stdout
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_a_gone_upstream_branch_whose_tip_is_in_head_is_deleted_without_a_pr(tmp_path):
+    repo = _setup(tmp_path)
+    _gone_branch(tmp_path, repo)
+    _git("merge", "-q", "--ff-only", "feat", cwd=repo)
+    done, _ = _run(tmp_path, repo)
+    assert "Deleted local: feat" in done.stdout, done.stdout + done.stderr
+    assert "feat" not in _branches(repo)
+    assert done.returncode == 0

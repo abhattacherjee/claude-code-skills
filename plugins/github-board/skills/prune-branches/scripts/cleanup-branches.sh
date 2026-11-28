@@ -34,7 +34,7 @@ Categories detected:
   4. Superseded Dependabot PRs (older version replaced by newer)
   5. Issue-tracked Dependabot PRs (triaged into GitHub issues)
 
-Confirmed cleanup also prunes stale local tracking refs.
+Every run starts with `git fetch --prune origin`, which updates remote-tracking refs.
 
 Examples:
   cleanup-branches.sh                           # Review the actions and token
@@ -81,6 +81,17 @@ REPO=$(gh repo view --json nameWithOwner -q '.nameWithOwner' 2>/dev/null) || {
   exit 1
 }
 REPO_OWNER="${REPO%%/*}"
+# The plan names the repo by its full URL (host included) and the push URL, so a token made for
+# one cannot apply to another. Credentials in the push URL are cut out before it is printed.
+REPO_URL=$(gh repo view --json url -q '.url' 2>/dev/null) && [[ -n "$REPO_URL" ]] || {
+  echo "ERROR: Could not read the repo url (gh repo view --json url). Nothing was changed." >&2
+  exit 1
+}
+PUSH_URL=$(git remote get-url --push origin 2>/dev/null) && [[ -n "$PUSH_URL" ]] || {
+  echo "ERROR: Could not read the push url (git remote get-url --push origin). Nothing was changed." >&2
+  exit 1
+}
+PUSH_URL=$(printf '%s' "$PUSH_URL" | sed -E 's#^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@#\1#; s#^[^/@:]+(:[^/@]*)?@##')
 # Who may write a tracking issue: the repo owner, plus the logins in the optional config list
 # prune_branches.tracking_issue_authors (e.g. a triage bot). No config means owner only. A
 # bot is never trusted just for being a bot: any installed GitHub App can open issues.
@@ -124,7 +135,10 @@ export GIT_NO_REPLACE_OBJECTS=1
 # every remote branch is UNKNOWN and left alone. The lease on each delete is the
 # second guard: it fails when origin no longer holds the audited SHA.
 fetch_ok=false
-if git fetch --prune origin &>/dev/null; then
+# The refspec is explicit, so a user's remote.origin.fetch can only change what we read, never
+# write outside refs/remotes/origin/*.
+FETCH_REFSPEC='+refs/heads/*:refs/remotes/origin/*'
+if git fetch --prune origin "$FETCH_REFSPEC" &>/dev/null; then
   fetch_ok=true
 fi
 
@@ -138,6 +152,11 @@ while read -r branch tracking; do
   # Skip protected branches
   [[ "$branch" == "main" || "$branch" == "develop" || "$branch" == "master" ]] && continue
   [[ "$branch" == "$CURRENT_BRANCH" ]] && continue
+  # A symbolic ref (alias of another branch) is never a delete candidate.
+  if git symbolic-ref -q "refs/heads/$branch" >/dev/null 2>&1; then
+    echo "  SKIPPED local (symbolic ref): $branch"
+    continue
+  fi
   if ! sha=$(git rev-parse --verify -q "refs/heads/$branch"); then
     unknown_branch "$branch" "local tip lookup failed"
     continue
@@ -423,7 +442,8 @@ fi
 } > "$TMPDIR_CLEANUP/actions"
 # The first line binds the plan (and so the token) to this repo.
 {
-  printf 'repo %s\n' "$REPO"
+  printf 'repo %s\n' "$REPO_URL"
+  printf 'push %s\n' "$PUSH_URL"
   LC_ALL=C sort "$TMPDIR_CLEANUP/actions"
 } > "$TMPDIR_CLEANUP/plan"
 token=$(git hash-object --stdin < "$TMPDIR_CLEANUP/plan")
@@ -450,32 +470,56 @@ echo "=== Executing cleanup ==="
 
 # Delete a local branch only while it still points at the audited SHA, then drop its config.
 delete_local_branch() {
-  git update-ref -d "refs/heads/$1" "$2" 2>/dev/null || return 1
+  git update-ref --no-deref -d "refs/heads/$1" "$2" 2>/dev/null || return 1
   git config --remove-section "branch.$1" 2>/dev/null || true
 }
 
-# A branch checked out in any worktree is never deleted. If the list cannot be read,
-# no local branch is deleted.
-worktrees_ok=true
-worktrees=""
-if ! worktrees=$(git worktree list --porcelain 2>/dev/null); then
-  worktrees_ok=false
-fi
+# A missing or unreadable local branch: a missing one is already gone, anything else is a skip.
+report_missing_branch() {
+  local gone_rc=0
+  git show-ref --verify --quiet "refs/heads/$1" || gone_rc=$?
+  if [[ $gone_rc -eq 1 ]]; then
+    echo "  Already gone: $1"
+  else
+    echo "  SKIPPED local (could not read the branch): $1" >&2
+    FINAL_RC=5
+  fi
+}
+
+# Is the branch in use? 0 = in use, 1 = not in use, 2 = could not tell (the caller skips).
+# In use means checked out in any worktree, named by a rebase in progress (rebase-merge or
+# rebase-apply head-name), or named by a bisect (BISECT_START). The worktree list is read fresh
+# on every call, so a worktree added during the run is seen.
+branch_in_use() {
+  local b=$1 wt common dir f rc
+  wt=$(git worktree list --porcelain 2>/dev/null) || return 2
+  grep -qxF "branch refs/heads/$b" <<< "$wt" && return 0
+  common=$(git rev-parse --git-common-dir 2>/dev/null) || return 2
+  for dir in "$common" "$common"/worktrees/*/; do
+    [[ -d "$dir" ]] || continue
+    for f in rebase-merge/head-name rebase-apply/head-name; do
+      [[ -e "$dir/$f" ]] || continue
+      rc=0
+      grep -qxF "refs/heads/$b" "$dir/$f" 2>/dev/null || rc=$?
+      [[ $rc -eq 0 ]] && return 0
+      [[ $rc -eq 1 ]] || return 2
+    done
+    if [[ -e "$dir/BISECT_START" ]]; then
+      rc=0
+      grep -qxF -- "$b" "$dir/BISECT_START" 2>/dev/null || rc=$?
+      [[ $rc -eq 0 ]] && return 0
+      [[ $rc -eq 1 ]] || return 2
+    fi
+  done
+  return 1
+}
 
 # Delete local branches
 for entry in ${DELETE_LOCAL[@]+"${DELETE_LOCAL[@]}"}; do
   branch=${entry%|*}
   sha=${entry##*|}
   if ! tip=$(git rev-parse --verify -q "refs/heads/$branch"); then
-    # A missing branch is already gone. Any other lookup failure is a skip.
-    gone_rc=0
-    git show-ref --verify --quiet "refs/heads/$branch" || gone_rc=$?
-    if [[ $gone_rc -eq 1 ]]; then
-      echo "  Already gone: $branch"
-    else
-      echo "  SKIPPED local (could not read the branch): $branch" >&2
-      FINAL_RC=5
-    fi
+    report_missing_branch "$branch"
     continue
   fi
   if [[ "$tip" != "$sha" ]]; then
@@ -483,13 +527,14 @@ for entry in ${DELETE_LOCAL[@]+"${DELETE_LOCAL[@]}"}; do
     FINAL_RC=5
     continue
   fi
-  if ! $worktrees_ok; then
+  in_use_rc=0
+  branch_in_use "$branch" || in_use_rc=$?
+  if [[ $in_use_rc -eq 2 ]]; then
     echo "  SKIPPED local (could not list worktrees): $branch" >&2
     FINAL_RC=5
     continue
-  fi
-  if grep -qxF "branch refs/heads/$branch" <<< "$worktrees"; then
-    echo "  SKIPPED local (checked out in a worktree): $branch" >&2
+  elif [[ $in_use_rc -eq 0 ]]; then
+    echo "  SKIPPED local (in use by a worktree): $branch" >&2
     FINAL_RC=5
     continue
   fi
@@ -512,7 +557,9 @@ for entry in ${DELETE_LOCAL[@]+"${DELETE_LOCAL[@]}"}; do
   if ! merged_oids=$(merged_pr_heads "$branch" 2>/dev/null); then
     echo "  SKIPPED local (could not look up the PR): $branch" >&2
     FINAL_RC=5
-  elif ! tip=$(git rev-parse --verify -q "refs/heads/$branch") || [[ "$tip" != "$sha" ]]; then
+  elif ! tip=$(git rev-parse --verify -q "refs/heads/$branch"); then
+    report_missing_branch "$branch"
+  elif [[ "$tip" != "$sha" ]]; then
     echo "  SKIPPED local (changed since the audit): $branch" >&2
     FINAL_RC=5
   elif grep -qxF "$sha" <<< "$merged_oids"; then
@@ -536,7 +583,7 @@ for entry in ${DELETE_REMOTE[@]+"${DELETE_REMOTE[@]}"}; do
   branch=${entry%|*}
   sha=${entry##*|}
   ref="refs/heads/$branch"
-  if push_err=$(git push --force-with-lease="$ref:$sha" origin ":$ref" 2>&1 >/dev/null); then
+  if push_err=$(git push --force-with-lease="$ref:$sha" origin ":$ref" 2>&1); then
     echo "  Deleted remote: $branch"
     continue
   fi
@@ -585,7 +632,7 @@ for entry in ${ISSUE_TRACKED_PRS[@]+"${ISSUE_TRACKED_PRS[@]}"}; do
 Tracking issues:
 ${readable_issues}
 
-Closing this PR since the work is tracked via the issue(s) above. GitHub will Dependabot normally deletes its own branch once the PR is closed.
+Closing this PR since the work is tracked via the issue(s) above. Dependabot normally deletes its own branch once the PR is closed.
 
 ---
 *Closed by cleanup-branches.sh (Category 5: issue-tracked)*"
@@ -601,7 +648,7 @@ done
 # Prune stale tracking refs
 echo ""
 echo "Pruning stale remote tracking refs..."
-git fetch --prune origin 2>&1 | grep -E '^\s*-\s*\[deleted\]' || echo "  (no stale refs)"
+git fetch --prune origin "$FETCH_REFSPEC" 2>&1 | grep -E '^\s*-\s*\[deleted\]' || echo "  (no stale refs)"
 
 echo ""
 echo "=== Cleanup complete ==="

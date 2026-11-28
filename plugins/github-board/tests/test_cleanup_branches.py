@@ -32,7 +32,7 @@ for a in "$@"; do
 done
 out() { if [ -n "$jqf" ]; then printf '%s' "$1" | jq -r "$jqf"; else printf '%s\n' "$1"; fi; }
 case "$1 $2" in
-  "repo view") out '{"nameWithOwner":"octo/app"}'; exit 0 ;;
+  "repo view") out '{"nameWithOwner":"octo/app","url":"https://github.com/octo/app"}'; exit 0 ;;
   "pr list")
     case "$*" in *app/dependabot*) printf '%s\n' "$PRS"; exit 0 ;; esac
     case "$*" in *--head*) if [ -n "${HEAD_LOOKUP_FAIL:-}" ]; then echo "HTTP 403" >&2; exit 1; fi ;; esac
@@ -64,10 +64,11 @@ def _run(tmp_path, pr_issues, pkg_issues=(), allow=None, prs=PR, temp_branch=Non
     subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
     subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@e", "-c", "user.name=t",
                     "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+    # The plan names the push URL, so the repo always needs an origin.
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", str(origin)], check=True)
     if temp_branch:
-        origin = tmp_path / "origin.git"
-        subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
-        subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", str(origin)], check=True)
         subprocess.run(["git", "-C", str(repo), "push", "-q", "origin",
                         f"main:refs/heads/{temp_branch}", "main"], check=True)
     bindir = tmp_path / "bin"
