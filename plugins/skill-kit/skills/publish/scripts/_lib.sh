@@ -992,7 +992,7 @@ is_path_component() {
 # Keep each indexed value JSON-encoded until it is read on its own. A literal
 # tab or newline in a name must never turn into another field or record.
 manifest_name_errors() {
-  local manifest="$1" records field kind json value bad=0
+  local manifest="$1" records field kind json value bad=0 seen=0
   records=$(jq -rs '
     def names($key):
       .[$key] | arrays | to_entries[] |
@@ -1006,6 +1006,8 @@ manifest_name_errors() {
   ' "$manifest") || { printf 'could not read manifest names\n'; return 1; }
 
   while IFS=$'\t' read -r field kind json; do
+    [[ -n "$field" ]] || continue
+    seen=$((seen + 1))
     if [[ "$field" == name && "$kind" == null ]]; then
       if [[ $# -lt 2 ]]; then
         printf 'name: missing\n'
@@ -1028,6 +1030,12 @@ manifest_name_errors() {
       bad=1
     fi
   done <<< "$records"
+  # records always holds the "name" record. Zero processed means the loop
+  # never ran, so fail closed instead of reporting a clean manifest.
+  if (( seen == 0 )); then
+    printf 'could not read manifest names\n'
+    return 1
+  fi
   return "$bad"
 }
 

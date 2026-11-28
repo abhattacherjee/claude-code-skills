@@ -1580,8 +1580,8 @@ if [[ -x "$PREPARE_SCRIPT" ]]; then
     else
       _MANIFEST_NAME=${_MANIFEST_NAME%.}
     fi
-    # The early manifest pass should make this unreachable. Keep the check
-    # beside the build paths because this read uses a different jq expression.
+    # Backstop: the early pass checks the same manifests; this re-check guards
+    # the path built below in case this read differs.
     if ! is_path_component "$_MANIFEST_NAME"; then
       printf '  ERROR: %s: plugin name <%q> is not a single path component\n' "$_MANIFEST" "$_MANIFEST_NAME" >&2
       exit 1

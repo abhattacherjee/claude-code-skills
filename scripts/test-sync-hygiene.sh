@@ -1241,7 +1241,9 @@ SEEDEOF
 }
 
 # The auto-build stage explicitly uses this temp parent on both BSD and GNU.
-MKTEMP_PARENT="${TMPDIR:-/tmp}"
+# Resolve symlinks first (macOS /tmp -> private/tmp): `find` on a symlinked
+# root lists nothing, which would let the cleanup assertion pass vacuously.
+MKTEMP_PARENT="$(cd "${TMPDIR:-/tmp}" && pwd -P)"
 
 # LC_ALL=C so the two snapshots are ordered identically byte-wise whatever the
 # ambient locale is — `comm` requires its inputs in the collation order it
@@ -1249,6 +1251,14 @@ MKTEMP_PARENT="${TMPDIR:-/tmp}"
 snapshot_mktemp_parent() {
     LC_ALL=C find "$MKTEMP_PARENT" -maxdepth 1 -mindepth 1 2>/dev/null | LC_ALL=C sort
 }
+
+# Positive control: the snapshot must see a file created in MKTEMP_PARENT.
+SNAPSHOT_PROBE="$MKTEMP_PARENT/snapshot-probe.$$.$RANDOM"
+: > "$SNAPSHOT_PROBE"
+SNAPSHOT_PROBE_SEEN=missing
+if snapshot_mktemp_parent | grep -xF "$SNAPSHOT_PROBE" >/dev/null; then SNAPSHOT_PROBE_SEEN=present; fi
+rm -f "$SNAPSHOT_PROBE"
+assert_eq "snapshot_mktemp_parent sees a file created in MKTEMP_PARENT" present "$SNAPSHOT_PROBE_SEEN"
 
 TMP_BEFORE="$SCRATCH_DIR/mktemp-parent.before"
 TMP_AFTER="$SCRATCH_DIR/mktemp-parent.after"
@@ -7772,6 +7782,23 @@ i94_refusal "#94 selected dot-directory" "$i94_dir/plugin-manifest.json: agents[
     "Nothing was changed" run_sync "$i94_home" "$i94_mono" "$i94_stdout" "$i94_stderr" --skills .selected
 assert_eq "#94 selected dot-directory preserves monorepo" "$i94_before" "$(i94_snapshot "$i94_tree")"
 
+# The same refusal through --add.
+i94_refusal "#94 selected dot-directory via --add" "$i94_dir/plugin-manifest.json: agents[0].name: a/b is not a single path component" \
+    "Nothing was changed" run_sync "$i94_home" "$i94_mono" "$i94_stdout" "$i94_stderr" --add .selected
+assert_eq "#94 selected dot-directory via --add preserves monorepo" "$i94_before" "$(i94_snapshot "$i94_tree")"
+rm -rf "$i94_dir"
+
+# Positive control: a valid manifest in a selected dot-directory syncs.
+i94_dir="$i94_home/.selected2"
+mkdir -p "$i94_dir"
+cp "$i94_mono/seed-skill/SKILL.md" "$i94_dir/SKILL.md"
+printf 'Agent body.\n' > "$i94_dir/agent-src.md"
+i94_manifest ok94-plugin | jq '.agents = [{name: "ok-agent", source: "agent-src.md"}]' > "$i94_dir/plugin-manifest.json"
+i94_rc=0
+run_sync "$i94_home" "$i94_mono" "$i94_stdout" "$i94_stderr" --skills .selected2 || i94_rc=$?
+assert_eq "#94 selected dot-directory with a valid manifest exits 0" 0 "$i94_rc"
+assert_file_exists "#94 selected dot-directory publishes the agent" "$i94_mono/.selected2/agents/ok-agent.md"
+
 i94_tree="$SCRATCH_DIR/i94-positive"
 mkdir -p "$i94_tree/home"
 seed_top_level_skill "$i94_tree/mono"
@@ -7782,7 +7809,7 @@ run_sync "$i94_tree/home" "$i94_tree/mono" "$i94_stdout" "$i94_stderr" || i94_rc
 assert_eq "#94 T6(a) builds a valid top-level manifest" 0 "$i94_rc"
 assert_file_exists "#94 T6(a) publishes plugin.json" "$i94_tree/mono/plugins/ok94-plugin/.claude-plugin/plugin.json"
 
-for i94_name in 'ok94-plugin' '-n' 'my skill' 'UPPER' '' '.' '..' 'a/b' $'a\nb' $'a\rb' $'tail\n' $'x\177'; do
+for i94_name in 'ok94-plugin' '-n' 'my skill' 'UPPER' '' '.' '..' 'a/b' $'a\nb' $'a\rb' $'a\tb' $'tail\n' $'x\177'; do
     case "$i94_name" in ok94-plugin|-n|'my skill'|UPPER) i94_want=0 ;; *) i94_want=1 ;; esac
     i94_rc=0
     r195_lib is_path_component "$i94_name" || i94_rc=$?
@@ -7807,6 +7834,60 @@ i94_rc=0
 i94_errors=$(r195_lib manifest_name_errors "$i94_manifest_path") || i94_rc=$?
 assert_eq "#94 a missing name without fallback exits 1" 1 "$i94_rc"
 assert_eq "#94 a missing name without fallback is identified" "name: missing" "$i94_errors"
+
+# A real tab in a name is a control character.
+printf '%s\n' '{"name":"a\tb"}' > "$i94_manifest_path"
+i94_rc=0
+i94_errors=$(r195_lib manifest_name_errors "$i94_manifest_path") || i94_rc=$?
+assert_eq "#94 a name holding a tab exits 1" 1 "$i94_rc"
+assert_eq "#94 a name holding a tab is identified" \
+    "$(printf 'name: %q is not a single path component' $'a\tb')" "$i94_errors"
+
+# NUL: documented choice, not an accident. Bash drops the NUL byte, so the
+# checked name and every later read of it are "ab" and the name is accepted.
+printf '%s\n' '{"name":"a\u0000b"}' > "$i94_manifest_path"
+i94_rc=0
+i94_errors=$(r195_lib manifest_name_errors "$i94_manifest_path" 2>/dev/null) || i94_rc=$?
+assert_eq "#94 documented choice: an embedded NUL is dropped by bash, so a\\u0000b is read as ab and accepted" 0 "$i94_rc"
+printf '%s\n' '{"name":"..\u0000"}' > "$i94_manifest_path"
+i94_rc=0
+i94_errors=$(r195_lib manifest_name_errors "$i94_manifest_path" 2>/dev/null) || i94_rc=$?
+assert_eq "#94 a name that is .. once the NUL is dropped exits 1" 1 "$i94_rc"
+
+# Fail closed: when the record read yields nothing, the loop processes no
+# record. A shadowed jq that prints nothing and exits 0 drives that path.
+i94_shadow_jq_errors() { jq() { return 0; }; manifest_name_errors "$@"; }
+printf '%s\n' '{"name":"ok94-plugin"}' > "$i94_manifest_path"
+i94_rc=0
+i94_errors=$(r195_lib i94_shadow_jq_errors "$i94_manifest_path") || i94_rc=$?
+assert_eq "#94 an unreadable record set exits 1" 1 "$i94_rc"
+assert_eq "#94 an unreadable record set is identified" "could not read manifest names" "$i94_errors"
+
+# Backstop in the auto-build loop: the early pass reads names with `jq -rs`;
+# the loop re-reads with its own expression. A PATH shim that returns a
+# traversing name only for that exact expression makes the two reads differ.
+i94_tree="$SCRATCH_DIR/i94-backstop"
+i94_shim="$i94_tree/shim"
+i94_real_jq="$(command -v jq)"
+mkdir -p "$i94_shim" "$i94_tree/home" "$i94_tree/mono"
+seed_top_level_skill "$i94_tree/mono"
+mkdir -p "$i94_tree/home/bs94"
+cp "$i94_tree/mono/seed-skill/SKILL.md" "$i94_tree/home/bs94/SKILL.md"
+i94_manifest ok94-plugin > "$i94_tree/home/bs94/plugin-manifest.json"
+cat > "$i94_shim/jq" <<SHIM
+#!/bin/bash
+if [[ "\$1" == -jr && "\$2" == 'if .name == null then empty else .name, "." end' ]]; then
+  printf '../escape94.'
+  exit 0
+fi
+exec "$i94_real_jq" "\$@"
+SHIM
+chmod +x "$i94_shim/jq"
+i94_rc=0
+PATH="$i94_shim:$PATH" run_sync "$i94_tree/home" "$i94_tree/mono" "$i94_stdout" "$i94_stderr" || i94_rc=$?
+assert_eq "#94 backstop in the auto-build loop exits 1" 1 "$i94_rc"
+assert_contains "#94 backstop in the auto-build loop names the plugin name" \
+    "plugin name <../escape94> is not a single path component" "$(cat "$i94_stderr")"
 
 echo ""
 if [[ "$FAIL_COUNT" -eq 0 ]]; then
