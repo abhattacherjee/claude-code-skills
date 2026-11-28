@@ -298,7 +298,8 @@ How the new keys work:
   pre-plan titles. Prefer `number`: the REST paths use it, and a re-run stays safe.
 - **Rename** needs `new_title` and/or `description`. Renames are checked in list order, and
   each new title must be free at that point: rename the holder first. A swap needs an
-  interim title. A rename that is already applied is a no-op (`already renamed`).
+  interim title in a separate plan, since one plan may name a milestone only once. A
+  rename that is already applied is a no-op (`already renamed`).
 - **Titles after renames.** `create_milestones`, move targets and the dry run all use the
   post-rename titles.
 - **Close** refuses a milestone that still has open issues the plan does not move out, and
