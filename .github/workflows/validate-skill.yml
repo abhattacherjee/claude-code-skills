@@ -4,11 +4,14 @@ on:
   pull_request:
     branches: [main, develop]
 
+permissions:
+  contents: read
+
 jobs:
   validate-skills:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
@@ -85,7 +88,7 @@ jobs:
   validate-plugins:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
@@ -155,7 +158,7 @@ jobs:
   discovery-guards:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install jq
         run: sudo apt-get install -y jq
@@ -168,7 +171,7 @@ jobs:
   validate-plugin-tests:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install jq
         run: sudo apt-get install -y jq
@@ -192,11 +195,11 @@ jobs:
   docs-drift:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # 3.9 is the oldest Python the scripts support (standard library only).
       - name: Set up Python 3.9
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.9"
 
@@ -223,7 +226,7 @@ jobs:
   sync-hygiene:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install jq and rsync
         run: sudo apt-get install -y jq rsync
@@ -239,7 +242,7 @@ jobs:
   bump-version-tests:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # Unconditional: no changed-path filter covers scripts/**.
       - name: Run bump-version tests
@@ -248,11 +251,11 @@ jobs:
   review-tests:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # 3.9 is the oldest Python the scripts support (standard library only).
       - name: Set up Python 3.9
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.9"
 
@@ -271,11 +274,11 @@ jobs:
   github-board-tests:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # 3.9 is the oldest Python the plugin supports (standard library only).
       - name: Set up Python 3.9
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.9"
 
@@ -309,11 +312,11 @@ jobs:
         os: [ubuntu-24.04, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # 3.9 is the oldest Python the plugin supports (standard library only).
       - name: Set up Python 3.9
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.9"
 
@@ -348,11 +351,11 @@ jobs:
   skill-commands:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # 3.9 is the oldest Python the scripts support (standard library only).
       - name: Set up Python 3.9
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.9"
 
@@ -380,7 +383,7 @@ jobs:
             bash_major: "3"
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # Unconditional, like the other harness jobs. The tests run each script from a
       # temp project dir, the way its SKILL.md calls it.
@@ -413,7 +416,7 @@ jobs:
             bash_major: "3"
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # Unconditional, like the other harness jobs. The tests run each script from a
       # temp project dir, the way its SKILL.md calls it.
@@ -446,7 +449,7 @@ jobs:
             bash_major: "3"
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # Unconditional, like the other harness jobs. The tests run each script from a
       # temp project dir with HOME on a temp dir, the way its SKILL.md calls it.
@@ -479,7 +482,7 @@ jobs:
             bash_major: "3"
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # Unconditional, like the other harness jobs. The tests run each script from a
       # temp project dir with HOME on a temp dir, the way its SKILL.md calls it.
@@ -512,7 +515,7 @@ jobs:
             bash_major: "3"
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # Unconditional, like the other harness jobs. The tests run each script from a
       # temp project dir with HOME on a temp dir, the way its SKILL.md calls it.
@@ -545,7 +548,7 @@ jobs:
             bash_major: "3"
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # Unconditional, like the other harness jobs. The tests run each script from a
       # temp project dir with HOME on a temp dir, the way its SKILL.md calls it. They
@@ -576,7 +579,7 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: needs lists every job in this workflow
         run: python3 scripts/check-required-checks.py .github/workflows/validate-skill.yml
