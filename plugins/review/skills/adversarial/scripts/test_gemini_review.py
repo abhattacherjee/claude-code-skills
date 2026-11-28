@@ -78,8 +78,8 @@ class GeminiHarness:
         path.write_text(text, encoding="utf-8")
         return path
 
-    def run(self, *args, cwd=None):
-        return subprocess.run(["bash", str(SCRIPT)] + [str(a) for a in args], capture_output=True,
+    def run(self, *args, cwd=None, script=SCRIPT):
+        return subprocess.run(["bash", str(script)] + [str(a) for a in args], capture_output=True,
                               text=True, env=self.env, cwd=cwd, timeout=60, stdin=subprocess.DEVNULL)
 
     def calls(self):
@@ -595,9 +595,7 @@ class RunnerFailureTests(unittest.TestCase):
     ("Gemini is down"), and each call's stderr is its own."""
 
     def run_copy(self, h, script):
-        return subprocess.run(["bash", str(script), "--diff", str(h.diff), "--mode", "find"],
-                              capture_output=True, text=True, env=h.env, timeout=60,
-                              stdin=subprocess.DEVNULL)
+        return h.run("--diff", h.diff, "--mode", "find", script=script)
 
     def test_a_missing_runner_is_exit_1_before_any_call(self):
         h = GeminiHarness(self, [FOUND])
@@ -626,7 +624,13 @@ class RunnerFailureTests(unittest.TestCase):
             '[[rule]]\ntoolName = "*"\npriority = 999',
             '[[rule]]\ndecision = "deny"\npriority = 999',
             '[[rule]]\ntoolName = "*"\ndecision = "deny"\n[[rule]]\npriority = 999',
+            '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = 1000',
+            '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = -1',
             '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = true',
+            '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = 999\nmodes = ["yolo"]',
+            '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = 999\ncommandPrefix = "git"',
+            '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = 999\n'
+            '[[rule]]\ntoolName = "read_file"\ndecision = "deny"\npriority = 5000',
             '[[rule]]\ntoolName = "*"\ndecision = "allow"\npriority = 999',
             '[[rule]]\ntoolName = "read_file"\ndecision = "deny"\npriority = 999',
             '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = 999\npriority = 1',
@@ -643,22 +647,41 @@ class RunnerFailureTests(unittest.TestCase):
         script = patched_copy(self, h, [])
         policy = script.parent / "gemini-review-policy.toml"
         policy.write_text('[[rule]]\ntoolName = "read_file"\ndecision = "deny"\npriority = 1\n'
-                          '[[rule]]\npriority = 999\ndecision = "deny"\ntoolName = "*"\n')
+                          '[[rule]]\npriority = 0\ndecision = "deny"\ntoolName = "*"\n')
         (h.bin / "python3").symlink_to(sys.executable)
         res = self.run_copy(h, script)
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(len(h.calls()), 1)
 
+    def test_check_lockdown_accepts_the_bundled_policy_without_a_runner(self):
+        h = GeminiHarness(self, [FOUND])
+        script = copy_with_runner(self, h, None)
+        res = h.run("--check-lockdown", script=script)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(h.calls(), [])
+
+    def test_check_lockdown_rejects_a_malformed_policy(self):
+        h = GeminiHarness(self, [FOUND])
+        script = patched_copy(self, h, [])
+        (script.parent / "gemini-review-policy.toml").write_text('[[rule]]\npriority = 999\n')
+        res = h.run("--check-lockdown", script=script)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("invalid review policy", res.stderr)
+        self.assertEqual(h.calls(), [])
+
     def test_a_system_policy_that_disables_admin_policy_stops_the_call(self):
         h = GeminiHarness(self, [FOUND])
         h.put(".system.toml", '[[rule]]\ntoolName = "*"\ndecision = "allow"\npriority = 999\n')
-        script = patched_copy(self, h, [('if (shopt -s nullglob dotglob',
-                                         'SYSTEM_POLICIES="$GEMINI_TEST_POLICIES"\nif (shopt -s nullglob dotglob')])
+        script = patched_copy(self, h, [('  if (shopt -s nullglob dotglob',
+                                         '  SYSTEM_POLICIES="$GEMINI_TEST_POLICIES"\n'
+                                         '  if (shopt -s nullglob dotglob')])
         h.env["GEMINI_TEST_POLICIES"] = str(h.dir)
-        res = self.run_copy(h, script)
-        self.assertEqual(res.returncode, 1, res.stderr)
-        self.assertIn("prevent loading", res.stderr)
-        self.assertEqual(h.calls(), [])
+        for args in (("--diff", h.diff, "--mode", "find"), ("--check-lockdown",)):
+            with self.subTest(args=args):
+                res = h.run(*args, script=script)
+                self.assertEqual(res.returncode, 1, res.stderr)
+                self.assertIn("prevent loading", res.stderr)
+                self.assertEqual(h.calls(), [])
 
     def test_runner_exit_125_is_exit_1(self):
         h = GeminiHarness(self, [FOUND])

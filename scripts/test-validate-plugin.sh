@@ -142,6 +142,11 @@ agent_case "a literal block string fails" ag-literal "---${NL}name: a${NL}tools:
 agent_case "tools: !!str |- fails" ag-tag-literal "---${NL}name: a${NL}tools: !!str |-${NL}  Read${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: must be a list or comma-separated names, not a block string"
 agent_case "tools: !!str > fails" ag-tag-folded "---${NL}name: a${NL}tools: !!str >${NL}  Read${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: must be a list or comma-separated names, not a block string"
 agent_case "tools: !foo | fails" ag-local-tag "---${NL}name: a${NL}tools: !foo |${NL}  Read${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: must be a list or comma-separated names, not a block string"
+agent_case "tools: ! | fails" ag-bare-tag "---${NL}name: a${NL}tools: ! |${NL}  Read${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: must be a list or comma-separated names, not a block string"
+agent_case "tools: !!str &a |- fails" ag-tag-anchor "---${NL}name: a${NL}tools: !!str &a |-${NL}  Read${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: must be a list or comma-separated names, not a block string"
+agent_case "tools: &a !!str > fails" ag-anchor-tag "---${NL}name: a${NL}tools: &a !!str >${NL}  Read${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: must be a list or comma-separated names, not a block string"
+agent_case "tools: &a | fails" ag-anchor-block "---${NL}name: a${NL}tools: &a |${NL}  Read${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: must be a list or comma-separated names, not a block string"
+agent_case "tools: &a Read, Grep passes" ag-anchor-inline "---${NL}name: a${NL}tools: &a Read, Grep${NL}---${NL}Body" 0 "PASS  agents/a.md: tools: Read, Grep"
 
 P="$(new_plugin ag-noagents)"; add_skill "$P" s good
 run "$P"

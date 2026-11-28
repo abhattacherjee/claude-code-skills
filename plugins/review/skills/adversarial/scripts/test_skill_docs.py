@@ -689,9 +689,8 @@ class TimeoutFlagDocTests(unittest.TestCase):
     def test_every_loose_review_command_passes_timeout(self):
         for name, path, _ in self.all_docs():
             for cmd in self.loose_commands(path.read_text(encoding="utf-8").replace("\\\n", " ")):
-                # --self-test is not a review; a line with an arrow is the overview
-                # diagram (`codex-review.sh|gemini-review.sh --mode find → ...`).
-                if "--self-test" in cmd or "\u2192" in cmd:
+                # Skip the self-test, lockdown check, and overview diagram.
+                if "--self-test" in cmd or "--check-lockdown" in cmd or "\u2192" in cmd:
                     continue
                 with self.subTest(doc=name, cmd=cmd[:120]):
                     self.assertRegex(cmd, r"--timeout 540\b")
@@ -769,13 +768,21 @@ class UntrustedInputDocTests(unittest.TestCase):
                 self.assertRegex(cmd, RUN_BOUNDED_PREFIX)
                 setup = cmd[:RUN_BOUNDED_PREFIX.search(cmd).start()]
                 self.assertLess(setup.index('EMPTY_DIR="$(mktemp -d "$HOME/.cache/'), setup.index('cd -P "$EMPTY_DIR"'))
-                self.assertIn('"$MARK" gemini --approval-mode plan --admin-policy "<SCRIPTS_DIR>/gemini-review-policy.toml" '
-                              '--allowed-mcp-server-names review-no-mcp -m ', cmd)
+                self.assertIn('"$MARK" gemini --approval-mode plan --admin-policy "<SCRIPTS_DIR>/gemini-review-policy.toml" ',
+                              cmd)
                 self.assertIn('MARK="$(mktemp ', cmd)
                 self.assertIn('rm -f "$MARK"', cmd)
         ref = norm(self.ref)
         self.assertRegex(ref, r"124[^.]*marker[^.]*timed out")
         self.assertIn("process group", ref)
+
+    def test_the_direct_gemini_fallback_checks_lockdown_and_uses_a_per_run_mcp_name(self):
+        step = section(self.ref, "3. Run this single Bash command", "`run_bounded.py` feeds")
+        lines = fenced_code(step).strip().splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        cmd = lines[0]
+        self.assertTrue(cmd.startswith('set -e; "<SCRIPTS_DIR>/gemini-review.sh" --check-lockdown; '), cmd)
+        self.assertIn('--allowed-mcp-server-names "review-no-mcp-${EMPTY_DIR##*.}" -m ', cmd)
 
     def test_the_old_argument_forms_are_gone(self):
         for text in (self.deep, self.ref, self.adv):

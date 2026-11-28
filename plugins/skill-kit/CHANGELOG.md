@@ -6,7 +6,7 @@ All notable changes to the **skill-kit** plugin are documented here.
 
 ### Changed
 
-- `publish` 1.3.1: the bundled `validate-plugin.sh` fails an agent with no `tools:` line in its frontmatter, or one that is empty or `*`, in any YAML form: a list, quotes, brackets or a trailing comment (#361).
+- `publish` 1.3.1: the bundled `validate-plugin.sh` fails an agent with no `tools:` line in its frontmatter, or one that is empty or `*`, in any YAML form: a list, quotes, brackets, YAML tags or anchors, or a trailing comment (#361).
 
 ## [1.3.0] - 2026-10-09
 

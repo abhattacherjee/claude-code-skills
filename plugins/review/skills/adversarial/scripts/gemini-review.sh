@@ -4,6 +4,7 @@
 #                         [--model <m>] [--out <file>] [--strict]
 #                         [--timeout <secs>] [--id-start <n>] [--allow-secret-match]
 #                         [--prior <round.json>] [--help]
+#        gemini-review.sh --check-lockdown
 # Exit codes: 0=ok, 1=error, 2=usage, 3=adversary-unavailable, 4=secret-suspected
 #
 # Each gemini call runs through run_bounded.py in its own process group, with a
@@ -37,6 +38,8 @@ ALLOW_SECRET_MATCH=false
 DEFAULT_TIMEOUT=540
 TIMEOUT=""
 ID_START=""
+CHECK_LOCKDOWN=false
+REVIEW_POLICY="$SCRIPT_DIR/gemini-review-policy.toml"
 
 # A whole number of 1 or more, leading zeros dropped; prints nothing otherwise.
 positive_int() {
@@ -53,6 +56,7 @@ Usage: $SCRIPT_NAME --diff <file> [--findings <r1.json>] [--mode find|judge]
                     [--model <m>] [--out <file>] [--strict]
                     [--timeout <secs>] [--id-start <n>] [--allow-secret-match]
                     [--prior <round.json>] [--help]
+       $SCRIPT_NAME --check-lockdown
 
 Run Gemini in one of two modes:
 
@@ -93,6 +97,7 @@ Options:
                       Send the inputs even when secret_scan.py finds a
                       suspected secret in them (exit 4 otherwise). Pass it
                       only after the user confirms.
+  --check-lockdown    Check the review policy and system policy directory, then exit
   --help              Show this help and exit
 
 Input: the diff and the findings go to Gemini on stdin only, in tagged blocks
@@ -180,6 +185,8 @@ while [[ $# -gt 0 ]]; do
       shift 2 ;;
     --allow-secret-match)
       ALLOW_SECRET_MATCH=true; shift ;;
+    --check-lockdown)
+      CHECK_LOCKDOWN=true; shift ;;
     --help) usage; exit 0 ;;
     *)
       echo "Error: unknown argument: $1" >&2
@@ -189,21 +196,15 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# ---- the time-limit runner must be here before anything runs ----
-# Without it every call would fail and read as "Gemini is down" (exit 3); this
-# is an install problem, so it is exit 1.
-if [[ ! -f "$SCRIPT_DIR/run_bounded.py" ]]; then
-  echo "gemini-review: internal error: $SCRIPT_DIR/run_bounded.py is missing; reinstall the review plugin. Nothing was sent." >&2
-  exit 1
-fi
+check_lockdown() {
+  local SYSTEM_POLICIES
 
-# Gemini splits --admin-policy paths at commas and ignores missing policies.
-REVIEW_POLICY="$SCRIPT_DIR/gemini-review-policy.toml"
-if [[ ! -f "$REVIEW_POLICY" || ! -r "$REVIEW_POLICY" || ! -s "$REVIEW_POLICY" || "$REVIEW_POLICY" == *,* ]]; then
-  echo "gemini-review: cannot load the review policy at $REVIEW_POLICY" >&2
-  exit 1
-fi
-if ! python3 -I - "$REVIEW_POLICY" <<'PYEOF'
+  # Gemini splits --admin-policy paths at commas and ignores missing policies.
+  if [[ ! -f "$REVIEW_POLICY" || ! -r "$REVIEW_POLICY" || ! -s "$REVIEW_POLICY" || "$REVIEW_POLICY" == *,* ]]; then
+    echo "gemini-review: cannot load the review policy at $REVIEW_POLICY" >&2
+    return 1
+  fi
+  if ! python3 -I - "$REVIEW_POLICY" <<'PYEOF'
 import re
 import sys
 
@@ -245,29 +246,49 @@ try:
         rules = read_rules(policy)
 except (OSError, ValueError):
     sys.exit(1)
-valid = isinstance(rules, list) and any(
+valid_priorities = isinstance(rules, list) and all(
     isinstance(rule, dict)
-    and rule.get("toolName") == "*"
-    and rule.get("decision") == "deny"
     and type(rule.get("priority")) is int
+    and 0 <= rule["priority"] <= 999
     for rule in rules
 )
-sys.exit(0 if valid else 1)
+deny_all = valid_priorities and any(
+    rule.keys() == {"toolName", "decision", "priority"}
+    and rule["toolName"] == "*"
+    and rule["decision"] == "deny"
+    for rule in rules
+)
+sys.exit(0 if deny_all else 1)
 PYEOF
-then
-  echo "gemini-review: invalid review policy at $REVIEW_POLICY (expected a wildcard deny rule with integer priority)" >&2
+  then
+    echo "gemini-review: invalid review policy at $REVIEW_POLICY (expected a wildcard deny rule with integer priority)" >&2
+    return 1
+  fi
+  # Gemini ignores --admin-policy when the system policy directory contains TOML.
+  case "$(uname -s)" in
+    Darwin) SYSTEM_POLICIES="/Library/Application Support/GeminiCli/policies" ;;
+    MINGW*|MSYS*|CYGWIN*) SYSTEM_POLICIES="C:/ProgramData/gemini-cli/policies" ;;
+    *) SYSTEM_POLICIES="/etc/gemini-cli/policies" ;;
+  esac
+  if (shopt -s nullglob dotglob; policies=("$SYSTEM_POLICIES"/*.toml); (( ${#policies[@]} > 0 ))); then
+    echo "gemini-review: Gemini's system policies in $SYSTEM_POLICIES prevent loading $REVIEW_POLICY" >&2
+    return 1
+  fi
+}
+
+if $CHECK_LOCKDOWN; then
+  check_lockdown || exit 1
+  exit 0
+fi
+
+# ---- the time-limit runner must be here before anything runs ----
+# Without it every call would fail and read as "Gemini is down" (exit 3); this
+# is an install problem, so it is exit 1.
+if [[ ! -f "$SCRIPT_DIR/run_bounded.py" ]]; then
+  echo "gemini-review: internal error: $SCRIPT_DIR/run_bounded.py is missing; reinstall the review plugin. Nothing was sent." >&2
   exit 1
 fi
-# Gemini ignores --admin-policy when the system policy directory contains TOML.
-case "$(uname -s)" in
-  Darwin) SYSTEM_POLICIES="/Library/Application Support/GeminiCli/policies" ;;
-  MINGW*|MSYS*|CYGWIN*) SYSTEM_POLICIES="C:/ProgramData/gemini-cli/policies" ;;
-  *) SYSTEM_POLICIES="/etc/gemini-cli/policies" ;;
-esac
-if (shopt -s nullglob dotglob; policies=("$SYSTEM_POLICIES"/*.toml); (( ${#policies[@]} > 0 ))); then
-  echo "gemini-review: Gemini's system policies in $SYSTEM_POLICIES prevent loading $REVIEW_POLICY" >&2
-  exit 1
-fi
+check_lockdown || exit 1
 
 # ---- time limit: --timeout, else GEMINI_REVIEW_TIMEOUT, else the default ----
 if [[ -z "$TIMEOUT" ]]; then
