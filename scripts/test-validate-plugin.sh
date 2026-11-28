@@ -139,6 +139,9 @@ agent_case "a hash inside quotes is kept" ag-quoted-hash "---${NL}name: a${NL}to
 agent_case "a list containing only empty strings fails" ag-empty-items "---${NL}name: a${NL}tools: [\"\", '']${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: is empty"
 agent_case "a folded block string fails" ag-folded "---${NL}name: a${NL}tools: >-${NL}  Read, Grep${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: must be a list or comma-separated names, not a block string"
 agent_case "a literal block string fails" ag-literal "---${NL}name: a${NL}tools: |${NL}  Read${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: must be a list or comma-separated names, not a block string"
+agent_case "tools: !!str |- fails" ag-tag-literal "---${NL}name: a${NL}tools: !!str |-${NL}  Read${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: must be a list or comma-separated names, not a block string"
+agent_case "tools: !!str > fails" ag-tag-folded "---${NL}name: a${NL}tools: !!str >${NL}  Read${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: must be a list or comma-separated names, not a block string"
+agent_case "tools: !foo | fails" ag-local-tag "---${NL}name: a${NL}tools: !foo |${NL}  Read${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: must be a list or comma-separated names, not a block string"
 
 P="$(new_plugin ag-noagents)"; add_skill "$P" s good
 run "$P"

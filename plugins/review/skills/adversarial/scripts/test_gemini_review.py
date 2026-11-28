@@ -139,6 +139,24 @@ class ArgvAndStdinTests(unittest.TestCase):
             self.assertEqual(call["cwd_entries"], [])
             self.assertFalse(cwd.exists())
 
+    def test_cache_symlink_into_the_callers_checkout_is_refused(self):
+        h = GeminiHarness(self, [FOUND])
+        repo = h.dir / "repo"
+        caller = repo / "subdir"
+        caller.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        cache = repo / "cache"
+        cache.mkdir()
+        home = h.dir / "home"
+        home.mkdir()
+        (home / ".cache").symlink_to(cache, target_is_directory=True)
+        h.env["HOME"] = str(home)
+        res = h.run("--diff", h.diff, "--mode", "find", cwd=caller)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("inside the checkout", res.stderr)
+        self.assertEqual(h.calls(), [])
+        self.assertEqual(list(cache.iterdir()), [])
+
     def test_p_gets_one_fixed_constant(self):
         first = self.judge()["argv"]
         h = GeminiHarness(self, [FOUND])
@@ -597,6 +615,39 @@ class RunnerFailureTests(unittest.TestCase):
         self.assertEqual(res.returncode, 1, res.stderr)
         self.assertIn("cannot load the review policy", res.stderr)
         self.assertEqual(h.calls(), [])
+
+    def test_a_malformed_policy_stops_before_any_call(self):
+        h = GeminiHarness(self, [FOUND])
+        script = patched_copy(self, h, [])
+        policy = script.parent / "gemini-review-policy.toml"
+        (h.bin / "python3").symlink_to(sys.executable)
+        for content in (
+            'priority = 999\n[[rule]]\ntoolName = "*"\ndecision = "deny"',
+            '[[rule]]\ntoolName = "*"\npriority = 999',
+            '[[rule]]\ndecision = "deny"\npriority = 999',
+            '[[rule]]\ntoolName = "*"\ndecision = "deny"\n[[rule]]\npriority = 999',
+            '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = true',
+            '[[rule]]\ntoolName = "*"\ndecision = "allow"\npriority = 999',
+            '[[rule]]\ntoolName = "read_file"\ndecision = "deny"\npriority = 999',
+            '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = 999\npriority = 1',
+        ):
+            with self.subTest(policy=content):
+                policy.write_text(content + "\n", encoding="utf-8")
+                res = self.run_copy(h, script)
+                self.assertEqual(res.returncode, 1, res.stderr)
+                self.assertIn("invalid review policy", res.stderr)
+                self.assertEqual(h.calls(), [])
+
+    def test_a_complete_deny_rule_can_follow_another_rule(self):
+        h = GeminiHarness(self, [FOUND])
+        script = patched_copy(self, h, [])
+        policy = script.parent / "gemini-review-policy.toml"
+        policy.write_text('[[rule]]\ntoolName = "read_file"\ndecision = "deny"\npriority = 1\n'
+                          '[[rule]]\npriority = 999\ndecision = "deny"\ntoolName = "*"\n')
+        (h.bin / "python3").symlink_to(sys.executable)
+        res = self.run_copy(h, script)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(len(h.calls()), 1)
 
     def test_a_system_policy_that_disables_admin_policy_stops_the_call(self):
         h = GeminiHarness(self, [FOUND])

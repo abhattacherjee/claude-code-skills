@@ -3,13 +3,17 @@
 Each test builds a temp git repo and a stub `gh` placed first on PATH.
 Set PR_TRUST_SCRIPT to point the tests at another copy of the script.
 """
+import contextlib
+import io
 import os
+import runpy
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.environ.get("PR_TRUST_SCRIPT") or os.path.join(HERE, "pr_trust.py")
@@ -549,27 +553,41 @@ class InstructionsTests(Base):
         self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
         self.assertNotIn("TRUST=self", p.stdout.splitlines())
 
+    def ins_with_late_symlink(self, name, outside):
+        instructions = runpy.run_path(SCRIPT)["instructions"]
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.repo)
+        os.makedirs(self.out)
+        listdir = os.listdir
+
+        def list_then_link(path):
+            entries = listdir(path)
+            self.assertEqual(entries, [])
+            os.symlink(outside, os.path.join(path, name))
+            return entries
+
+        stderr = io.StringIO()
+        with mock.patch.dict(os.environ, self.genv), mock.patch.object(os, "listdir", list_then_link), \
+                contextlib.redirect_stderr(stderr):
+            rc = instructions(self.base_sha, self.out)
+        self.assertEqual(rc, 2, stderr.getvalue())
+        return stderr.getvalue()
+
     def test_18_symlink_out_dir_cannot_escape(self):
-        # A pre-existing symlink in the output dir must not let a write
-        # land outside it.
         outside = os.path.join(self.tmp, "outside")
         os.makedirs(outside)
-        os.makedirs(self.out)
-        os.symlink(outside, os.path.join(self.out, "sub"))
-        p = self.ins()
-        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        error = self.ins_with_late_symlink("sub", outside)
         self.assertEqual(os.listdir(outside), [])
+        self.assertIn("path escapes output dir: 'sub/AGENTS.md'", error)
 
     def test_18b_symlinked_output_file_is_refused_before_writing(self):
         outside = os.path.join(self.tmp, "outside.md")
         with open(outside, "w") as f:
             f.write("original\n")
-        os.makedirs(self.out)
-        os.symlink(outside, os.path.join(self.out, "CLAUDE.md"))
-        p = self.ins()
-        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        error = self.ins_with_late_symlink("CLAUDE.md", outside)
         with open(outside) as f:
             self.assertEqual(f.read(), "original\n")
+        self.assertIn("refusing to write through symlink: 'CLAUDE.md'", error)
 
     def test_19_changed_deleted_instruction_listed(self):
         self.git("rm", "-q", "sub/AGENTS.md")

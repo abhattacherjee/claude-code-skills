@@ -203,6 +203,61 @@ if [[ ! -f "$REVIEW_POLICY" || ! -r "$REVIEW_POLICY" || ! -s "$REVIEW_POLICY" ||
   echo "gemini-review: cannot load the review policy at $REVIEW_POLICY" >&2
   exit 1
 fi
+if ! python3 -I - "$REVIEW_POLICY" <<'PYEOF'
+import re
+import sys
+
+try:
+    import tomllib
+except ImportError:
+    tomllib = None
+
+
+def read_rules(policy):
+    if tomllib is not None:
+        return tomllib.load(policy).get("rule", [])
+    # Older Python accepts only the simple TOML used by the bundled policy.
+    rules = []
+    for raw in policy:
+        line = raw.decode("utf-8").removesuffix("\r\n").removesuffix("\n")
+        if re.search(r"[\x00-\x08\x0a-\x1f\x7f]", line):
+            raise ValueError("invalid control character")
+        line = line.partition("#")[0].strip(" \t")
+        if not line:
+            continue
+        if line == "[[rule]]":
+            rules.append({})
+            continue
+        key, sep, value = (part.strip(" \t") for part in line.partition("="))
+        if not rules or not sep or not re.fullmatch(r"[A-Za-z0-9_-]+", key) or key in rules[-1]:
+            raise ValueError("invalid rule key")
+        if re.fullmatch(r"""(?:"[^"\\]*"|'[^']*')""", value):
+            rules[-1][key] = value[1:-1]
+        elif re.fullmatch(r"[+-]?(?:0|[1-9](?:_?[0-9])*)", value):
+            rules[-1][key] = int(value)
+        else:
+            raise ValueError("unsupported rule value")
+    return rules
+
+
+try:
+    with open(sys.argv[1], "rb") as policy:
+        rules = read_rules(policy)
+except (OSError, ValueError):
+    sys.exit(1)
+valid = isinstance(rules, list) and any(
+    isinstance(rule, dict)
+    and rule.get("toolName") == "*"
+    and rule.get("decision") == "deny"
+    and type(rule.get("priority")) is int
+    for rule in rules
+)
+sys.exit(0 if valid else 1)
+PYEOF
+then
+  echo "gemini-review: invalid review policy at $REVIEW_POLICY (expected a wildcard deny rule with integer priority)" >&2
+  exit 1
+fi
 # Gemini ignores --admin-policy when the system policy directory contains TOML.
 case "$(uname -s)" in
   Darwin) SYSTEM_POLICIES="/Library/Application Support/GeminiCli/policies" ;;
@@ -728,6 +783,16 @@ call_gemini() {
   # Gemini does not load ~/.gemini/.env and fails with no API key (measured on 0.46.0).
   mkdir -p "$HOME/.cache" || exit 1
   EMPTY_DIR="$(mktemp -d "$HOME/.cache/adversarial-gemini-cwd.XXXXXX")" || exit 1
+  local empty_path repo_top
+  empty_path="$(cd "$EMPTY_DIR" && pwd -P)" || exit 1
+  EMPTY_DIR="$empty_path"
+  if repo_top="$(git rev-parse --show-toplevel 2>/dev/null)"; then
+    repo_top="$(cd "$repo_top" && pwd -P)" || exit 1
+    if [[ "$EMPTY_DIR/" == "${repo_top%/}/"* ]]; then
+      echo "gemini-review: working directory $EMPTY_DIR is inside the checkout at $repo_top" >&2
+      exit 1
+    fi
+  fi
   RUNNER_STARTING=1
   (
     cd "$EMPTY_DIR" && exec python3 "$SCRIPT_DIR/run_bounded.py" "$TIMEOUT" \

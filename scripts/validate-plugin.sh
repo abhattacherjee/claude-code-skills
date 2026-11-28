@@ -333,6 +333,7 @@ if [[ ${#AGENT_FILES[@]} -gt 0 ]]; then
         if (!seen && $0 ~ /^tools:/) {
           seen = 1
           v = trim(strip_comment(substr($0, length("tools:") + 1)))
+          sub(/^!!?[^[:space:]]+[[:space:]]+/, "", v)
           inlist = (v == "")
           # A folded or literal block (">-", "|") is a string, not a tool list.
           if (v ~ /^[>|]/) blockscalar = 1
