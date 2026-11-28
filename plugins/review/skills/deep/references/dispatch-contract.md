@@ -31,13 +31,18 @@ first line PARTIAL in Markdown). Never mark partial work CONVERGED or
 complete. Your reply can be one word. Budget about 15 tool calls (an implementer: write the file after each
 numbered fix). A partial file that lands beats a full analysis that does not.
 
-LONG RUNS. Run long harnesses (mutation runs, fuzzers, full suites) in the
-foreground, keeping each Bash call under the 10-minute cap: chain calls, or
-split the harness into chunks, rather than backgrounding it. On a long run,
-update the results file and send partial results at least every ~20 minutes.
-Never go idle "waiting for your background run": an idle agent is not woken
-when its own background job ends.
+LONG RUNS (agents with a shell, such as implementers). Run long harnesses
+(mutation runs, fuzzers, full suites) in the foreground, keeping each Bash
+call under the 10-minute cap: chain calls, or split the harness into chunks,
+rather than backgrounding it. On a long run, update the results file at least
+every ~20 minutes. Never go idle "waiting for your background run": an idle
+agent is not woken when its own background job ends. If you have no shell
+(the review agents), run nothing and skip this paragraph.
 ```
+
+The three review agents (`review:bug-hunter`, `review:convention-reviewer`,
+`review:cross-examiner`) have only Read, Grep, Glob and Write. They deliver through the results
+file and their final reply; they cannot send messages.
 
 ## Results files
 

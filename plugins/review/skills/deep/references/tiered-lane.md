@@ -107,8 +107,9 @@ confirmed finding on its own, even when one change looks like it fixes both.
 - The adversary judges every Claude finding: Step 2.2's `--mode judge` call.
 - `review:cross-examiner`, dispatched with `model: "sonnet"`, judges every adversary finding.
   Opus runs only in T3, to break a tie. Its prompt holds only those
-  findings, each with its cited line range, and nothing else from the run. It keeps its read-only
-  repo tools, so it still reads the current source. Dispatch it as Step 2.2 says (results file
+  findings, each with its cited line range, and nothing else from the run. Its tools are Read, Grep,
+  Glob, and Write for its results file: no shell and no web access. It still reads the current
+  source. Dispatch it as Step 2.2 says (results file
   `<RUN_DIR>/r2-claude-verdicts.json`, with the exact verdict shape given there).
 
 When both judges are done, run Step 2.4's `synthesize.py` command with `--match` added, then go to

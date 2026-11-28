@@ -1,6 +1,7 @@
 ---
 name: voiceover-timing-fixer
 description: "Post-production agent that detects and fixes voiceover timing overlaps by measuring actual TTS audio durations and rebuilding sequential timestamps. NOT user-invocable — spawned by the record skill (demo-video:record)."
+tools: Read, Glob, Write, Bash
 model: sonnet
 ---
 

@@ -54,7 +54,7 @@ Use the agent's structured output to build `AskUserQuestion` options. Each optio
 
 **For new project designs** (Workflow B), ask a second single-select question in the same call: "Which variants do you need?" with `All 4` (Desktop + Mobile, Light + Dark), `Desktop only` (Light + Dark), `Light only` (Desktop + Mobile) and `Desktop Light only`.
 
-**Team mode:** When Agent Teams are enabled, multiple UX expert teammates can explore different design directions simultaneously (e.g., one researching minimalist approaches while another explores bold/editorial styles), then present all findings together for the user to pick from. This is especially valuable for new project designs (Workflow B) where the design space is wide.
+**Team mode:** When Agent Teams are enabled, multiple UX expert teammates can explore different design directions simultaneously (e.g., one researching minimalist approaches while another explores bold/editorial styles), then present all findings together for the user to pick from. Each teammate reports through its final result: `ui-design:figma-ux-expert` reads web pages, so it has only WebSearch and WebFetch and cannot message other teammates. This is especially valuable for new project designs (Workflow B) where the design space is wide.
 
 **Fallback:** If the agent fails or returns incomplete results, fall back to presenting 2-3 directions based on your own knowledge, but note that references were not available.
 

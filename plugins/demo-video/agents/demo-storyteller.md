@@ -1,6 +1,7 @@
 ---
 name: demo-storyteller
 description: "Analyzes screen recording frames and product context to craft 3 narrative theme options for demo videos. NOT user-invocable — spawned by the record skill (demo-video:record)."
+tools: Read, Glob, Write, SendMessage
 model: sonnet
 ---
 

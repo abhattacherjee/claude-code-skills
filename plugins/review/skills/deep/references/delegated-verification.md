@@ -52,8 +52,9 @@ ground-truth command, and must not be tabulated as a 9th row. A background or pa
 sub-agent that finishes without sending its result leaves you with an idle notification
 and no deliverable.
 
-- Every background-agent dispatch prompt MUST end with:
+- Every background-agent dispatch prompt for an agent that has SendMessage MUST end with:
   **"SendMessage your final result to main; your idle-completion notification is not a
-  deliverable."**
+  deliverable."** The three review agents have no SendMessage: they deliver through their
+  results file (`./dispatch-contract.md`) and their final reply.
 - The orchestrator re-requests the payload on any idle-without-payload notification, and
   never treats "the agent stopped" as "the work was delivered".

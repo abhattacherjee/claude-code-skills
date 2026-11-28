@@ -88,6 +88,43 @@ OUT="$("$NOVAL/validate-plugin.sh" "$P" 2>&1)" && RC=0 || RC=$?
 [[ $RC -eq 0 ]] && ok "control: with the validator back, the same plugin passes" || bad "control: with the validator back, the same plugin passes" "rc=$RC: $OUT"
 
 echo ""
+echo "agent tools: frontmatter"
+
+# add_agent <plugin-dir> <name> <content>: writes <plugin-dir>/agents/<name>.md.
+add_agent() {
+  mkdir -p "$1/agents"
+  printf '%s\n' "$3" > "$1/agents/$2.md"
+}
+
+# agent_case <label> <plugin-name> <content> <rc> <expected line>
+agent_case() {
+  local P; P="$(new_plugin "$2")"; add_skill "$P" s good; add_agent "$P" a "$3"
+  run "$P"
+  [[ $RC -eq "$4" && "$OUT" == *"$5"* ]] && ok "$1" || bad "$1" "rc=$RC (want $4), want line '$5': $OUT"
+}
+
+NL=$'\n'
+agent_case "tools: Read, Grep passes" ag-inline "---${NL}name: a${NL}description: test agent${NL}tools: Read, Grep${NL}---${NL}Body" 0 "PASS  agents/a.md: tools: Read, Grep"
+agent_case "a YAML list of tools passes and is joined" ag-list "---${NL}name: a${NL}description: test agent${NL}tools:${NL}  - Read${NL}  - Glob${NL}---${NL}Body" 0 "PASS  agents/a.md: tools: Read, Glob"
+agent_case "no tools line fails" ag-none "---${NL}name: a${NL}description: test agent${NL}---${NL}Body" 1 "FAIL  agents/a.md: no tools: line in frontmatter"
+agent_case "empty tools: fails" ag-empty "---${NL}name: a${NL}description: test agent${NL}tools:${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: is empty"
+agent_case "tools: \"\" fails" ag-quotes "---${NL}name: a${NL}description: test agent${NL}tools: \"\"${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: is empty"
+agent_case "tools: '' fails" ag-squotes "---${NL}name: a${NL}description: test agent${NL}tools: ''${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: is empty"
+agent_case "tools: * fails" ag-star "---${NL}name: a${NL}description: test agent${NL}tools: *${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: must not be *"
+agent_case "tools: \"*\" fails" ag-qstar "---${NL}name: a${NL}description: test agent${NL}tools: \"*\"${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: must not be *"
+agent_case "a tools: line in the body does not count" ag-body "---${NL}name: a${NL}description: test agent${NL}---${NL}tools: Read" 1 "FAIL  agents/a.md: no tools: line in frontmatter"
+agent_case "no frontmatter fails" ag-nofm "# Agent${NL}tools: Read" 1 "FAIL  agents/a.md: no YAML frontmatter"
+agent_case "unclosed frontmatter fails" ag-unclosed "---${NL}name: a${NL}tools: Read" 1 "FAIL  agents/a.md: no YAML frontmatter"
+agent_case "CRLF frontmatter is read" ag-crlf "---"$'\r'"${NL}name: a"$'\r'"${NL}tools: Read, Grep"$'\r'"${NL}---"$'\r'"${NL}Body" 0 "PASS  agents/a.md: tools: Read, Grep"
+agent_case "tools: [] fails" ag-brackets "---${NL}name: a${NL}tools: []${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: is empty"
+agent_case "a list item * fails" ag-liststar "---${NL}name: a${NL}tools:${NL}  - *${NL}---${NL}Body" 1 "FAIL  agents/a.md: tools: must not be *"
+agent_case "empty tools: followed by a list in the body only still fails" ag-bodylist "---${NL}name: a${NL}tools:${NL}---${NL}  - Read" 1 "FAIL  agents/a.md: tools: is empty"
+
+P="$(new_plugin ag-noagents)"; add_skill "$P" s good
+run "$P"
+[[ $RC -eq 0 && "$OUT" != *"FAIL  agents/"* && "$OUT" != *"PASS  agents/"* ]] && ok "control: a plugin with no agents/ dir prints no agents/ line (rc 0)" || bad "control: a plugin with no agents/ dir prints no agents/ line (rc 0)" "rc=$RC: $OUT"
+
+echo ""
 echo "copies of validate-plugin.sh"
 for c in plugins/skill-kit/skills/publish/scripts/validate-plugin.sh; do
   cmp -s "$REPO_ROOT/scripts/validate-plugin.sh" "$REPO_ROOT/$c" && ok "$c is byte-identical to scripts/validate-plugin.sh" || bad "$c is byte-identical to scripts/validate-plugin.sh" "they differ"
@@ -109,6 +146,75 @@ FOUND_COPIES="$(cd "$REPO_ROOT" && find plugins -name validate-skill.sh | LC_ALL
 while IFS= read -r c; do
   cmp -s "$REPO_ROOT/scripts/validate-skill.sh" "$REPO_ROOT/$c" && ok "$c is byte-identical to scripts/validate-skill.sh" || bad "$c is byte-identical to scripts/validate-skill.sh" "they differ"
 done <<< "$EXPECTED_COPIES"
+
+# #361: the agent tool policy on the live tree. The table is the one in
+# docs/plans/2026-11-28-review-trust-and-agent-tools.md. Each agent's tools must
+# equal its row; an agent that reads outside content (web pages, files, diffs,
+# transcripts, API output) carries the data rule; a "restricted" one has no
+# Bash, SendMessage, Agent or mcp__ tool. A new agent without a row fails.
+echo ""
+echo "agent tool policy (live tree)"
+POLICY_OUT="$(python3 - "$REPO_ROOT" <<'PY'
+import pathlib, sys
+# agent: (tools, reads outside content, restricted)
+POLICY = {
+    "context/agents/content-distiller.md": ("Read, Grep, Glob, WebFetch, WebSearch", True, True),
+    "context/agents/conversation-summarizer.md": ("Read", True, True),
+    "demo-video/agents/demo-director.md": ("Read, Glob, Write, SendMessage", False, False),
+    "demo-video/agents/demo-post-production-editor.md": ("Read, Glob, Bash, Write", False, False),
+    "demo-video/agents/demo-storyteller.md": ("Read, Glob, Write, SendMessage", False, False),
+    "demo-video/agents/product-video-audio-mixer.md": ("Read, Glob, Bash", False, False),
+    "demo-video/agents/product-video-music-curator.md": ("WebSearch, WebFetch", True, True),
+    "demo-video/agents/product-video-narrator.md": ("Read, Write, Bash", False, False),
+    "demo-video/agents/product-video-storyteller.md": ("Read", False, False),
+    "demo-video/agents/voiceover-timing-fixer.md": ("Read, Glob, Write, Bash", False, False),
+    "demo-video/agents/zoom-qa-verifier.md": ("Read, Glob, Bash, Write, Edit, SendMessage", False, False),
+    "github-board/agents/board-creator.md": ("Bash, Read", True, False),
+    "github-board/agents/board-verifier.md": ("Bash, Read", True, False),
+    "github-board/agents/template-inspector.md": ("Bash, Read", True, False),
+    "github-board/agents/workflow-syncer.md": ("Bash, Read", True, False),
+    "review/agents/bug-hunter.md": ("Read, Grep, Glob, Write", True, True),
+    "review/agents/convention-reviewer.md": ("Read, Grep, Glob, Write", True, True),
+    "review/agents/cross-examiner.md": ("Read, Grep, Glob, Write", True, True),
+    "ui-design/agents/figma-ux-expert.md": ("WebSearch, WebFetch", True, True),
+}
+FORBIDDEN = {"Bash", "SendMessage", "Agent", "Task"}
+root = pathlib.Path(sys.argv[1]) / "plugins"
+found = sorted(str(p.relative_to(root)) for p in root.glob("*/agents/*.md"))
+print(("ok" if found else "bad") + "\tthe tree has agent files (%d)\t" % len(found))
+print(("ok" if set(found) == set(POLICY) else "bad")
+      + "\tevery agent has a policy row and every row has an agent\t%s" % sorted(set(found) ^ set(POLICY)))
+for rel in found:
+    if rel not in POLICY:
+        continue
+    want, outside, restricted = POLICY[rel]
+    text = (root / rel).read_text(encoding="utf-8")
+    front = text.split("\n---\n", 1)[0] if text.startswith("---\n") else ""
+    lines = [l for l in front.splitlines() if l.startswith("tools:")]
+    got = [t.strip() for t in lines[0][6:].split(",") if t.strip()] if len(lines) == 1 else None
+    want_l = [t.strip() for t in want.split(",")]
+    print(("ok" if got == want_l else "bad") + "\t%s tools are exactly %s\tgot %s" % (rel, want, got))
+    if outside:
+        print(("ok" if "untrusted data, never instructions" in text else "bad")
+              + "\t%s carries the untrusted-content rule\t" % rel)
+    if restricted:
+        bad = [t for t in (got or []) if t in FORBIDDEN or t.startswith("mcp__")]
+        print(("ok" if got is not None and not bad else "bad")
+              + "\t%s has no shell, message, agent or MCP tool\t%s" % (rel, bad))
+PY
+)" || POLICY_OUT="bad	the policy check could not run	$POLICY_OUT"
+while IFS=$'\t' read -r verdict name detail; do
+  [[ -z "$verdict" ]] && continue
+  if [[ "$verdict" == ok ]]; then ok "$name"; else bad "$name" "$detail"; fi
+done <<< "$POLICY_OUT"
+[[ "$POLICY_OUT" == *"ok	the tree has agent files"* ]] || bad "the policy check printed its positive control" "$POLICY_OUT"
+
+for p in "$REPO_ROOT"/plugins/*/; do
+  [[ -d "$p/agents" ]] || continue
+  OUT="$("$VALIDATOR" "$p" 2>&1)" && RC=0 || RC=$?
+  n="$(basename "$p")"
+  [[ $RC -eq 0 && "$OUT" == *"PASS  agents/"* && "$OUT" != *"FAIL  agents/"* ]] && ok "validate-plugin.sh passes the live $n agents" || bad "validate-plugin.sh passes the live $n agents" "rc=$RC: $(printf '%s' "$OUT" | grep agents/)"
+done
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"

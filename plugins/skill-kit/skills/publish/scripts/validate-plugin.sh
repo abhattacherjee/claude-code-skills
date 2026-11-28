@@ -18,6 +18,7 @@ Validates a Claude Code plugin directory against quality rules:
   - Skills pass validate-skill.sh
   - Scripts are executable with proper shebang
   - Agent references in SKILL.md matched against agents/ directory
+  - Agents declare a tools: line in their frontmatter
   - Items declared in plugin.json exist on disk
 
 Options:
@@ -278,6 +279,64 @@ done < <(find "$PLUGIN_DIR/skills" -name 'SKILL.md' -type f 2>/dev/null | sort)
 
 if ! $AGENT_REFS_FOUND; then
   pass "no agent references found in skills (none expected)"
+fi
+
+# ============================================================
+# 8b. Agent tools: every agent declares a tools: line in its frontmatter
+# ============================================================
+# Only the YAML frontmatter is read (line 1 is "---", it ends at the next
+# "---"). A "tools:" line in the body does not count.
+AGENT_FILES=()
+if [[ -d "$PLUGIN_DIR/agents" ]]; then
+  for f in "$PLUGIN_DIR"/agents/*.md; do
+    [[ -f "$f" ]] && AGENT_FILES+=("$f")
+  done
+fi
+if [[ ${#AGENT_FILES[@]} -gt 0 ]]; then
+  echo ""
+  echo "--- agent tools ---"
+  for f in "${AGENT_FILES[@]}"; do
+    base="$(basename "$f")"
+    # awk prints one line: NOFM | NOTOOLS | EMPTY | STAR | TOOLS<TAB><value>
+    RESULT="$(awk '
+      { sub(/\r$/, "") }
+      NR == 1 { if ($0 != "---") { print "NOFM"; done = 1; exit } ; infm = 1; next }
+      infm && $0 == "---" { closed = 1; infm = 0; exit }
+      infm {
+        if (!seen && $0 ~ /^tools:/) {
+          seen = 1; v = $0; sub(/^tools:[[:space:]]*/, "", v); sub(/[[:space:]]+$/, "", v)
+          inline = v; inlist = 1; next
+        }
+        if (seen && inlist) {
+          if ($0 ~ /^[[:space:]]+-[[:space:]]+[^[:space:]]/) {
+            it = $0; sub(/^[[:space:]]+-[[:space:]]+/, "", it); sub(/[[:space:]]+$/, "", it)
+            items = (items == "" ? it : items ", " it); next
+          }
+          if ($0 ~ /^[[:space:]]*$/) next
+          inlist = 0
+        }
+      }
+      END {
+        if (done) exit
+        if (!closed) { print "NOFM"; exit }
+        if (!seen) { print "NOTOOLS"; exit }
+        if (inline == "*" || inline == "\"*\"" || inline == "\047*\047") { print "STAR"; exit }
+        if (inline == "" || inline == "\"\"" || inline == "\047\047" || inline == "[]") {
+          if (items == "") { print "EMPTY"; exit }
+          if (items == "*") { print "STAR"; exit }
+          print "TOOLS\t" items; exit
+        }
+        print "TOOLS\t" inline
+      }' "$f")"
+    case "$RESULT" in
+      NOFM)    fail "agents/$base: no YAML frontmatter" ;;
+      NOTOOLS) fail "agents/$base: no tools: line in frontmatter" ;;
+      EMPTY)   fail "agents/$base: tools: is empty" ;;
+      STAR)    fail "agents/$base: tools: must not be *" ;;
+      TOOLS*)  pass "agents/$base: tools: ${RESULT#TOOLS	}" ;;
+      *)       fail "agents/$base: could not read frontmatter" ;;
+    esac
+  done
 fi
 
 # ============================================================

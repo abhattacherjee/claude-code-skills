@@ -78,7 +78,7 @@ List all content that needs reading. Classify each by type:
 | Type | Example | Agent reads with |
 |------|---------|-----------------|
 | `url` | Web page, blog post, documentation | `WebFetch` |
-| `figma` | Figma design frame | `get_design_context` |
+| `figma` | Figma design frame | `Read`, on a file you save first (see Step 3a) |
 | `file` | Large local file (spec, log, data) | `Read` |
 | `wiki` | GitHub wiki page | `WebFetch` |
 | `codebase` | Code directory or pattern | `Glob` + `Read` + `Grep` |
@@ -133,7 +133,12 @@ Process all batches in the current session. For each batch:
 "${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" next-batch --manifest "<OUTPUT_DIR>/manifest.json"
 ```
 
-2. For each item in the batch, launch a `context:content-distiller` agent in parallel (SINGLE message). The agent's own definition is its instructions, so the prompt is only the item. `next-batch` has already added the manifest's `task` to each item, and the agent reads it to judge what matters:
+2. **Figma items: you read them first.** Sub-agents cannot call MCP tools, and the distiller has
+   no Figma tool. For each `figma` item, call the Figma MCP tool `get_design_context` yourself with
+   its `fileKey` and `nodeId`, save the result with the Write tool to
+   `<OUTPUT_DIR>/figma-<index>.md`, and set the item's `location` to that path before you dispatch it.
+
+3. For each item in the batch, launch a `context:content-distiller` agent in parallel (SINGLE message). The agent's own definition is its instructions, so the prompt is only the item. `next-batch` has already added the manifest's `task` to each item, and the agent reads it to judge what matters:
 ```javascript
 Agent({
   subagent_type: "context:content-distiller",
@@ -143,7 +148,7 @@ Agent({
 })
 ```
 
-3. After agents return, record each result. If the agent's reply starts with `FAILED:` (404, login wall, empty page, missing file), mark the source failed with the text after `FAILED:` as the reason, so a dead page is never stored as a finding:
+4. After agents return, record each result. If the agent's reply starts with `FAILED:` (404, login wall, empty page, missing file), mark the source failed with the text after `FAILED:` as the reason, so a dead page is never stored as a finding:
 ```bash
 "${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" mark-failed \
   --manifest "<OUTPUT_DIR>/manifest.json" \
@@ -158,7 +163,7 @@ Otherwise mark it done:
   --summary "the agent's distilled summary"
 ```
 
-4. Check status — if items remain, repeat for the next batch. If status says `BLOCKED`, only failed sources are left: fix the source or tell the user which ones failed, and retry one with `mark-done`. Then proceed to Step 4 (Synthesize). `summaries` lists failed sources apart from the summaries, so say so in the report.
+5. Check status — if items remain, repeat for the next batch. If status says `BLOCKED`, only failed sources are left: fix the source or tell the user which ones failed, and retry one with `mark-done`. Then proceed to Step 4 (Synthesize). `summaries` lists failed sources apart from the summaries, so say so in the report.
 
 ### Step 3b: Ralph Mode (>2 batches)
 
@@ -167,7 +172,7 @@ Delegate the entire batch-processing loop to `/ralph-loop`. Each iteration gets 
 **Invoke ralph-loop with this pattern:**
 
 ```
-/ralph-loop Process one batch per iteration from shield manifest OUTPUT_DIR/manifest.json then exit. Scripts at ${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh. Each iteration: check status, if COMPLETE or BLOCKED then collect summaries and synthesize and name any failed sources and output promise DONE, otherwise get next-batch, spawn 3 parallel agents of subagent type context:content-distiller with sonnet model, passing each item as the prompt, mark each done or mark-failed when the agent reply starts with FAILED, then exit so ralph gives a fresh context for the next batch. --completion-promise DONE --max-iterations MAX
+/ralph-loop Process one batch per iteration from shield manifest OUTPUT_DIR/manifest.json then exit. Scripts at ${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh. Each iteration: check status, if COMPLETE or BLOCKED then collect summaries and synthesize and name any failed sources and output promise DONE, otherwise get next-batch, for each figma item first read it yourself with the Figma MCP tool get_design_context and save the result to OUTPUT_DIR/figma-INDEX.md and pass that path as its location since sub-agents cannot call MCP tools, spawn 3 parallel agents of subagent type context:content-distiller with sonnet model, passing each item as the prompt, mark each done or mark-failed when the agent reply starts with FAILED, then exit so ralph gives a fresh context for the next batch. --completion-promise DONE --max-iterations MAX
 ```
 
 **Replace** `OUTPUT_DIR` and `MAX` with actual values. The script path is already filled in. Set `MAX` to `TOTAL_BATCHES + 2` (extra headroom for the synthesis iteration and any retries).
@@ -177,7 +182,7 @@ Delegate the entire batch-processing loop to `/ralph-loop`. Each iteration gets 
 **How ralph-loop processes each iteration:**
 1. Reads manifest from disk → checks status
 2. If COMPLETE or BLOCKED (only failed sources left) → collects summaries, synthesizes report and names the failed sources, outputs `<promise>DONE</promise>`
-3. Otherwise → gets next batch (items already carry the task), spawns parallel content-distiller agents
+3. Otherwise → gets next batch (items already carry the task), reads each Figma item itself and saves it to a file, then spawns parallel content-distiller agents
 4. Marks items done with summaries, or failed with a reason → exits
 5. Stop hook feeds the same prompt back → next iteration with fresh context
 
