@@ -1,0 +1,7 @@
+# The review uses only stdin. Deny every tool, including run_shell_command,
+# write_file, replace, web_fetch, google_web_search, and all MCP tools (mcp_*).
+# This also covers custom tools installed through the user's settings.
+[[rule]]
+toolName = "*"
+decision = "deny"
+priority = 999

@@ -15,6 +15,8 @@ All notable changes to the **adversarial** skill (was `adversarial-review`) are 
 - R1 and R2 dispatches say the Claude reviewers have no shell and run nothing (#361).
 - The Codex prompt says to read files only and run no test, build, script or installer from the repository (#360).
 - When `review:deep`'s Phase 0a made them, R1 and R2 dispatches pass the `base-instructions` folder and the `CHANGED_INSTRUCTION=` list, and the review agents read the project's instruction files from that folder (#360).
+- `pr_trust.py author` also needs every PR commit to be authored by you and the commit list to match `HEAD`'s range exactly; new reasons `foreign-commit-author`, `too-many-commits` and `commit-range-mismatch`. `instructions` refuses a non-empty output folder (#360).
+- `gemini-review.sh` starts Gemini from an empty folder under `~/.cache`, with `--approval-mode plan`, an admin policy that denies every tool (`gemini-review-policy.toml`) and no MCP servers, so it loads no project settings and can run nothing (#360).
 
 ## [1.4.2] - 2026-11-28
 

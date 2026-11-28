@@ -15,6 +15,7 @@ All notable changes to the **review** plugin are documented here.
 - `deep`: the report on someone else's change says the checkout's project settings and hooks load when the session starts, which the check cannot stop. Review such a change from a session started outside that checkout (#360).
 - `deep`: in a repo with no `origin` remote, a local review reads instructions from the local base ref and says so, instead of stopping (#360).
 - `deep`: on someone else's change, Phase 1 shows you the diff and commits or pushes only after you confirm (#360).
+- `adversarial`: the trust check also needs every commit on the PR to be yours, and the commit list to match your checkout exactly (a PR with 100 or more commits is never trusted). The Gemini adversary runs from an empty folder, read-only, with every tool and MCP server turned off (#360).
 
 ## [1.5.1] - 2026-11-28
 

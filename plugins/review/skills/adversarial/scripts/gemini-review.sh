@@ -197,6 +197,23 @@ if [[ ! -f "$SCRIPT_DIR/run_bounded.py" ]]; then
   exit 1
 fi
 
+# Gemini splits --admin-policy paths at commas and ignores missing policies.
+REVIEW_POLICY="$SCRIPT_DIR/gemini-review-policy.toml"
+if [[ ! -f "$REVIEW_POLICY" || ! -r "$REVIEW_POLICY" || ! -s "$REVIEW_POLICY" || "$REVIEW_POLICY" == *,* ]]; then
+  echo "gemini-review: cannot load the review policy at $REVIEW_POLICY" >&2
+  exit 1
+fi
+# Gemini ignores --admin-policy when the system policy directory contains TOML.
+case "$(uname -s)" in
+  Darwin) SYSTEM_POLICIES="/Library/Application Support/GeminiCli/policies" ;;
+  MINGW*|MSYS*|CYGWIN*) SYSTEM_POLICIES="C:/ProgramData/gemini-cli/policies" ;;
+  *) SYSTEM_POLICIES="/etc/gemini-cli/policies" ;;
+esac
+if (shopt -s nullglob dotglob; policies=("$SYSTEM_POLICIES"/*.toml); (( ${#policies[@]} > 0 ))); then
+  echo "gemini-review: Gemini's system policies in $SYSTEM_POLICIES prevent loading $REVIEW_POLICY" >&2
+  exit 1
+fi
+
 # ---- time limit: --timeout, else GEMINI_REVIEW_TIMEOUT, else the default ----
 if [[ -z "$TIMEOUT" ]]; then
   TIMEOUT="$(positive_int "${GEMINI_REVIEW_TIMEOUT:-}")"
@@ -707,12 +724,17 @@ call_gemini() {
   : > "$GEMINI_STDERR_FILE"
   : > "$RAW_OUTPUT_FILE"
   # Start each attempt outside the checkout so Gemini cannot load its project settings.
-  EMPTY_DIR="$(mktemp -d /tmp/adversarial-gemini-cwd.XXXXXX)" || exit 1
+  # The empty directory sits under $HOME: from a directory outside it (such as /tmp),
+  # Gemini does not load ~/.gemini/.env and fails with no API key (measured on 0.46.0).
+  mkdir -p "$HOME/.cache" || exit 1
+  EMPTY_DIR="$(mktemp -d "$HOME/.cache/adversarial-gemini-cwd.XXXXXX")" || exit 1
   RUNNER_STARTING=1
   (
     cd "$EMPTY_DIR" && exec python3 "$SCRIPT_DIR/run_bounded.py" "$TIMEOUT" \
       "$COMBINED_INPUT_FILE" "$RAW_OUTPUT_FILE" "$GEMINI_STDERR_FILE" "$TIMEOUT_MARKER_FILE" \
-      gemini -p "$GEMINI_P_CONSTANT" -o json -m "$MODEL"
+      gemini --approval-mode plan --admin-policy "$REVIEW_POLICY" \
+        --allowed-mcp-server-names "review-no-mcp-${EMPTY_DIR##*.}" \
+        -p "$GEMINI_P_CONSTANT" -o json -m "$MODEL"
   ) &
   RUNNER_PID=$!
   wait "$RUNNER_PID" || gemini_rc=$?

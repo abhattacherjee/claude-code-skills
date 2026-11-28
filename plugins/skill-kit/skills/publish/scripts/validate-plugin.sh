@@ -334,7 +334,9 @@ if [[ ${#AGENT_FILES[@]} -gt 0 ]]; then
           seen = 1
           v = trim(strip_comment(substr($0, length("tools:") + 1)))
           inlist = (v == "")
-          if (!inlist) {
+          # A folded or literal block (">-", "|") is a string, not a tool list.
+          if (v ~ /^[>|]/) blockscalar = 1
+          if (!inlist && !blockscalar) {
             if (v ~ /^\[.*\]$/) v = substr(v, 2, length(v) - 2)
             count = split(v, parts, ",")
             for (i = 1; i <= count; i++) add_item(parts[i])
@@ -356,6 +358,7 @@ if [[ ${#AGENT_FILES[@]} -gt 0 ]]; then
         if (done) exit
         if (!closed) { print "NOFM"; exit }
         if (!seen) { print "NOTOOLS"; exit }
+        if (blockscalar) { print "BLOCK"; exit }
         if (star) { print "STAR"; exit }
         if (items == "") { print "EMPTY"; exit }
         print "TOOLS\t" items
@@ -365,6 +368,7 @@ if [[ ${#AGENT_FILES[@]} -gt 0 ]]; then
       NOTOOLS) fail "agents/$base: no tools: line in frontmatter" ;;
       EMPTY)   fail "agents/$base: tools: is empty" ;;
       STAR)    fail "agents/$base: tools: must not be *" ;;
+      BLOCK)   fail "agents/$base: tools: must be a list or comma-separated names, not a block string" ;;
       TOOLS*)  pass "agents/$base: tools: ${RESULT#TOOLS	}" ;;
       *)       fail "agents/$base: could not read frontmatter" ;;
     esac

@@ -72,30 +72,58 @@ def other(reason):
 
 def single_line(value):
     """True when value is one printable line (safe to print as KEY=VALUE)."""
-    return not re.search(r"[\x00-\x1f\x7f]", value)
+    return not re.search(r"[\x00-\x1f\x7f\x85\u2028\u2029]", value)
 
 
 # ---------------------------------------------------------------- author
 
-def commits_are_mine(pr, me):
+class Untrusted(Exception):
+    """A trust check failed with a specific REASON."""
+
+
+def verified_commit_oids(pr, me, head):
     try:
-        authors = run(["gh", "pr", "view", pr, "--json", "commits",
-                       "--jq", ".commits[].authors[].login"])
+        commits = run(["gh", "pr", "view", pr, "--json", "commits", "--jq",
+                       '.commits[] | [.oid, (.authors | map(.login) | join(","))] | @tsv'])
     except CmdError as exc:
         sys.stderr.write("pr_trust: %s\n" % exc)
-        return False
-    # Remove only the output terminator. A blank record is an unmapped author.
-    logins = authors.removesuffix("\n").split("\n")
-    return all(login and single_line(login) and login.lower() == me.lower()
-               for login in logins)
+        raise Untrusted("foreign-commit-author")
+    if not commits:
+        raise Untrusted("foreign-commit-author")
+    rows = [row.partition("\t") for row in commits.removesuffix("\n").split("\n")]
+    # gh caps this field at 100. A full page cannot prove the list is complete.
+    if len(rows) >= 100:
+        raise Untrusted("too-many-commits")
+    if rows[-1][0].lower() != head.lower():
+        raise Untrusted("head-mismatch")
+    oids = set()
+    for oid, _, authors in rows:
+        for login in authors.split(","):
+            if not login or not single_line(login) or login.lower() != me.lower():
+                raise Untrusted("foreign-commit-author")
+        oid = oid.lower()
+        if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid):
+            raise Untrusted("commit-range-mismatch")
+        oids.add(oid)
+    return oids
+
+
+def local_commit_oids(base):
+    try:
+        commits = run(["git", "rev-list", base + "..HEAD", "--"])
+    except CmdError as exc:
+        sys.stderr.write("pr_trust: %s\n" % exc)
+        raise Untrusted("commit-range-mismatch")
+    return set(commits.lower().splitlines())
 
 
 def author_pr(pr):
     try:
         pr_login = run(["gh", "pr", "view", pr, "--json", "author",
                         "--jq", ".author.login"]).strip()
-        head = run(["gh", "pr", "view", pr, "--json", "headRefOid",
-                    "--jq", ".headRefOid"]).strip()
+        refs = run(["gh", "pr", "view", pr, "--json", "headRefOid,baseRefName",
+                    "--jq", "[.headRefOid, .baseRefName] | @tsv"])
+        head, _, base = refs.removesuffix("\n").partition("\t")
         me = run(["gh", "api", "user", "--jq", ".login"]).strip()
         local_head = run(["git", "rev-parse", "HEAD"]).strip()
     except CmdError as exc:
@@ -113,8 +141,16 @@ def author_pr(pr):
     # Both heads must be present: "" == "" must never count as a match.
     if not head or not local_head or head.lower() != local_head.lower():
         return other("head-mismatch")
-    if not commits_are_mine(pr, me):
-        return other("foreign-commit-author")
+    oids = verified_commit_oids(pr, me, local_head)
+    try:
+        base_tip = run(["git", "show-ref", "--verify", "--hash",
+                        "refs/remotes/origin/" + base]).strip()
+        merge_base = run(["git", "merge-base", "HEAD", base_tip]).strip()
+    except CmdError as exc:
+        sys.stderr.write("pr_trust: %s\n" % exc)
+        return other("commit-range-mismatch")
+    if oids != local_commit_oids(merge_base):
+        return other("commit-range-mismatch")
     emit("TRUST=self")
     return 0
 
@@ -149,8 +185,11 @@ def author_local(base):
         emit("PR_AUTHORS=" + ",".join(logins))
         if not me or any(x.lower() != me.lower() for x in logins):
             return other("pr-author-differs")
-        if not all(commits_are_mine(pr, me) for pr in numbers):
-            return other("foreign-commit-author")
+        oids = set()
+        for pr in numbers:
+            oids.update(verified_commit_oids(pr, me, sha))
+        if not local_commit_oids(base).issubset(oids):
+            return other("commit-range-mismatch")
         emit("TRUST=self", "CHECK=commit-pr-lookup")
         return 0
     emit("CHECK=email-heuristic")
@@ -206,7 +245,6 @@ def instructions(base, out):
         diff = run_bytes(diff_cmd + [merge_base, "HEAD", "--"])
         diff += run_bytes(diff_cmd + ["--cached", merge_base, "--"])
         diff += run_bytes(diff_cmd + [merge_base, "--"])
-        diff += run_bytes(git + ["ls-files", "--others", "--exclude-standard", "-z"])
     except CmdError as exc:
         return fail(str(exc))
     kept = sorted(set(p for p in _paths(tree) if is_instruction(p)))
@@ -219,6 +257,8 @@ def instructions(base, out):
             return fail("refusing unsafe path: %r" % p)
     try:
         os.makedirs(out, exist_ok=True)
+        if os.listdir(out):
+            return fail("output dir is not empty")
     except OSError as exc:
         return fail("cannot create %s: %s" % (out, exc))
     root = os.path.realpath(out)
@@ -305,6 +345,8 @@ def guarded(fn):
     """Any unexpected error in a trust check ends as TRUST=other, exit 3."""
     try:
         return fn()
+    except Untrusted as exc:
+        return other(str(exc))
     except Exception as exc:
         sys.stderr.write("pr_trust: unexpected error: %s\n" % exc)
         return other("internal-error")

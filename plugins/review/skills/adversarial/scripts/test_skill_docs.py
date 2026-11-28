@@ -1571,7 +1571,12 @@ RUN_CODE_WORDS = re.compile(
     # `make` only as a command: the plain verb ("make one dispatch") is not running code.
     r"|`make\b|\bmake (?:test|build|check|install)\b"
     r"|implementer", re.I)
-GATE_WORDS = re.compile(r"RUN_CODE|Phase 0a")
+# A paragraph is gated when it names the yes side (RUN_CODE=yes, or Phase 0a, which decides it),
+# or says that report-only skips or stops it. A bare RUN_CODE mention is not enough: "run it even
+# with RUN_CODE=no" must not pass.
+GATE_WORDS = re.compile(
+    r"RUN_CODE=yes|Phase 0a|RUN_CODE=no`?\)?[^.]{0,80}\b(?:skip|skips|stop|stops|stays)\b"
+    r"|\b(?:skip|skips|stop|stops)\b[^.]{0,80}RUN_CODE=no", re.I)
 
 # Sections that only describe the risk, the gate or the dispatch mechanics, and never tell the
 # orchestrator to run code. Each entry says why.
@@ -1735,6 +1740,13 @@ class TrustGateDocTests(unittest.TestCase):
         self.assertEqual(gate_sweep([gated])[1], [])
         # The gate must sit in the same paragraph, not just the same section.
         self.assertEqual(len(gate_sweep([far])[1]), 1)
+        # Naming RUN_CODE is not gating: the paragraph must name the yes side or a skip.
+        inverted = ("SKILL.md", "## Phase 9\n\nRun `npm test` even with `RUN_CODE=no`.\n")
+        bare = ("SKILL.md", "## Phase 9\n\nWhatever RUN_CODE says, run the tests.\n")
+        skipped = ("SKILL.md", "## Phase 9\n\nWith `RUN_CODE=no`, skip `npm test`.\n")
+        self.assertEqual(len(gate_sweep([inverted])[1]), 1)
+        self.assertEqual(len(gate_sweep([bare])[1]), 1)
+        self.assertEqual(gate_sweep([skipped])[1], [])
         for phrase in ("run tests", "running tests", "npm test", "`make`", "make test", "go test",
                        "the build", "implementer"):
             with self.subTest(phrase=phrase):
@@ -1764,6 +1776,12 @@ class TrustGateDocTests(unittest.TestCase):
         self.assertIn("When the dispatch names a base-instructions directory, read them from there instead", conv)
         bug = norm((AGENTS_DIR / "bug-hunter.md").read_text(encoding="utf-8"))
         self.assertIn("`CLAUDE.md` (from the base-instructions directory when the dispatch names one", bug)
+        # The shared block every dispatch starts with carries the rule, so judges, the tiebreak
+        # and the legacy lane get it too, not only T1.
+        dc = (DEEP / "references" / "dispatch-contract.md").read_text(encoding="utf-8")
+        block = norm(section(dc, "## The block every dispatch starts with", "## Results files"))
+        self.assertIn("PROJECT INSTRUCTIONS. When this dispatch names a base-instructions folder", block)
+        self.assertIn("every reviewer, judge and tiebreak dispatch (T1 to T3, and Steps 2.1 to 2.3)", block)
 
     def test_project_settings_and_hooks_load_before_the_gate(self):
         n = norm(self.p0a)
@@ -1782,7 +1800,7 @@ class TrustGateDocTests(unittest.TestCase):
 
     def test_phase_1_commit_waits_for_a_yes_on_someone_elses_change(self):
         conv = norm(section(self.skill, "### Phase 1 convergence", "## Phase 2"))
-        self.assertIn("With Phase 0a's `TRUST=other`, show the user the diff and commit or push only "
+        self.assertIn("With any Phase 0a result but `TRUST=self` (any exit but 0), show the user the diff and commit or push only "
                       "after they confirm (a yes to run code is not a yes to commit).", conv)
 
     def test_no_origin_remote_uses_the_local_base_ref(self):

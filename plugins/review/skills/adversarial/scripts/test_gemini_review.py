@@ -78,9 +78,9 @@ class GeminiHarness:
         path.write_text(text, encoding="utf-8")
         return path
 
-    def run(self, *args):
+    def run(self, *args, cwd=None):
         return subprocess.run(["bash", str(SCRIPT)] + [str(a) for a in args], capture_output=True,
-                              text=True, env=self.env, timeout=60, stdin=subprocess.DEVNULL)
+                              text=True, env=self.env, cwd=cwd, timeout=60, stdin=subprocess.DEVNULL)
 
     def calls(self):
         return json.loads(self.log.read_text()) if self.log.exists() else []
@@ -110,15 +110,32 @@ class ArgvAndStdinTests(unittest.TestCase):
         for needle in (DIFF_MARK, FIND_MARK, "@theme", "touch pwned", "C-001"):
             self.assertNotIn(needle, argv)
 
+    def test_argv_enforces_the_review_tool_policy(self):
+        call = self.judge()
+        argv = call["argv"]
+        self.assertEqual(argv[argv.index("--approval-mode") + 1], "plan")
+        self.assertEqual(argv[argv.index("-o") + 1], "json")
+        server = argv[argv.index("--allowed-mcp-server-names") + 1]
+        self.assertRegex(server, r"^review-no-mcp-[A-Za-z0-9]+$")
+        policy = Path(argv[argv.index("--admin-policy") + 1])
+        self.assertEqual(policy, HERE / "gemini-review-policy.toml")
+        # The unconditional wildcard deny covers run_shell_command and custom tools.
+        rule = [line.strip() for line in policy.read_text().splitlines()
+                if line.strip() and not line.startswith("#")]
+        self.assertCountEqual(rule, ["[[rule]]", 'toolName = "*"', 'decision = "deny"', "priority = 999"])
+
     def test_each_attempt_runs_in_a_fresh_empty_directory(self):
         h = GeminiHarness(self, ["retry", VERDICTS])
-        res = h.run("--diff", h.diff, "--findings", h.findings, "--mode", "judge")
+        repo = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], cwd=HERE, text=True).strip()
+        caller = h.dir.resolve()
+        res = h.run("--diff", h.diff, "--findings", h.findings, "--mode", "judge", cwd=caller)
         self.assertEqual(res.returncode, 0, res.stderr)
         first, retry = h.calls()
         self.assertNotEqual(first["cwd"], retry["cwd"])
         for call in (first, retry):
-            cwd = Path(call["cwd"])
-            self.assertNotEqual(cwd, Path.cwd())
+            cwd = Path(call["cwd"]).resolve()
+            self.assertFalse(cwd.is_relative_to(Path(repo).resolve()), cwd)
+            self.assertFalse(cwd.is_relative_to(caller), cwd)
             self.assertEqual(call["cwd_entries"], [])
             self.assertFalse(cwd.exists())
 
@@ -187,7 +204,7 @@ def patched_copy(test, h, edits):
     to reach one code path on its own."""
     d = h.dir / "patched"
     d.mkdir()
-    for name in ("secret_scan.py", "audit_record.py", "run_bounded.py"):
+    for name in ("secret_scan.py", "audit_record.py", "run_bounded.py", "gemini-review-policy.toml"):
         shutil.copy(str(HERE / name), str(d / name))
     text = SCRIPT.read_text()
     for old, new in edits:
@@ -548,7 +565,7 @@ def copy_with_runner(test, h, runner_source):
     replaced by runner_source, or left out when it is None."""
     d = h.dir / "copy"
     d.mkdir()
-    for name in ("secret_scan.py", "audit_record.py", "gemini-review.sh"):
+    for name in ("secret_scan.py", "audit_record.py", "gemini-review.sh", "gemini-review-policy.toml"):
         shutil.copy(str(HERE / name), str(d / name))
     if runner_source is not None:
         (d / "run_bounded.py").write_text(runner_source)
@@ -570,6 +587,26 @@ class RunnerFailureTests(unittest.TestCase):
         self.assertEqual(res.returncode, 1, res.stderr)
         self.assertIn("run_bounded.py", res.stderr)
         self.assertNotIn("ADVERSARY_UNAVAILABLE", res.stderr)
+        self.assertEqual(h.calls(), [])
+
+    def test_a_missing_policy_stops_before_any_call(self):
+        h = GeminiHarness(self, [FOUND])
+        script = patched_copy(self, h, [])
+        (script.parent / "gemini-review-policy.toml").unlink()
+        res = self.run_copy(h, script)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("cannot load the review policy", res.stderr)
+        self.assertEqual(h.calls(), [])
+
+    def test_a_system_policy_that_disables_admin_policy_stops_the_call(self):
+        h = GeminiHarness(self, [FOUND])
+        h.put(".system.toml", '[[rule]]\ntoolName = "*"\ndecision = "allow"\npriority = 999\n')
+        script = patched_copy(self, h, [('if (shopt -s nullglob dotglob',
+                                         'SYSTEM_POLICIES="$GEMINI_TEST_POLICIES"\nif (shopt -s nullglob dotglob')])
+        h.env["GEMINI_TEST_POLICIES"] = str(h.dir)
+        res = self.run_copy(h, script)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("prevent loading", res.stderr)
         self.assertEqual(h.calls(), [])
 
     def test_runner_exit_125_is_exit_1(self):
