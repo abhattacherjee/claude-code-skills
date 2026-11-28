@@ -174,7 +174,8 @@ def numbered_milestones(rows, by_title, tag, configured, limit, notes):
                 text = (f"{label}: text after the version; release-reconcile and move-card "
                         "read only plain vX.Y titles (#325).")
                 milestone_flags.append(dict(kind="VERSION-TITLE", milestone=title, text=text))
-        if "paused" in (row["description"] or "").casefold():
+        # A milestone paused on purpose says so in its title; only a stray mention is noise.
+        if "paused" in (row["description"] or "").casefold() and "paused" not in title.casefold():
             text = f'{label}: the description mentions "paused", so plan-week skips it (#349). Reword it.'
             milestone_flags.append(dict(kind="PAUSED-WORDING", milestone=title, text=text))
 
@@ -290,6 +291,8 @@ def text_report(report):
         for issue in report["pull_in"]:
             where = "in " + issue["milestone"] if issue["milestone"] else "no milestone"
             lines.append(f"  #{issue['number']}  {issue['priority']}  {where}  {issue['title'][:80]}")
+        if not report["pull_in"]:
+            lines.append("  (none)")
     if report["handoff"]:
         lines.append("handoff:")
         lines.extend("  " + line for line in report["handoff"])

@@ -13,6 +13,7 @@ Format: Monorepo-level events only. For per-skill change details, see `plugins/<
 
 ### Added
 
+- **`github-board` 1.6.0: `plan-milestones` asks for the shortest path to the next release first (#350).** `milestone-report.sh --release` reports the last tag, the commits since it and the numbered milestones. `milestones.max_numbered_open` caps how many carry version numbers. `apply-plan.sh` can rename and close milestones. See `plugins/github-board/CHANGELOG.md`.
 - **`github-board` 1.5.0: `weekly-focus.py start REPO#N...` sets This week and Status In Progress (#322).** claude-code-config's `/ship` calls it when a run starts. See `plugins/github-board/CHANGELOG.md`.
 
 ### Fixed

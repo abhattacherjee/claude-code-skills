@@ -173,6 +173,27 @@ def test_shipped_themed_and_paused_flags(tmp_path):
     assert "v1.7" not in text
 
 
+def test_paused_title_is_not_flagged(tmp_path):
+    # A milestone paused on purpose says so in its title; flagging it is noise.
+    rows = [milestone("Meal planner (paused)", 20, description="Paused until the fall."),
+            milestone("Cooking PAUSED", 21, description="paused"),
+            milestone("Garden", 22, description="Not paused, just quiet."),
+            milestone("v1.6", 12, description="Ship it.")]
+    text = output(run(tmp_path, milestones=rows))
+    assert "[PAUSED-WORDING] Garden #22:" in text
+    assert "[PAUSED-WORDING] Meal planner" not in text
+    assert "[PAUSED-WORDING] Cooking PAUSED" not in text
+    assert text.count("[PAUSED-WORDING]") == 1
+
+
+def test_no_p1s_prints_none_under_the_header(tmp_path):
+    lines = output(run(tmp_path, milestones=[milestone("v1.6", 12, 1)],
+                       issues=[issue(1), issue(2, ms=None, labels=["P2"])])).splitlines()
+    at = lines.index("P1s outside v1.6 (pull in):")
+    assert lines[at + 1] == "  (none)"
+    assert not lines[at + 2].startswith("  #")
+
+
 def test_configured_current_keeps_lowest_remaining_version(tmp_path):
     rows = [milestone(f"v1.{n}", n) for n in [6, 7, 8]]
     report = json.loads(output(run(tmp_path, "--json", milestones=rows,

@@ -1,8 +1,8 @@
 ---
 name: plan-milestones
-description: "Re-organises open GitHub issues across milestones so each milestone stays small, themed, and shippable, deferring the rest to a themed backlog rather than letting one milestone absorb everything. Use when: (1) a milestone keeps growing and never ships, (2) new issues land in the open milestone by default, (3) open issues have no milestone at all, (4) planning what a release actually contains, (5) the user asks to re-arrange, re-scope, or focus milestones, (6) a roadmap pivots and leaves version-numbered milestones that never shipped, (7) 'milestone planning' or /github-milestone-planning (the old name of this skill). Covers: milestone themes, accretion detection, keep/defer/backlog triage, what to do with emptied and never-shipped milestones, gh milestone mechanics."
+description: "Re-organises open GitHub issues across milestones so each milestone stays small, themed, and shippable, deferring the rest to a themed backlog rather than letting one milestone absorb everything. Use when: (1) a milestone keeps growing and never ships, (2) new issues land in the open milestone by default, (3) open issues have no milestone at all, (4) planning what a release actually contains, (5) the user asks to re-arrange, re-scope, or focus milestones, (6) a roadmap pivots and leaves version-numbered milestones that never shipped, (7) 'milestone planning' or /github-milestone-planning (the old name of this skill), (8) the next release keeps slipping or several numbered milestones are open at once. Covers: release focus, milestone themes, accretion detection, keep/defer/backlog triage, what to do with emptied and never-shipped milestones, gh milestone mechanics."
 metadata:
-  version: 2.2.2
+  version: 2.3.0
 ---
 
 # GitHub Milestone Planning
@@ -21,6 +21,7 @@ everything else somewhere with its own theme.
 "${CLAUDE_SKILL_DIR}/scripts/release-reconcile.sh" --repo O/R --json release-moves.json  # step 0
 "${CLAUDE_SKILL_DIR}/scripts/milestone-report.sh"                      # themes, open issues, accretion flags
 "${CLAUDE_SKILL_DIR}/scripts/milestone-report.sh" --unassigned         # + open issues with NO milestone
+"${CLAUDE_SKILL_DIR}/scripts/milestone-report.sh" --release --unassigned  # release focus first (step 2)
 "${CLAUDE_SKILL_DIR}/scripts/milestone-report.sh" --json               # machine-readable
 "${CLAUDE_SKILL_DIR}/scripts/apply-plan.sh" --plan plan.json           # dry-run (default)
 "${CLAUDE_SKILL_DIR}/scripts/apply-plan.sh" --plan plan.json --apply   # write
@@ -39,11 +40,13 @@ never leave a triage looking finished when the moves were never applied.
 |---|---|
 | 0 | Check closed issues against their releases |
 | 1 | Gather milestone + issue state |
-| 2 | Establish the theme for each milestone |
-| 3 | Judge each open issue against its milestone theme |
-| 4 | Check effort on every keep candidate |
-| 5 | Confirm the plan with the user |
-| 6 | Apply and verify |
+| 2 | Cut the current release (release focus) |
+| 3 | Establish the theme for each milestone |
+| 4 | Judge each open issue against its milestone theme |
+| 5 | Check effort on every keep candidate |
+| 6 | Confirm the plan with the user |
+| 7 | Apply and verify |
+| 8 | Hand off to plan-week and release |
 
 ## Workflow
 
@@ -100,12 +103,13 @@ line says so.
 ### 1. Gather
 
 ```bash
-"${CLAUDE_SKILL_DIR}/scripts/milestone-report.sh" --unassigned
+"${CLAUDE_SKILL_DIR}/scripts/milestone-report.sh" --release --unassigned
 ```
 
-Read two things from the output:
+Read three things from the output:
 
-- **`THEME:`** — the milestone's description. `⚠ NONE SET` means stop; see step 2.
+- **`RELEASE FOCUS`** — the section printed first. Step 2 says how to read it.
+- **`THEME:`** — the milestone's description. `⚠ NONE SET` means stop; see step 3.
 - **`[ACCRETION]`** — this issue was created after the newest *closed* issue in the
   milestone. When every open issue is flagged, the script says so explicitly: the
   original scope is finished and the milestone is now absorbing new work by default.
@@ -115,7 +119,82 @@ Always pass `--unassigned`. A tidy milestone list proves nothing if the real que
 parked outside it — the first run of this script on its origin repo found 75 unassigned
 open issues, three of them P1-high.
 
-### 2. Establish the theme
+### 2. Release focus (before any theme work)
+
+Ask one question first: what is the shortest path to the next release, so new work can
+start? Themes decide where issues live. They do not make a release ship.
+
+**What the report prints.** `milestone-report.sh --release` puts the `RELEASE FOCUS`
+section above the per-milestone report:
+
+- `last tag: <tag> (<date>), N commits on <branch> since`: the newest version tag and the
+  commits on the integration branch (`develop`, else the default branch) after it.
+- `numbered milestones: N open, limit L (milestones.max_numbered_open)`, then one line per
+  numbered milestone: `open=`, `closed=`, `in progress=` with the issue numbers, and a
+  `[CURRENT]` or `[NEXT]` tag. "Numbered" means the title starts with `vX.Y` or `vX.Y.Z`.
+  An issue is in progress when an open PR closes it (`closingIssuesReferences`, or a closing
+  keyword in the PR body: GitHub records no link for a PR into a non-default base) or its
+  board Status is In Progress.
+- Flags:
+  - `[PARALLEL]`: two or more numbered milestones have work in progress. Finish the
+    current one first.
+  - `[TOO-MANY-NUMBERED]`: more numbered milestones are open than the limit. It names the
+    ones to unnumber.
+  - `[SHIPPED]`: a numbered milestone at or below the last tag. Close it once it is empty.
+  - `[VERSION-TITLE]`: text after the version (`v1.6 — Fitness`). `release-reconcile.sh` and
+    `move-card` read only plain `vX.Y` titles (#325).
+  - `[PAUSED-WORDING]`: the description mentions "paused" and the title does not.
+- `current milestone <title>, open issues:` with priority, labels and `[IN PROGRESS]` for
+  each.
+- `P1s outside <current> and <next> (pull in):` every open P1 elsewhere, or `(none)`.
+- `handoff:` the commands for step 8.
+- `note:` lines for anything the report could not read or had to guess.
+
+**One numbered milestone at a time.** Only the current release and at most one queued
+next one carry version numbers (`milestones.max_numbered_open`, default 2). Every other
+milestone is an unnumbered theme, and gets a number only when it is next.
+`[TOO-MANY-NUMBERED]` names the ones to unnumber.
+
+**Renumbering belongs in this step, not only after a pivot.** A version number is a claim
+that something shipped.
+
+- A numbered milestone at or below the last tag (`[SHIPPED]`) gets closed once it is empty.
+  Move its open issues out first.
+- A numbered milestone that never shipped is renamed `Superseded — <theme> (never shipped)`,
+  or to a plain theme name.
+- Rename the old holder of a number *before* claiming it. GitHub rejects duplicate titles
+  even when one of the two is closed.
+- Close emptied milestones. Never delete them: deleting unassigns every issue that
+  referenced them.
+- Plan all of it with the `rename_milestones` and `close_milestones` keys in step 7,
+  identified by `number`. A re-run is safe by number. Do not hand-run `gh api` calls: calls
+  with a variable API path hit hook refusals.
+
+**The cut line for the current milestone.**
+
+| Keep | Defer |
+|---|---|
+| P1s | Features |
+| P2 bugs | Issues waiting on a decision (`question` label) |
+| In-progress items | P3 and P4 |
+| Small, unblocked items | Anything step 5's effort check finds big |
+
+The cut is provisional until step 5. Deferred items go to an unnumbered theme milestone,
+each with the standard rationale comment, which says "deferred, not rejected".
+
+**Pull in P1s.** An open P1 in another milestone, or in none, moves into the current or
+the next milestone, each with a rationale.
+
+**`(paused)` wording (#349).** Until #349 is fixed, plan-week treats a milestone as paused
+when "paused" appears anywhere in its title or description. A description that only
+mentions another paused milestone demotes the current one. `[PAUSED-WORDING]` flags it:
+reword the description. A milestone that is paused on purpose and says so in its title is
+not flagged.
+
+A worked example is in
+**[references/release-focus-example.md](references/release-focus-example.md)**.
+
+### 3. Establish the theme
 
 A milestone with no description cannot be triaged, because membership has no criterion.
 Write one with the user before judging anything. A usable theme names a **failure mode or
@@ -126,21 +205,26 @@ table and the one-breath test.
 The deferral target needs its own theme too. "Backlog" and "future" are dumping grounds
 that will need this exercise again shortly.
 
-### 3. Judge — inline, not fanned out
+### 4. Judge — inline, not fanned out
 
 Classify every open issue into **keep / defer / backlog / close**. Do this reasoning
 **in your own context** over the report JSON. This is classification over structured data
 against one shared criterion; splitting it across sub-agents costs consistency and buys
 nothing, because each agent would judge in isolation against the same short theme.
 
-The criterion is the theme. **Priority labels do not decide membership** — in the worked
-example a P2-medium was deferred while two P3-lows were kept. Priority orders work
-*within* a milestone; theme decides *which* milestone.
+The criterion is the theme. **Priority labels do not decide which themed milestone an
+issue belongs to** — in the worked example a P2-medium was deferred while two P3-lows were
+kept. Priority orders work *within* a milestone; theme decides *which* milestone.
+
+Two rules, two questions. The theme decides which themed milestone an issue belongs to.
+The cut line (step 2) decides what ships in the current release. Run the cut line first:
+it settles what stays in the current milestone, by priority and type. Then use the theme
+to pick the home of everything the cut defers.
 
 If the issue list has not been audited recently, run `triage-issues` **first**.
 Re-milestoning an issue that is already resolved is wasted motion.
 
-### 4. Check effort on the keeps
+### 5. Check effort on the keeps
 
 "Keep" must mean shippable, not merely on-theme. For each keep candidate, probe blast
 radius before committing to it:
@@ -152,24 +236,27 @@ grep -rc "<function it changes>" tests/*.py | grep -v ':0'        # test referen
 
 An on-theme issue that changes a function's return shape across 37 test references is
 still not a quick win. Surface the tension rather than silently keeping it — a milestone
-slips one optimistic "keep" at a time.
+slips one optimistic "keep" at a time. An item found big here leaves the current
+milestone: move it to the defer list from step 2.
 
-### 5. Confirm
+### 6. Confirm
 
 Present keep vs defer with a one-line rationale each, plus the deferral milestone's own
-theme, and get explicit approval. This step writes to a shared tracker that other people
-read; do not skip straight to applying.
+theme, the P1s pulled in, and every rename and close. Get explicit approval. This step
+writes to a shared tracker that other people read; do not skip straight to applying.
 
-### 6. Apply and verify
+### 7. Apply and verify
 
 Write the plan, dry-run it, then apply:
 
 ```json
 {
   "repo": "owner/repo",
+  "rename_milestones": [{"number": 13, "new_title": "Fitness coach", "description": "Theme: ..."}],
   "create_milestones": [{"title": "v3.7", "description": "Theme: ..."}],
   "moves": [{"issue": 337, "to": "v3.7", "rationale": "Why it does not fit the source theme."}],
   "closed_moves": [{"issue": 181, "to": "v3.6"}],
+  "close_milestones": [{"number": 11}],
   "keep": [{"issue": 336, "note": "optional, not written anywhere"}]
 }
 ```
@@ -177,14 +264,15 @@ Write the plan, dry-run it, then apply:
 ```bash
 "${CLAUDE_SKILL_DIR}/scripts/apply-plan.sh" --plan plan.json            # preview
 "${CLAUDE_SKILL_DIR}/scripts/apply-plan.sh" --plan plan.json --apply    # write
-"${CLAUDE_SKILL_DIR}/scripts/milestone-report.sh"                       # verify the resulting split
+"${CLAUDE_SKILL_DIR}/scripts/milestone-report.sh" --release             # verify the split and the release state
 ```
 
 The script checks the whole plan before it writes anything, and exits 1 without a
 write when any check fails. It **refuses**:
 
-- a plan with the wrong shape: `moves`, `closed_moves`, `create_milestones` or `keep`
-  that is not a list, or an entry that is not an object;
+- a plan with the wrong shape: `moves`, `closed_moves`, `create_milestones`, `keep`,
+  `rename_milestones` or `close_milestones` that is not a list, or an entry that is not an
+  object;
 - a repo that is not `OWNER/REPO`, or has a `.` or `..` part;
 - a move without a real rationale (≥10 chars);
 - an issue that is not a positive integer, or a move with no target title;
@@ -193,9 +281,32 @@ write when any check fails. It **refuses**:
 - a target milestone that neither exists nor is being created (a typo'd title is
   caught here, before any write);
 - a target title that two milestones share. GitHub rejects duplicate titles (see
-  step 7), so this guard is defensive: it refuses rather than pick one;
+  step 2), so this guard is defensive: it refuses rather than pick one;
 - a `closed_moves` issue that is open, or whose state cannot be read. Put an open
-  issue in `moves`, with a rationale.
+  issue in `moves`, with a rationale;
+- a `rename_milestones` or `close_milestones` entry that does not name exactly one
+  milestone, by exactly one of `number` or `title`, or that names the same milestone twice;
+- a rename with neither `new_title` nor `description`, or a `new_title` that another
+  milestone still holds when that rename runs;
+- a move into a milestone the plan closes;
+- a close of a milestone that still has open issues (PRs count) that the plan does not
+  move out.
+
+How the new keys work:
+
+- **Identify** a milestone by exactly one of `number` or `title`. Titles are the
+  pre-plan titles. Prefer `number`: the REST paths use it, and a re-run stays safe.
+- **Rename** needs `new_title` and/or `description`. Renames are checked in list order, and
+  each new title must be free at that point: rename the holder first. A swap needs an
+  interim title. A rename that is already applied is a no-op (`already renamed`).
+- **Titles after renames.** `create_milestones`, move targets and the dry run all use the
+  post-rename titles.
+- **Close** refuses a milestone that still has open issues the plan does not move out, and
+  re-reads `open_issues` right before the close.
+- **Order**: renames, then creates, then moves, then closes.
+- **A failed rename stops the run** with `stopped after a failed rename (<k> of <n>
+  renames applied); nothing else was written`. Fix the cause and re-run the same plan:
+  that is the recovery.
 
 A `create_milestones` title that already exists is not created again; the dry run
 says `EXISTS (<state>), will not create`.
@@ -207,15 +318,23 @@ counts as failed when gh fails (its error and the response body are printed) or 
 the reply names another milestone. The rest of the plan still runs, and the script
 exits 1 with `completed with N failure(s): #11 #12`.
 
-### 7. After a pivot: reconcile the version sequence
+### 8. Hand off
 
-Steps 1-6 assume the milestones themselves are sound and only their *membership* is
-wrong. A **pivot** is different: the project changes direction, and a milestone is left
-holding a version number for work that will never ship under it. Triage alone leaves a
-misleading roadmap — empty milestones, and version numbers reserved for releases that
-never happened.
+Run the `handoff:` lines the report prints:
 
-Reconcile in this order.
+- `weekly-focus.py set "This week" <repo>#N ...` for the current milestone's issues, and
+  `weekly-focus.py set Next <repo>#N ...` for the next one's. These are plan-week's
+  commands. The report prints them with the full path to the script.
+- `/release` (`git-flow:release`) once the current milestone has no open issues. When it
+  has none now, the report says `/release now`.
+
+## After a pivot
+
+A **pivot** is different from a re-cut: the project changes direction, and a milestone is
+left holding a version number for work that will never ship under it. Triage alone leaves
+a misleading roadmap — empty milestones, and version numbers reserved for releases that
+never happened. Step 2 has the renumbering rules and `apply-plan.sh` does the renames and
+closes. These notes are specific to a pivot.
 
 **Move every straggler, then judge the milestone.** A milestone with one open issue left
 in it is worse than an empty one: it reads as live work. Do not strand an issue to avoid
@@ -234,25 +353,9 @@ gh issue list --state closed --milestone "v0.3 — Observability" --limit 50 \
 A milestone whose only closed issue is a test probe did not ship. One with real closed
 issues did, and its number is now history — leave it alone.
 
-**Free the numbers that never shipped.** A never-shipped `v0.3` blocks that number
-forever and implies a release that never existed. Rename it to state the fact:
-
-```bash
-gh api repos/O/R/milestones/3 -X PATCH -f title="Superseded — Observability (never shipped)"
-```
-
-Then the next real milestone takes the next number after the last one that *did* ship, so
-the sequence reads as a history of releases rather than of intentions.
-
 **Give the deferral target no version number at all.** `Backlog — <theme> (paused)` is a
 holding area, not a release; numbering it implies a slot in the sequence it does not have.
-
-**Close emptied milestones, do not delete them.** Closing preserves the record and is
-reversible if the direction resumes; deleting silently unassigns every issue that
-referenced it.
-
-Order matters: rename the old holder of a number *before* claiming it, because GitHub
-rejects duplicate milestone titles even when one is closed.
+A title that says "(paused)" is on purpose: `[PAUSED-WORDING]` does not flag it.
 
 ## Key rules
 
@@ -264,6 +367,10 @@ rejects duplicate milestone titles even when one is closed.
   matters.
 - **Never close an issue as part of this pass.** Closing is `triage-issues`'s job and
   a different decision with different evidence.
+- **One numbered milestone at a time.** Only the current release and at most one queued
+  next one carry version numbers. Everything else is an unnumbered theme.
+- **Ship the current milestone before numbering the next.** A number goes on the next
+  milestone when it becomes next, not before.
 - **A version number is a claim that something shipped.** Never leave one on a milestone
   that delivered nothing — rename it `Superseded — … (never shipped)` and let the next
   real milestone take the number. Check what actually closed before deciding; do not
@@ -279,11 +386,16 @@ rejects duplicate milestone titles even when one is closed.
 **title**, not the number, and titles are case-sensitive. `gh issue edit --milestone`
 cannot assign a **closed** milestone; `gh api -X PATCH repos/O/R/issues/N -F milestone=<number>`
 can, and `apply-plan.sh` writes that way. There is no `gh milestone`
-subcommand; create via `gh api ... -X POST -f title= -f description=`. Full list in
+subcommand; create via `gh api ... -X POST -f title= -f description=`. Rename and close
+through the plan's `rename_milestones` and `close_milestones` keys, not hand-run
+`gh api -X PATCH`. GitHub rejects a duplicate milestone title even when one of the two is
+closed, so rename the holder of a title first. Full list in
 **[references/triage-criteria.md](references/triage-criteria.md)**.
 
 ## See Also
 - `triage-issues` — decides whether an issue is still *valid* (close, update, label).
   Complementary and runs first; this skill decides where a valid issue *belongs*.
 - `promote-shipped` — moves board cards after a release ships.
+- `plan-week` — takes the step 8 handoff: `set "This week"` and `set Next`.
+- `git-flow:release` — cuts the release once the current milestone is empty.
 - `ship` — drives a single issue end-to-end; assigns the open milestone on the way.
