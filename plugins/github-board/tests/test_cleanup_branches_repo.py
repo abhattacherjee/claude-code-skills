@@ -184,31 +184,31 @@ def test_an_origin_on_another_host_puts_that_host_in_every_pr_and_issue_call(tmp
 
 def test_a_credential_in_origin_s_fetch_url_never_reaches_gh_or_the_output(tmp_path):
     repo = _setup(tmp_path)
-    secret = "SECRETVALUE"
+    planted = "PLANTEDVALUE"
     # Built from parts: the source holds no user:password@ literal.
-    _git("remote", "set-url", "origin", "https://" + "bob:" + secret + "@github.com/octo/app.git",
+    _git("remote", "set-url", "origin", "https://" + "bob:" + planted + "@github.com/octo/app.git",
          cwd=repo)
     # The gh lookups run before the fetch. git must not try the network for this URL.
     done, calls = _run(tmp_path, repo, dry_run=True, GIT_ALLOW_PROTOCOL="ssh")
     assert done.returncode == 0, done.stdout + done.stderr
     argv = (tmp_path / "gh.log.argv").read_text()
     for seen in (*calls, argv, done.stdout, done.stderr):
-        assert secret not in seen and "bob" not in seen, seen
+        assert planted not in seen and "bob" not in seen, seen
     views = [c[2] for c in _argv_calls(tmp_path) if c[:2] == ["repo", "view"]]
     assert views and set(views) == {"https://github.com/octo/app.git"}, views
 
 
 def test_a_password_in_an_scp_push_url_never_reaches_gh(tmp_path):
     repo = _setup(tmp_path)
-    secret = "SECRETVALUE"
-    _git("remote", "set-url", "--push", "origin", "bob:" + secret + "@github.com:octo/app.git",
+    planted = "PLANTEDVALUE"
+    _git("remote", "set-url", "--push", "origin", "bob:" + planted + "@github.com:octo/app.git",
          cwd=repo)
     # gh must see the URL with the password removed.
     done, calls = _run(tmp_path, repo, dry_run=True, KNOWN_URLS="bob@github.com:octo/app.git")
     assert "will refuse" not in done.stdout, done.stdout + done.stderr
     argv = (tmp_path / "gh.log.argv").read_text()
     for seen in (*calls, argv, done.stdout, done.stderr):
-        assert secret not in seen, seen
+        assert planted not in seen, seen
 
 
 def _flag(call, name):
