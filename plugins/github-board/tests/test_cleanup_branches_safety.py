@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from gbtest import ORIGIN_SCP
+
 SCRIPT = (Path(__file__).resolve().parent.parent / "skills" / "prune-branches" / "scripts"
           / "cleanup-branches.sh")
 
@@ -16,16 +18,54 @@ pytestmark = pytest.mark.skipif(shutil.which("jq") is None or shutil.which("git"
 
 _STUB = r'''#!/usr/bin/env bash
 echo "$*" >> "$GH_LOG"
-jqf=""; fields=""; prev=""
+# The same call with its argument boundaries kept: each argument ends with \037, each call with \036.
+{ for a in "$@"; do printf '%s\037' "$a"; done; printf '\036'; } >> "$GH_LOG.argv"
+jqf=""; fields=""; prev=""; repo_flag=""
 for a in "$@"; do
   [ "$prev" = "--jq" ] && jqf="$a"; [ "$prev" = "-q" ] && jqf="$a"
-  [ "$prev" = "--json" ] && fields="$a"; prev="$a"
+  [ "$prev" = "--json" ] && fields="$a"; [ "$prev" = "--repo" ] && repo_flag="$a"; prev="$a"
 done
 out() { if [ -n "$jqf" ]; then printf '%s' "$1" | jq -r "$jqf"; else printf '%s\n' "$1"; fi; }
+origin_name="${REPO_NAME:-octo/app}"
+origin_url="https://${ORIGIN_HOST:-github.com}/$origin_name"
+is_origin() {
+  case "$1" in
+    "git@github.com:octo/app.git"|"$origin_url"|"$origin_url.git") return 0 ;;
+  esac
+  return 1
+}
+# Like gh: a pr or issue call with no --repo uses the default repo (GH_REPO, or UPSTREAM set as the
+# default), and --repo for another repo reads that repo. Only origin's url gets the usual answers;
+# anything else gets the UP_* ones.
+if [ -n "$repo_flag" ]; then
+  is_origin "$repo_flag" || upstream_call=1
+elif [ -n "${GH_REPO:-}" ] || [ -n "${UPSTREAM:-}" ]; then
+  upstream_call=1
+fi
+if [ -n "${upstream_call:-}" ]; then
+  ALL_JSON="${UP_ALL_JSON:-[]}"; OPEN_JSON="${UP_OPEN_JSON:-[]}"
+  PRS="${UP_PRS:-}"; PR_ISSUES="${UP_PR_ISSUES:-[]}"
+fi
 case "$1 $2" in
   "repo view")
     case "$*" in *"--json url"*) [ "${URL_RC:-0}" != 0 ] && exit "$URL_RC" ;; esac
-    out "{\"nameWithOwner\":\"${REPO_NAME:-octo/app}\",\"url\":\"https://github.com/${REPO_NAME:-octo/app}\"}"; exit 0 ;;
+    name="$origin_name"; host="${ORIGIN_HOST:-github.com}"
+    case "${3:-}" in
+      --*|"")
+        # gh repo view with no argument ignores GH_REPO and reads the default repo.
+        [ -n "${UPSTREAM:-}" ] && name="$UPSTREAM" ;;
+      *)
+        [ "${VIEW_RC:-0}" != 0 ] && { echo "bad repo: $3" >&2; exit "$VIEW_RC"; }
+        if is_origin "$3"; then :
+        elif [ -n "${PUSH_URL_MATCH:-}" ] && [ "$3" = "$PUSH_URL_MATCH" ]; then
+          name="${PUSH_REPO:-$origin_name}"; host="${PUSH_HOST:-github.com}"
+        elif case " ${KNOWN_URLS:-} " in *" $3 "*) true ;; *) false ;; esac; then
+          host="${PUSH_HOST:-github.com}"
+        else
+          echo "not found: $3" >&2; exit 1
+        fi ;;
+    esac
+    out "{\"nameWithOwner\":\"$name\",\"url\":\"https://$host/$name\"}"; exit 0 ;;
   "pr list")
     case "$*" in
       *app/dependabot*) printf '%s\n' "${PRS:-}"; exit 0 ;;
@@ -55,11 +95,16 @@ def _git(*a, cwd=None):
                           check=True, capture_output=True, text=True).stdout.strip()
 
 
+# origin is gbtest.ORIGIN_SCP, a GitHub scp URL. conftest.py's fake ssh serves it from tmp_path/origin.git.
+ORIGIN_HTTPS = "https://github.com/octo/app"
+
+
 def _setup(tmp_path):
     origin = tmp_path / "origin.git"
     _git("init", "-q", "--bare", "-b", "main", str(origin))
     repo = tmp_path / "repo"
     _git("clone", "-q", str(origin), str(repo))
+    _git("remote", "set-url", "origin", ORIGIN_SCP, cwd=repo)
     _git("checkout", "-q", "-b", "main", cwd=repo)
     _git("commit", "-q", "--allow-empty", "-m", "init", cwd=repo)
     _git("push", "-q", "origin", "main", cwd=repo)
@@ -329,15 +374,56 @@ def test_local_branch_cannot_stand_in_for_a_missing_remote_base(tmp_path):
     assert "KEPT (unmerged work, no open PR): temp-x" in done.stdout
 
 
-def test_relative_origin_url_from_a_subdirectory(tmp_path):
+def _refuses_local_origin(tmp_path, repo, cwd=None):
+    done, calls = _run(tmp_path, cwd or repo, dry_run=True)
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "origin is not a GitHub repo gh can read" in done.stderr
+    assert calls == [], calls
+    assert not _token(done)
+    assert _origin_tip(tmp_path, "temp-x") == _git("rev-parse", "main", cwd=repo)
+
+
+def test_relative_origin_url_from_a_subdirectory_is_refused_before_any_gh_call(tmp_path):
     repo = _setup(tmp_path)
     _git("push", "-q", "origin", "main:temp-x", cwd=repo)
     _git("remote", "set-url", "origin", "../origin.git", cwd=repo)
     nested = repo / "nested"
     nested.mkdir()
-    done, _ = _run(tmp_path, nested)
-    assert done.returncode == 0, done.stdout + done.stderr
-    assert _origin_tip(tmp_path, "temp-x") is None
+    _refuses_local_origin(tmp_path, repo, nested)
+
+
+def test_a_relative_origin_that_reads_as_a_github_slug_is_refused_before_any_gh_call(tmp_path):
+    # git reads `octo/app` as the local repo below; `gh repo view octo/app` would read a GitHub slug.
+    repo = _setup(tmp_path)
+    _git("push", "-q", "origin", "main:temp-x", cwd=repo)
+    # A real repo at <repo>/octo/app, so git can use the relative origin as a path.
+    _git("clone", "-q", "--bare", str(tmp_path / "origin.git"), str(repo / "octo" / "app"))
+    _git("remote", "set-url", "origin", "octo/app", cwd=repo)
+    assert _git("ls-remote", "origin", "refs/heads/temp-x", cwd=repo)
+    _refuses_local_origin(tmp_path, repo)
+
+
+@pytest.mark.parametrize("kind", ["absolute", "file-url", "FILE-URL"])
+def test_a_local_or_file_origin_is_refused_before_any_gh_call(tmp_path, kind):
+    repo = _setup(tmp_path)
+    _git("push", "-q", "origin", "main:temp-x", cwd=repo)
+    bare = tmp_path / "origin.git"
+    url = {"absolute": str(bare), "file-url": f"file://{bare}", "FILE-URL": f"FILE://{bare}"}[kind]
+    _git("remote", "set-url", "origin", url, cwd=repo)
+    _refuses_local_origin(tmp_path, repo)
+
+
+def test_a_local_path_push_url_makes_delete_exit_2_without_asking_gh(tmp_path):
+    repo = _setup(tmp_path)
+    _git("push", "-q", "origin", "main:temp-x", cwd=repo)
+    _git("remote", "set-url", "--push", "origin", str(tmp_path / "origin.git"), cwd=repo)
+    dry, calls = _run(tmp_path, repo, dry_run=True)
+    assert "WARN: origin pushes to a different repo than it fetches from; --delete will refuse." \
+        in dry.stdout, dry.stdout + dry.stderr
+    assert not any(c.startswith("repo view") and "origin.git" in c for c in calls), calls
+    done, _ = _run(tmp_path, repo, token=_token(dry))
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert _origin_tip(tmp_path, "temp-x") == _git("rev-parse", "main", cwd=repo)
 
 
 def test_audit_uses_the_calling_worktrees_origin(tmp_path):
@@ -345,7 +431,7 @@ def test_audit_uses_the_calling_worktrees_origin(tmp_path):
     tip = _unmerged_temp(repo)
     _git("config", "extensions.worktreeConfig", "true", cwd=repo)
     _git("config", "--unset", "remote.origin.url", cwd=repo)
-    _git("config", "--worktree", "remote.origin.url", str(tmp_path / "origin.git"), cwd=repo)
+    _git("config", "--worktree", "remote.origin.url", ORIGIN_SCP, cwd=repo)
     run, _ = _run(tmp_path, repo, **_merged_release_env(repo))
     assert run.returncode == 0, run.stdout + run.stderr
     assert "KEPT (unmerged work, no open PR): temp-x" in run.stdout
@@ -357,7 +443,7 @@ def test_audit_uses_the_origin_selected_by_a_conditional_include(tmp_path):
     _git("push", "-q", "origin", "main:temp-x", cwd=repo)
     _git("config", "--unset", "remote.origin.url", cwd=repo)
     config = tmp_path / "origin.config"
-    _git("config", "--file", str(config), "remote.origin.url", str(tmp_path / "origin.git"), cwd=repo)
+    _git("config", "--file", str(config), "remote.origin.url", ORIGIN_SCP, cwd=repo)
     _git("config", f"includeIf.gitdir:{repo}/.git.path", str(config), cwd=repo)
     done, _ = _run(tmp_path, repo)
     assert done.returncode == 0, done.stdout + done.stderr
@@ -519,7 +605,7 @@ def test_token_hashes_the_exact_sorted_action_lines(tmp_path):
     git_log = tmp_path / "git.log"
     env["GIT_CALL_LOG"] = str(git_log)
     _wrap_git(tmp_path, 'echo "$*" >> "$GIT_CALL_LOG"')
-    lines = (f"repo octo/app\npush {tmp_path / 'origin.git'}\nclose 10 tracked\nclose 8 superseded-by 10\nlocal feat {local}\n"
+    lines = (f"repo octo/app\npush {ORIGIN_SCP}\nclose 10 tracked\nclose 8 superseded-by 10\nlocal feat {local}\n"
              f"remote release/r {main}\nremote temp-x|y {main}\n")
     token = subprocess.check_output(["git", "hash-object", "--stdin"],
                                     input=lines + _hidden_block(repo), text=True, cwd=repo).strip()
@@ -592,7 +678,7 @@ def test_the_token_is_bound_to_the_repo(tmp_path):
     app, _ = _run(tmp_path, repo, dry_run=True, PRS=_TWO_PRS)
     other, _ = _run(tmp_path, repo, dry_run=True, PRS=_TWO_PRS, REPO_NAME="octo/other")
     assert _token(app) and _token(other) and _token(app) != _token(other)
-    push = f"push {tmp_path / 'origin.git'}\n"
+    push = f"push {ORIGIN_SCP}\n"
     assert f"=== Plan ===\nrepo octo/app\n{push}close 1 superseded-by 2\n" in app.stdout
     assert f"=== Plan ===\nrepo octo/other\n{push}close 1 superseded-by 2\n" in other.stdout
     done, calls = _run(tmp_path, repo, token=_token(app), PRS=_TWO_PRS, REPO_NAME="octo/other")
@@ -614,7 +700,7 @@ def test_the_plan_lists_branches_in_c_order_whatever_the_locale(tmp_path):
     _git("push", "-q", "origin", "main:temp-B", "main:temp-a", cwd=repo)
     main = _git("rev-parse", "main", cwd=repo)
     dry, _ = _run(tmp_path, repo, dry_run=True, LC_ALL="en_US.UTF-8")
-    plan = f"repo octo/app\npush {tmp_path / 'origin.git'}\nremote temp-B {main}\nremote temp-a {main}\n"
+    plan = f"repo octo/app\npush {ORIGIN_SCP}\nremote temp-B {main}\nremote temp-a {main}\n"
     assert f"=== Plan ===\n{plan}" in dry.stdout
     expected = subprocess.check_output(["git", "hash-object", "--stdin"],
                                        input=plan + _hidden_block(repo), text=True, cwd=repo).strip()
@@ -820,7 +906,9 @@ def test_a_credential_in_the_url_is_not_shown_by_a_confirmed_run(tmp_path):
          cwd=repo)
     # A failing push whose stderr holds the raw URL, as git prints it on a network error.
     _wrap_git(tmp_path, f'[ "$1" = push ] && {{ echo "fatal: unable to access \'{url}\': boom" >&2; exit 1; }}')
-    done, _ = _run(tmp_path, repo, ALL_JSON=_merged_pr(_git("rev-parse", "main", cwd=repo)))
+    # gh resolves this push URL to origin's own repo, so the delete is not refused.
+    done, _ = _run(tmp_path, repo, ALL_JSON=_merged_pr(_git("rev-parse", "main", cwd=repo)),
+                   KNOWN_URLS="https://example.invalid/octo/app.git")
     assert "s3cret" not in done.stdout + done.stderr, done.stdout + done.stderr
     assert "SKIPPED remote (push refused): release/r" in done.stdout
     assert "fatal: unable to access 'https://example.invalid/octo/app.git'" in done.stdout
@@ -830,20 +918,19 @@ def test_a_push_insteadof_rewrite_changes_the_token_and_the_push_line(tmp_path):
     repo = _setup(tmp_path)
     _git("push", "-q", "origin", "main:temp-x", cwd=repo)
     plain, _ = _run(tmp_path, repo, dry_run=True)
-    other = tmp_path / "other.git"
-    _git("config", f"url.{other}.pushInsteadOf", str(tmp_path / "origin.git"), cwd=repo)
+    other = "git@github.com:octo/mirror.git"
+    _git("config", f"url.{other}.pushInsteadOf", ORIGIN_SCP, cwd=repo)
     rewritten, _ = _run(tmp_path, repo, dry_run=True)
     assert _token(plain) and _token(rewritten) and _token(plain) != _token(rewritten)
     assert f"push {other}\n" in rewritten.stdout
-    assert f"push {tmp_path / 'origin.git'}\n" not in rewritten.stdout
+    assert f"push {ORIGIN_SCP}\n" not in rewritten.stdout
 
 
 def test_an_empty_pushurl_resets_the_list_before_the_push_urls_are_counted(tmp_path):
     repo = _setup(tmp_path)
     _git("push", "-q", "origin", "main:temp-x", cwd=repo)
-    origin = str(tmp_path / "origin.git")
     # Git forgets the first pushurl at the empty one: only the last one stays.
-    for value in (str(tmp_path / "old.git"), "", origin):
+    for value in ("git@github.com:octo/old.git", "", ORIGIN_SCP):
         _git("config", "--add", "remote.origin.pushurl", value, cwd=repo)
     dry, _ = _run(tmp_path, repo, dry_run=True)
     assert "more than one push URL" not in dry.stdout
@@ -852,7 +939,7 @@ def test_an_empty_pushurl_resets_the_list_before_the_push_urls_are_counted(tmp_p
     assert _origin_tip(tmp_path, "temp-x") is None
     # Two urls after the reset: --delete refuses.
     _git("push", "-q", "origin", "main:temp-y", cwd=repo)
-    _git("config", "--add", "remote.origin.pushurl", str(tmp_path / "mirror.git"), cwd=repo)
+    _git("config", "--add", "remote.origin.pushurl", "git@github.com:octo/mirror.git", cwd=repo)
     warned, _ = _run(tmp_path, repo, dry_run=True)
     assert "WARN: origin has more than one push URL; --delete will refuse." in warned.stdout
     refused, _ = _run(tmp_path, repo, token=_token(warned))
@@ -914,8 +1001,8 @@ def test_two_push_urls_make_delete_exit_2_and_change_nothing(tmp_path):
     _git("push", "-q", "origin", "main:temp-x", cwd=repo)
     dry, _ = _run(tmp_path, repo, dry_run=True)
     assert _token(dry) and "more than one push URL" not in dry.stdout
-    _git("config", "--add", "remote.origin.pushurl", str(tmp_path / "origin.git"), cwd=repo)
-    _git("config", "--add", "remote.origin.pushurl", str(tmp_path / "mirror.git"), cwd=repo)
+    _git("config", "--add", "remote.origin.pushurl", ORIGIN_SCP, cwd=repo)
+    _git("config", "--add", "remote.origin.pushurl", "git@github.com:octo/mirror.git", cwd=repo)
     warned, _ = _run(tmp_path, repo, dry_run=True)
     assert warned.returncode == 0
     assert "WARN: origin has more than one push URL; --delete will refuse." in warned.stdout

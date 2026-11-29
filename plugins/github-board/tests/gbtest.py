@@ -109,3 +109,8 @@ def install_fake_gh(bindir: Path, routes: list, log: Path) -> dict:
 
 def gh_calls(log: Path) -> list:
     return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+# prune-branches tests: origin is a GitHub-looking scp URL (a local path is refused). The fake ssh
+# in conftest.py serves it from <tmp_path>/origin.git.
+ORIGIN_SCP = "git@github.com:octo/app.git"
