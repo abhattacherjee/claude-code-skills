@@ -484,7 +484,7 @@ class ListFilesTests(Base):
 
     def test_the_refusal_masks_a_key_in_the_file_name(self):
         key = "AKIA" + "ABCDEFGHIJKLMNOP"
-        res = self.run_scan("--list-files", self.put("key.diff", diff_header(key + "\\nx.txt")))
+        res = self.run_scan("--list-files", self.put("key.diff", diff_header("x\\n" + key + "\\nx.txt")))
         self.assertEqual((res.returncode, res.stdout), (3, ""), res.stderr)
         self.assertNotIn(key, res.stderr)
         self.assertIn("REDACTED", res.stderr)
