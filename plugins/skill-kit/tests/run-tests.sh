@@ -325,6 +325,80 @@ printf '{"name":"x","version":"1.0.0","description":"d","skills":[{"name":"gone"
 run_in "$PROJ" "$PUBLISH/prepare-plugin.sh" --output-dir "$TMP/out/gone" --github-user someone "$FX/gone.json"
 check "prepare-plugin rejects a skill source that does not exist" nonzero "" 'skill source not found'
 
+echo "install-plugin.sh: skill receipts"
+INSTALLER="$PUBLISH/install-plugin.sh"
+cmp -s "$PLUGIN/../../scripts/install-plugin.sh" "$INSTALLER" \
+  && ok "install-plugin.sh is byte-identical to the repo-root copy" \
+  || bad "install-plugin.sh is byte-identical to the repo-root copy" "missing or different copy"
+INSTALL_FIXTURE="$TMP/install fixture"
+INSTALL_DST="$TMP/home/.claude/skills/tiny"
+mkdir -p "$INSTALL_FIXTURE/.claude-plugin" "$INSTALL_FIXTURE/skills/tiny" "$INSTALL_DST"
+printf '{"name":"tiny-plugin","version":"1.0.0","description":"Fixture."}\n' > "$INSTALL_FIXTURE/.claude-plugin/plugin.json"
+printf 'Plugin skill\n' > "$INSTALL_FIXTURE/skills/tiny/SKILL.md"
+printf 'User skill\n' > "$INSTALL_DST/SKILL.md"
+INSTALL_SKIP='^  SKIP skills/tiny/ \(not installed by tiny-plugin; use --force to replace\)$'
+run_in "$PROJ" "$INSTALLER" "$INSTALL_FIXTURE"
+check "install skips a same-named skill without a receipt" 0 "$INSTALL_SKIP"
+check "install explains why skills installed before receipts are skipped" 0 'before receipts'
+[[ "$(cat "$INSTALL_DST/SKILL.md")" == 'User skill' && ! -e "$INSTALL_DST/.installed-by" ]] \
+  && ok "install preserves the user skill" || bad "install preserves the user skill" "skill or receipt changed"
+
+printf 'User skill\n' > "$INSTALL_DST/SKILL.md"
+run_in "$PROJ" "$INSTALLER" --uninstall "$INSTALL_FIXTURE"
+check "uninstall skips a same-named skill without a receipt" 0 'SKIP .*skills/tiny/ .*not installed by tiny-plugin'
+[[ -f "$INSTALL_DST/SKILL.md" && "$(cat "$INSTALL_DST/SKILL.md")" == 'User skill' ]] \
+  && ok "uninstall preserves the user skill" || bad "uninstall preserves the user skill" "skill changed or was removed"
+
+mkdir -p "$INSTALL_DST"
+printf 'Other plugin skill\n' > "$INSTALL_DST/SKILL.md"
+printf 'other-plugin\n' > "$INSTALL_DST/.installed-by"
+run_in "$PROJ" "$INSTALLER" --dry-run "$INSTALL_FIXTURE"
+check "install preview skips a skill owned by another plugin" 0 "$INSTALL_SKIP"
+run_in "$PROJ" "$INSTALLER" "$INSTALL_FIXTURE"
+check "install skips a skill owned by another plugin" 0 "$INSTALL_SKIP"
+run_in "$PROJ" "$INSTALLER" --uninstall --force "$INSTALL_FIXTURE"
+check "uninstall skips a skill owned by another plugin even with --force" 0 'SKIP .*skills/tiny/ .*not installed by tiny-plugin'
+[[ -f "$INSTALL_DST/SKILL.md" && "$(cat "$INSTALL_DST/SKILL.md")" == 'Other plugin skill' \
+    && "$(cat "$INSTALL_DST/.installed-by")" == other-plugin ]] \
+  && ok "the other plugin keeps its skill and receipt" || bad "the other plugin keeps its skill and receipt" "skill or receipt changed"
+
+mkdir -p "$INSTALL_DST"
+printf 'User content\n' > "$INSTALL_DST/SKILL.md"
+touch -r "$INSTALL_FIXTURE/skills/tiny/SKILL.md" "$INSTALL_DST/SKILL.md"
+rm -f "$INSTALL_DST/.installed-by"
+printf 'Old file\n' > "$INSTALL_DST/old.txt"
+run_in "$PROJ" "$INSTALLER" --dry-run --force "$INSTALL_FIXTURE"
+check "forced install preview shows the replacement" 0 'WOULD INSTALL  skills/tiny/'
+[[ "$(cat "$INSTALL_DST/SKILL.md")" == 'User content' && ! -e "$INSTALL_DST/.installed-by" ]] \
+  && ok "forced install preview leaves the skill alone" || bad "forced install preview leaves the skill alone" "skill or receipt changed"
+run_in "$PROJ" "$INSTALLER" --force "$INSTALL_FIXTURE"
+check "forced install replaces a same-named user skill" 0 'INSTALLED  skills/tiny/'
+if cmp -s "$INSTALL_FIXTURE/skills/tiny/SKILL.md" "$INSTALL_DST/SKILL.md" \
+    && [[ ! -e "$INSTALL_DST/old.txt" && -f "$INSTALL_DST/.installed-by" \
+      && "$(cat "$INSTALL_DST/.installed-by")" == tiny-plugin ]]; then
+  ok "forced install replaces the old files and records ownership"
+else
+  bad "forced install replaces the old files and records ownership" "skill, old file, or receipt differs"
+fi
+
+rm -rf "$INSTALL_DST"
+run_in "$PROJ" "$INSTALLER" "$INSTALL_FIXTURE"
+check "install copies a new skill" 0 'INSTALLED  skills/tiny/'
+[[ -f "$INSTALL_DST/.installed-by" && "$(cat "$INSTALL_DST/.installed-by")" == tiny-plugin ]] \
+  && ok "install writes a receipt for the plugin" || bad "install writes a receipt for the plugin" "receipt missing or different"
+printf 'Updated plugin skill\n' > "$INSTALL_FIXTURE/skills/tiny/SKILL.md"
+run_in "$PROJ" "$INSTALLER" "$INSTALL_FIXTURE"
+check "install updates its own skill without --force" 0 'INSTALLED  skills/tiny/'
+cmp -s "$INSTALL_FIXTURE/skills/tiny/SKILL.md" "$INSTALL_DST/SKILL.md" \
+  && ok "the installed skill has the updated content" || bad "the installed skill has the updated content" "skill differs"
+run_in "$PROJ" "$INSTALLER" --dry-run --uninstall "$INSTALL_FIXTURE"
+check "uninstall preview shows removal of the plugin's skill" 0 'WOULD REMOVE  skills/tiny/'
+[[ -f "$INSTALL_DST/SKILL.md" && -f "$INSTALL_DST/.installed-by" ]] \
+  && ok "uninstall preview keeps the installed skill and receipt" || bad "uninstall preview keeps the installed skill and receipt" "skill or receipt missing"
+run_in "$PROJ" "$INSTALLER" --uninstall "$INSTALL_FIXTURE"
+check "uninstall removes the plugin's installed skill" 0 'REMOVED  skills/tiny/'
+[[ ! -e "$INSTALL_DST" ]] && ok "uninstall removes the skill directory" || bad "uninstall removes the skill directory" "directory still exists"
+
 echo "bad input and --help, one case per publish script"
 run_in "$PROJ" "$PUBLISH/prepare-plugin.sh" "$TMP/no-such-manifest.json"
 check "prepare-plugin: missing manifest exits non-zero" nonzero "" 'manifest file not found'

@@ -7,6 +7,7 @@ set -eu
 DRY_RUN=false
 INSTALL_LEVEL="user"  # user or project
 UNINSTALL=false
+FORCE=false
 
 usage() {
   cat <<'EOF'
@@ -19,6 +20,7 @@ Options:
   --user-level         Install to ~/.claude/ (default)
   --project-level      Install to ./.claude/ (current project only)
   --uninstall          Remove the plugin's installed files
+  --force              Replace existing skills during install
   -h, --help           Show this help
 
 Examples:
@@ -38,6 +40,7 @@ while [[ $# -gt 0 ]]; do
     --user-level)     INSTALL_LEVEL="user"; shift ;;
     --project-level)  INSTALL_LEVEL="project"; shift ;;
     --uninstall)      UNINSTALL=true; shift ;;
+    --force)          FORCE=true; shift ;;
     -h|--help)        usage ;;
     -*)               echo "Error: Unknown option: $1" >&2; exit 1 ;;
     *)                PLUGIN_DIR="$1"; shift ;;
@@ -100,12 +103,27 @@ WARNINGS=0
 # --- Install/uninstall skills ---
 if [[ -d "$PLUGIN_DIR/skills" ]]; then
   echo "--- Skills ---"
+  SKILL_RSYNC_ARGS=(-a --delete --exclude='.DS_Store' --exclude='/.installed-by')
+  if $FORCE; then
+    SKILL_RSYNC_ARGS+=(-I)
+  fi
   while IFS= read -r skill_dir; do
     SKILL_NAME=$(basename "$skill_dir")
     SKILL_DST="$TARGET_DIR/skills/$SKILL_NAME"
+    SKILL_RECEIPT="$SKILL_DST/.installed-by"
+    SKILL_EXISTS=false
+    SKILL_OWNED=false
+    if [[ -e "$SKILL_DST" || -L "$SKILL_DST" ]]; then
+      SKILL_EXISTS=true
+    fi
+    if [[ -d "$SKILL_DST" && ! -L "$SKILL_DST" && -f "$SKILL_RECEIPT" \
+        && ! -L "$SKILL_RECEIPT" && -r "$SKILL_RECEIPT" \
+        && "$(cat "$SKILL_RECEIPT")" == "$PLUGIN_NAME" ]]; then
+      SKILL_OWNED=true
+    fi
 
     if $UNINSTALL; then
-      if [[ -d "$SKILL_DST" ]]; then
+      if $SKILL_OWNED; then
         if $DRY_RUN; then
           echo "  WOULD REMOVE  skills/$SKILL_NAME/"
         else
@@ -114,19 +132,37 @@ if [[ -d "$PLUGIN_DIR/skills" ]]; then
         fi
         INSTALLED=$((INSTALLED + 1))
       else
-        echo "  SKIP  skills/$SKILL_NAME/ (not installed)"
+        if $SKILL_EXISTS; then
+          echo "  SKIP  skills/$SKILL_NAME/ (not installed by $PLUGIN_NAME)"
+        else
+          echo "  SKIP  skills/$SKILL_NAME/ (not installed)"
+        fi
         SKIPPED=$((SKIPPED + 1))
       fi
     else
-      if [[ -d "$SKILL_DST" ]]; then
+      if $SKILL_EXISTS; then
+        if ! $SKILL_OWNED && ! $FORCE; then
+          echo "  SKIP skills/$SKILL_NAME/ (not installed by $PLUGIN_NAME; use --force to replace)"
+          if [[ -d "$SKILL_DST" && ! -L "$SKILL_DST" && ! -e "$SKILL_RECEIPT" && ! -L "$SKILL_RECEIPT" ]]; then
+            echo "        Skills installed before receipts were introduced are skipped unless you use --force."
+          fi
+          SKIPPED=$((SKIPPED + 1))
+          continue
+        fi
         echo "  WARN  skills/$SKILL_NAME/ already exists (overwriting)"
         WARNINGS=$((WARNINGS + 1))
       fi
       if $DRY_RUN; then
         echo "  WOULD INSTALL  skills/$SKILL_NAME/"
       else
+        if $SKILL_EXISTS && [[ ! -d "$SKILL_DST" || -L "$SKILL_DST" ]]; then
+          rm -f "$SKILL_DST"
+        fi
         mkdir -p "$SKILL_DST"
-        rsync -a --delete --exclude='.DS_Store' "$skill_dir/" "$SKILL_DST/"
+        rsync "${SKILL_RSYNC_ARGS[@]}" "$skill_dir/" "$SKILL_DST/"
+        # Record ownership only after the skill has been copied.
+        rm -rf "$SKILL_RECEIPT"
+        printf '%s\n' "$PLUGIN_NAME" > "$SKILL_RECEIPT"
         # Preserve execute permissions on scripts
         find "$SKILL_DST" -name '*.sh' -exec chmod +x {} \; 2>/dev/null || true
         echo "  INSTALLED  skills/$SKILL_NAME/"
@@ -227,9 +263,9 @@ fi
 # --- Summary ---
 echo ""
 if $UNINSTALL; then
-  echo "Uninstall summary: $INSTALLED removed, $SKIPPED not found"
+  echo "Uninstall summary: $INSTALLED removed, $SKIPPED skipped"
 else
-  echo "Install summary: $INSTALLED installed, $WARNINGS warning(s)"
+  echo "Install summary: $INSTALLED installed, $SKIPPED skipped, $WARNINGS warning(s)"
 fi
 
 if $DRY_RUN; then
