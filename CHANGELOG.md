@@ -10,6 +10,7 @@ Format: Monorepo-level events only. For per-skill change details, see `plugins/<
 ### Security
 
 - **review 1.7.0: one locked-down way to start Gemini, and no review file written when the file itself is a symlink (#363, #373).** New `gemini-launch.sh` is the only place that starts `gemini` for a review. It runs Gemini with a minimal environment and your own Gemini hooks turned off, and stops when the bundled policy or settings bytes differ from their pinned SHA-256 values. New `safe_write.py` refuses to write the local report, the fallback audit file or `.gitignore` when the file itself is a symlink or not a regular file (parent folders are not checked). See `plugins/review/CHANGELOG.md`.
+- **github-board: small hardening items (#378).** prune-branches deletes a finished hotfix or release branch only when a merged PR from this repo has its exact tip. Config and cache files are written mode 600. A PR body full of unclosed `<!--` no longer takes seconds to read. `gh api` gets ids with `-f`, and every `-F` value is checked as a number first. github-board 1.8.1.
 
 ## [4.5.0] - 2026-11-28
 

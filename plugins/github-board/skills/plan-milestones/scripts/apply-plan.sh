@@ -477,6 +477,10 @@ while IFS= read -r row; do
     echo "  #$num -> $target: FAILED — milestone $target was not created (see above)" >&2
     fail "#$num"
     continue
+  elif ! [[ "$msnum" =~ ^[0-9]+$ ]]; then
+    echo "  #$num -> $target: FAILED — milestone $target has a number that is not numeric ($msnum)" >&2
+    fail "#$num"
+    continue
   fi
   # Unlike `gh issue edit --milestone`, REST by number can assign a closed milestone.
   # The reply's milestone number must be the one sent. On an HTTP error gh prints the
