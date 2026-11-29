@@ -2,6 +2,12 @@
 
 All notable changes to the **skill-kit** plugin are documented here.
 
+## [1.4.1] - 2026-11-29
+
+### Security
+
+- `publish` 1.4.1: the workflow templates grant `contents: read`, pin checkout by SHA and do not persist credentials. `apply-branch-protection.sh` requires the checks each layout reports, never changes an existing ruleset without `--replace`, exits non-zero on any failed `gh` call and skips archived repos. Printed install snippets clone into `mktemp -d` (#374, #376).
+
 ## [1.4.0] - 2026-11-28
 
 ### Security

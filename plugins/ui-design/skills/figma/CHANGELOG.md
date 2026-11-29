@@ -2,6 +2,12 @@
 
 All notable changes to the **figma** skill (was `figma-ui-designer`) are documented here.
 
+## [1.0.5] - 2026-11-29
+
+### Security
+
+- Workflow C writes `tokens.html` into a directory made by `mktemp -d`, not `/tmp/tokens.html` (#376).
+
 ## [1.0.4] - 2026-11-28
 
 ### Security

@@ -2,6 +2,12 @@
 
 All notable changes to the **github-board** plugin are documented here.
 
+## [1.8.2] - 2026-11-29
+
+### Security
+
+- `promote-shipped` 2.1.6: temp files go in a fresh `mktemp -d` run directory, not fixed `/tmp/release-board-*.json` names (#376).
+
 ## [1.8.1] - 2026-11-28
 
 ### Security
