@@ -31,7 +31,10 @@ if args[:2] == ["pr", "view"]:
     if "author" in args:
         sys.stdout.write(os.environ.get("STUB_PR_LOGIN", "") + "\n")
     elif args[3:] == ["--json", "commits"]:
-        sys.stdout.write(os.environ.get("STUB_COMMITS_" + args[2], ""))
+        out = os.environ.get("STUB_COMMITS_" + args[2], "")
+        if os.environ.get("CLICOLOR_FORCE") or os.environ.get("GH_FORCE_TTY"):
+            out = "\x1b[1;37m" + out + "\x1b[m"
+        sys.stdout.write(out)
     elif args[3:] == ["--json", "headRefOid,baseRefName", "--jq", "[.headRefOid, .baseRefName] | @tsv"]:
         sys.stdout.write(os.environ.get("STUB_HEAD", "") + "\t" + os.environ.get("STUB_BASE", "main") + "\n")
     else:
@@ -249,10 +252,31 @@ class AuthorPrTests(Base):
 
         self.assertGitAuthorCases(run_with_authors)
 
+    def test_forced_color_env_does_not_break_trusted_pr(self):
+        for var in ("CLICOLOR_FORCE", "GH_FORCE_TTY"):
+            with self.subTest(var=var):
+                self.assertResult(self.pr(**{var: "1"}), 0, "TRUST=self")
+
+    def test_foreign_author_on_middle_or_last_of_three_commits(self):
+        self.write("change", "third\n")
+        self.commit("third PR commit")
+        head = self.head()
+        mid = self.git("rev-parse", "HEAD~1").stdout.strip()
+        first = self.first
+        for logins in (("alice", "mallory", "alice"), ("alice", "alice", "mallory"),
+                       ("mallory", "alice", "alice")):
+            with self.subTest(logins=logins):
+                rows = commits_json((first, [logins[0]]), (mid, [logins[1]]),
+                                    (head, [logins[2]]))
+                self.assertOther(self.pr(STUB_COMMITS_7=rows), "foreign-commit-author")
+        ok = commits_json((first, ["alice"]), (mid, ["alice"]), (head, ["alice"]))
+        self.assertResult(self.pr(STUB_COMMITS_7=ok), 0, "TRUST=self")
+
     def test_malformed_commit_responses_are_untrusted(self):
         head = self.head()
         head_row = {"oid": head, "authors": [{"login": "alice"}]}
-        for raw in ("", "not json", "[]", "{}", '{"commits": {}}', '{"commits": []}',
+        for raw in ("", "not json", "[]", "{}", '{"commits": {}}',
+                    '{"commits": {"x": 1}}', "[" * 100000, '{"commits": []}',
                     '{"commits": ["x"]}', json.dumps({"commits": ["x", head_row]}),
                     json.dumps({"commits": [head_row], "invalid": float("nan")}),
                     commits_json((head, [123])), commits_json((123, ["alice"])),
@@ -260,6 +284,7 @@ class AuthorPrTests(Base):
             with self.subTest(raw=raw):
                 self.assertOther(self.pr(STUB_COMMITS_7=raw), "foreign-commit-author")
         for commit in ({"oid": head}, {"oid": head, "authors": {}},
+                       {"oid": head, "authors": {"login": "alice"}},
                        {"oid": head, "authors": ["alice"]}, {"oid": head, "authors": [{}]},
                        {"authors": [{"login": "alice"}]}):
             with self.subTest(commit=commit):
@@ -359,6 +384,19 @@ class AuthorLocalTests(Base):
             return self.loc(STUB_PULLS="7\talice\n", STUB_COMMITS_7=commits_json((head, authors)))
 
         self.assertGitAuthorCases(run_with_authors)
+
+    def test_10f_second_pr_foreign_author_and_trusted_variant(self):
+        head = self.head()
+        pulls = "7\talice\n8\talice\n"
+        clean = commits_json((head, ["alice"]))
+        for authors in (["mallory", "alice"],):
+            with self.subTest(authors=authors):
+                p = self.loc(STUB_PULLS=pulls, STUB_COMMITS_7=clean,
+                             STUB_COMMITS_8=commits_json((head, authors)))
+                self.assertOther(p, "foreign-commit-author")
+        p = self.loc(STUB_PULLS=pulls, STUB_COMMITS_7=clean,
+                     STUB_COMMITS_8=commits_json((head, ["alice", "claude"])))
+        self.assertResult(p, 0, "TRUST=self")
 
     def test_10e_commits_gh_failure(self):
         p = self.loc(STUB_PULLS="7\talice\n8\talice\n", STUB_COMMITS_8=commits_json((self.head(), ["alice"])),

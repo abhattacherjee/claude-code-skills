@@ -37,11 +37,17 @@ class CmdError(Exception):
     """A gh or git call failed, timed out or could not start."""
 
 
+def gh_env():
+    """Environment for gh: forced color wraps --json output in ANSI escapes."""
+    return {k: v for k, v in os.environ.items()
+            if k not in ("CLICOLOR_FORCE", "GH_FORCE_TTY")}
+
+
 def run(argv):
     """Run an argument list (never a shell); return stdout text or raise."""
     try:
         p = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                           timeout=TIMEOUT)
+                           timeout=TIMEOUT, env=gh_env())
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         raise CmdError("%s: %s" % (argv[0], exc))
     if p.returncode != 0:
@@ -52,7 +58,7 @@ def run(argv):
 def run_bytes(argv):
     try:
         p = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                           timeout=TIMEOUT)
+                           timeout=TIMEOUT, env=gh_env())
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         raise CmdError("%s: %s" % (argv[0], exc))
     if p.returncode != 0:

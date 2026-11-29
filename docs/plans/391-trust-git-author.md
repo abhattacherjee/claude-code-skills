@@ -54,7 +54,8 @@ Delegate: claude — a few lines of prose across three docs; wording needs judgm
 - **Date boundaries:** none; no dates are read.
 - **Doc counts:** no numbers added to docs.
 - **Broken Markdown:** CHANGELOG entries go inside the `[Unreleased]` block; markdownlint in preflight.
-- **Unrelated changes:** only the five files above plus this plan; test `07f`/`10d` change meaning
+- **Unrelated changes:** only the files named in Tasks 1 and 2, the root `CHANGELOG.md` (the repo's
+  changelog hook requires it) and this plan; test `07f`/`10d` change meaning
   (`alice,mallory` is now trusted) and are rewritten, named in the self-check.
 - **Inputs:** `gh pr view --json commits` (GitHub is the source of truth for logins) and local git
   for the range. A stale or missing copy: `gh` failure and empty list tests.
