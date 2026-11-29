@@ -54,10 +54,16 @@ def _fake_ssh(tmp_path, monkeypatch):
     gitconfig.write_text("")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    # Config a parent git or shell passes through the environment does not reach a test either.
+    for name in ("GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"):
+        monkeypatch.delenv(name, raising=False)
     # Allowlist: only file and ssh (the fake one) can run.
     monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file:ssh")
     # Backstop if the allowlist were removed: an https attempt dies at once on a dead proxy.
     for name in ("http_proxy", "https_proxy", "HTTPS_PROXY", "ALL_PROXY"):
         monkeypatch.setenv(name, DEAD_PROXY)
+    # An inherited proxy exclusion (NO_PROXY=github.com) would send it past the dead proxy.
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
     monkeypatch.setenv("FAKE_SSH_BARE", str(tmp_path / "origin.git"))

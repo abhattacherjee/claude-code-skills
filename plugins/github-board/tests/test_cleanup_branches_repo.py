@@ -266,7 +266,10 @@ def test_the_fixture_isolates_git_from_user_and_system_config(tmp_path):
     assert listed.stdout == "", listed.stdout  # the fixture wrote an empty file
     origins = subprocess.run(["git", "config", "--list", "--show-origin"], cwd=repo,
                              capture_output=True, text=True, check=True).stdout.splitlines()
+    assert any("remote.origin.url=" in line for line in origins), origins  # not an empty listing
     assert all(line.startswith("file:.git/config") for line in origins), origins
+    for name in ("GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "NO_PROXY", "no_proxy"):
+        assert name not in os.environ, name
 
 
 def _flag(call, name):
