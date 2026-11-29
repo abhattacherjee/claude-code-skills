@@ -49,12 +49,13 @@ while [[ $# -gt 0 ]]; do
     --push)         PUSH=true; shift ;;
     -h|--help)      usage ;;
     -*)             echo "Error: Unknown option: $1" >&2; exit 1 ;;
-    *)              SKILL_ARGS+=("$1"); shift ;;
+    *)              require_safe_name "skill name" "$1"; SKILL_ARGS+=("$1"); shift ;;
   esac
 done
 
 # --- Resolve GitHub user (via shared _lib.sh) ---
 resolve_github_user
+require_safe_name "GitHub username" "$GITHUB_USER"
 
 echo "GitHub user: $GITHUB_USER"
 echo "Source:      $SKILLS_HOME"
@@ -65,12 +66,14 @@ echo ""
 # --- Determine skills to sync ---
 SKILLS=()
 if $SYNC_ALL; then
-  while IFS= read -r dir; do
-    name=$(basename "$dir")
-    if [[ -d "$dir/.git" ]] && [[ -f "$dir/SKILL.md" ]]; then
+  # Keep each directory name intact until it has been checked.
+  while IFS= read -r -d '' dir; do
+    if [[ -d "$dir/.git" && -f "$dir/SKILL.md" ]]; then
+      name=${dir##*/}
+      require_safe_name "skill name" "$name"
       SKILLS+=("$name")
     fi
-  done < <(find "$SKILLS_HOME" -maxdepth 1 -mindepth 1 -type d | sort)
+  done < <(find "$SKILLS_HOME" -maxdepth 1 -mindepth 1 -type d -print0 | sort -z)
 elif [[ ${#SKILL_ARGS[@]} -gt 0 ]]; then
   SKILLS=("${SKILL_ARGS[@]}")
 else
@@ -269,28 +272,7 @@ for SKILL_NAME in "${SKILLS[@]}"; do
 
   # --- CONTRIBUTING.md (individual repo variant from template) ---
   if [[ -f "$TEMPLATE_DIR/CONTRIBUTING-template.md" ]]; then
-    SCOPE_TMP=$(mktemp)
-    cat > "$SCOPE_TMP" <<'SCOPE_EOF'
-### Improving this skill
-
-- Edit `SKILL.md` to improve the skill's instructions or metadata
-- Add or improve scripts in `scripts/`
-- Add or update reference material in `references/`
-- Fix bugs or improve documentation
-SCOPE_EOF
-
-    CONTRIBUTING_TMP=$(mktemp)
-    sed "s|{{REPO_NAME}}|$SKILL_NAME|g; s|{{GITHUB_USER}}|$GITHUB_USER|g; s|{{VALIDATE_COMMAND}}|scripts/validate-skill.sh .|g" \
-      "$TEMPLATE_DIR/CONTRIBUTING-template.md" > "$CONTRIBUTING_TMP"
-    awk -v scopefile="$SCOPE_TMP" '{
-      if ($0 ~ /\{\{CONTRIBUTING_SCOPE\}\}/) {
-        while ((getline line < scopefile) > 0) print line
-        close(scopefile)
-      } else print
-    }' "$CONTRIBUTING_TMP" > "$CONTRIBUTING_TMP.out"
-    mv "$CONTRIBUTING_TMP.out" "$CONTRIBUTING_TMP"
-    CONTRIBUTING_CONTENT=$(cat "$CONTRIBUTING_TMP")
-    rm -f "$SCOPE_TMP" "$CONTRIBUTING_TMP"
+    CONTRIBUTING_CONTENT=$(render_individual_contributing "$TEMPLATE_DIR/CONTRIBUTING-template.md" "$SKILL_NAME" "$GITHUB_USER")
 
     if $DRY_RUN; then
       echo "  WOULD UPDATE  CONTRIBUTING.md"

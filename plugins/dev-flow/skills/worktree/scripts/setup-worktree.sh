@@ -5,9 +5,10 @@ set -eu
 #
 # Usage:
 #   setup-worktree.sh list                          # List existing worktrees + feature branches
-#   setup-worktree.sh create <branch>               # Create worktree for existing branch
-#   setup-worktree.sh create --new <branch-name>    # Create new branch + worktree
+#   setup-worktree.sh create <branch> [--install]   # Create worktree for existing branch
+#   setup-worktree.sh create --new <branch-name> [--install]  # Create new branch + worktree
 #   setup-worktree.sh remove <branch> [--force]     # Remove a worktree
+#   setup-worktree.sh install <branch>              # Install dependencies in a worktree
 #   setup-worktree.sh --help
 
 SCRIPT_NAME="$(basename "$0")"
@@ -35,7 +36,8 @@ Commands:
 
 Options:
   --help, -h                    Show this help message
-  --no-install                  Skip npm install after creating worktree
+  --install                     Run npm install after creating a worktree (default: skip)
+  --no-install                  Accepted for compatibility and has no effect
 
 The worktree goes in a sibling directory, <repo>--<branch without feature/, / as ->.
 Worktrees are found by branch (git worktree list), not by directory name. create
@@ -47,7 +49,8 @@ package.json and no node_modules. If any install fails, the command exits 1.
 Examples:
   $SCRIPT_NAME list
   $SCRIPT_NAME create feature/story-10.11-view-consistency
-  $SCRIPT_NAME create --new story-10.12-new-feature
+  $SCRIPT_NAME create --new story-10.12-new-feature --install
+  $SCRIPT_NAME install feature/story-10.11-view-consistency
   $SCRIPT_NAME remove feature/story-10.11-view-consistency
 EOF
   exit 0
@@ -158,7 +161,7 @@ cmd_create() {
   get_repo_info
 
   local new_branch=false
-  local skip_install=false
+  local install=false
   local branch=""
 
   while [ $# -gt 0 ]; do
@@ -167,8 +170,11 @@ cmd_create() {
         new_branch=true
         shift
         ;;
+      --install)
+        install=true
+        shift
+        ;;
       --no-install)
-        skip_install=true
         shift
         ;;
       *)
@@ -180,7 +186,7 @@ cmd_create() {
 
   if [ -z "$branch" ]; then
     echo "ERROR: Branch name required" >&2
-    echo "Usage: $SCRIPT_NAME create [--new] <branch-name>" >&2
+    echo "Usage: $SCRIPT_NAME create [--new] <branch-name> [--install]" >&2
     exit 1
   fi
 
@@ -241,11 +247,13 @@ cmd_create() {
   echo ""
   echo "Worktree created: $wt_dir"
 
-  # Install dependencies if needed
   local install_ok=true
-  if ! $skip_install; then
-    echo ""
+  echo ""
+  if $install; then
     install_deps "$wt_dir" "$branch" || install_ok=false
+  else
+    echo "To install dependencies later:"
+    printf '  cd %q && %q install %q\n' "$REPO_ROOT" "$SCRIPT_PATH" "$branch"
   fi
 
   echo ""
@@ -287,7 +295,11 @@ install_deps() {
       [ "$name" = node_modules ] && continue
     fi
     if [ -f "$dir/package.json" ] && [ ! -d "$dir/node_modules" ]; then
-      echo "Installing dependencies in $name..."
+      if [ "$name" = "." ]; then
+        echo "Installing dependencies in the worktree root..."
+      else
+        echo "Installing dependencies in $name..."
+      fi
       if (cd "$dir" && npm install --silent); then
         installed=$((installed + 1))
       else

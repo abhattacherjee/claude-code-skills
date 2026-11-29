@@ -78,6 +78,8 @@ if [[ -z "$SKILL_NAME" ]]; then
   echo "Error: could not extract 'name' from SKILL.md frontmatter" >&2
   exit 1
 fi
+require_safe_name "SKILL.md frontmatter name" "$SKILL_NAME"
+require_safe_name "GitHub username" "$GITHUB_USER"
 
 if [[ -z "$VERSION" ]]; then
   VERSION="1.0.0"
@@ -256,28 +258,7 @@ write_file "$SKILL_DIR/README.md" "$README_CONTENT" "README.md"
 
 # --- 5. CONTRIBUTING.md (from template) ---
 if [[ -f "$TEMPLATE_DIR/CONTRIBUTING-template.md" ]]; then
-  SCOPE_TMP=$(mktemp)
-  cat > "$SCOPE_TMP" <<'SCOPE_EOF'
-### Improving this skill
-
-- Edit `SKILL.md` to improve the skill's instructions or metadata
-- Add or improve scripts in `scripts/`
-- Add or update reference material in `references/`
-- Fix bugs or improve documentation
-SCOPE_EOF
-
-  CONTRIBUTING_TMP=$(mktemp)
-  sed "s|{{REPO_NAME}}|$SKILL_NAME|g; s|{{GITHUB_USER}}|$GITHUB_USER|g; s|{{VALIDATE_COMMAND}}|scripts/validate-skill.sh .|g" \
-    "$TEMPLATE_DIR/CONTRIBUTING-template.md" > "$CONTRIBUTING_TMP"
-  awk -v scopefile="$SCOPE_TMP" '{
-    if ($0 ~ /\{\{CONTRIBUTING_SCOPE\}\}/) {
-      while ((getline line < scopefile) > 0) print line
-      close(scopefile)
-    } else print
-  }' "$CONTRIBUTING_TMP" > "$CONTRIBUTING_TMP.out"
-  mv "$CONTRIBUTING_TMP.out" "$CONTRIBUTING_TMP"
-  CONTRIBUTING_CONTENT=$(cat "$CONTRIBUTING_TMP")
-  rm -f "$SCOPE_TMP" "$CONTRIBUTING_TMP"
+  CONTRIBUTING_CONTENT=$(render_individual_contributing "$TEMPLATE_DIR/CONTRIBUTING-template.md" "$SKILL_NAME" "$GITHUB_USER")
   write_file "$SKILL_DIR/CONTRIBUTING.md" "$CONTRIBUTING_CONTENT" "CONTRIBUTING.md"
 fi
 
