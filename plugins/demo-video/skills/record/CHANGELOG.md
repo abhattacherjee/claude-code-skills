@@ -2,6 +2,14 @@
 
 All notable changes to the **record** skill (was `smart-screen-recorder`) are documented here.
 
+## [1.2.0] - 2026-11-28
+
+### Changed
+
+- `install-deps.sh` only checks unless given `--install`. When something is missing it prints a `Would install:` list and exits 3. With `--install` it installs `pyobjc-framework-Quartz==13.0`, `opencv-python==4.14.0.94` and `numpy==2.5.4` in one `python3 -m pip install --only-binary :all:` call with a constraints file, and ffmpeg with Homebrew (#371).
+- `install-deps.sh` needs Python 3.12 or newer and says so before it checks anything (#371).
+- The "Missing:" hints in the Python scripts point at `install-deps.sh` instead of an unpinned `pip3 install` (#371).
+
 ## [1.1.0] - 2026-11-28
 
 ### Changed

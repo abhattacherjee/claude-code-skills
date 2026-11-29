@@ -2,6 +2,22 @@
 
 All notable changes to the **produce** skill (was `product-video-creation`) are documented here.
 
+## [1.2.0] - 2026-11-28
+
+### Added
+
+- `fetch-music.sh --url-file <file> --out <path>` downloads the chosen track. It takes one https URL from a file, checks its host against an allow-list, follows redirects only over https, and re-checks the host it ends at (#366).
+
+### Changed
+
+- `scaffold-project.sh` runs `npm install` only with `--install`. Without it the files are written, a `Would install:` line is printed and the exit code is 0. `--skip-install` is still accepted (#371).
+- `capture-screenshots.sh` and `generate-voiceover.sh` install `playwright@1.65.1` or `openai@7.57.0` only with `--install`, with npm scripts off. Without it a missing package exits 3 (#371).
+
+### Security
+
+- `lucide-react` is pinned to 1.72.0 (was `latest`). The Chromium download uses `npx --no-install`, so it cannot fetch another playwright (#371).
+- The music curator returns `downloadUrl`, not a `curl` command built from page text. The narrator puts text and delivery style in a JSON file and runs `generate-voiceover.sh`; it no longer shows `say "..."` or `--instructions "..."` (#366).
+
 ## [1.1.0] - 2026-11-28
 
 ### Changed
