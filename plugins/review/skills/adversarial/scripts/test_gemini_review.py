@@ -13,6 +13,9 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import launch_guard  # noqa: E402
+
 SCRIPT = HERE / "gemini-review.sh"
 LAUNCHER = HERE / "gemini-launch.sh"
 FAKE_AWS = "AKIA" + "EXAMPLEEXAMPLE12"
@@ -795,13 +798,9 @@ class LauncherTests(unittest.TestCase):
         seen = argv_log.read_text() if argv_log.exists() else ""
         for secret in (key1, key2, pw):
             self.assertNotIn(secret, seen)
-        # X-014: the PATH stub misses `/usr/bin/env -i NAME=value`. The old launcher's
-        # form was an exec of env; no code line of the launcher may name `env` as a command.
-        for line in LAUNCHER.read_text().replace("\\\n", " ").splitlines():
-            if line.lstrip().startswith("#"):
-                continue
-            with self.subTest(line=line):
-                self.assertNotRegex(line, r"(?:^|[\s;&|(/])env(?:\s|$)")
+        # X-014: the PATH stub misses `/usr/bin/env -i NAME=value`, quoted or after `exec`.
+        # The shared shell-token check finds an `env` command word anywhere in the launcher.
+        self.assertEqual([h for h in LaunchGuardTests.real_hits() if h[3] == "env"], [])
 
     def test_a_read_only_exported_variable_stops_the_launcher_and_the_stub_never_runs(self):
         # X-013: `unset` cannot remove a read-only variable, so it would reach gemini.
@@ -946,92 +945,136 @@ class LauncherTests(unittest.TestCase):
         proc.communicate(timeout=30)
         self.assertEqual(proc.returncode, 125)
 
-    def test_the_launcher_is_the_only_place_that_starts_gemini(self):
+    def test_no_other_script_names_the_admin_policy_flag(self):
         for path in sorted(HERE.glob("*.sh")):
             if path.name in ("gemini-launch.sh", "run-tests.sh"):
                 continue
             with self.subTest(script=path.name):
-                text = path.read_text()
-                self.assertNotRegex(text, r"(?m)^\s*gemini --approval-mode")
-                self.assertNotIn("--admin-policy", text)
+                self.assertNotIn("--admin-policy", path.read_text())
 
-    # `gemini` as a command word in any position: line start, or after ; & | ( { ` $( or a
-    # keyword (exec, command, then, do, else, if, while, until, time, !), optionally after
-    # NAME=value words. Not `gemini-launch.sh` (a name character follows), not
-    # `command -v gemini` (an option sits between), not the `gemini --version` probe.
-    _KW = r"[ \t]*(?:(?:exec|command|then|do|else|if|while|until|time|!)[ \t]+)*(?:[A-Za-z_]\w*=\S*[ \t]+)*"
-    _WORD = r"gemini(?![\w./-])(?![ \t]+--version\b)"
-    # What may follow a piped `gemini`: the end of the line, a redirect, a separator, a
-    # closing paren, an option, or a pipe into a filter. `codex | gemini | claude-only` is not.
-    _PIPE_END = (r"(?=[ \t]*(?:$|[;&<>)-]|\|[ \t]*(?:jq|tee|python3?|grep|sed|awk|cat|head|tail|tr|wc|sort)\b))")
-    DIRECT_GEMINI = re.compile(
-        # line start, ; & && || ` {: not a bare `gemini)` (a case pattern)
-        r"(?m)(?:(?:^|[;&`{]|\|\|)" + _KW + _WORD + r"(?![ \t]*\)))"
-        # a pipe, spaced or not (`cat f | gemini`, `cat f |gemini`, inside $( ) too). Not the
-        # alternation `codex|gemini`, `claude | gemini | codex` or `auto|codex|gemini)`.
-        r"|(?:(?<!codex)(?<!claude)(?<!auto)(?<!\|)\|(?!\|)" + _KW + _WORD + _PIPE_END + ")"
-        # ( or $(: a command, not prose such as `(gemini not installed`
-        r"|(?:\$?\(" + _KW + _WORD + r"(?=[ \t]*(?:$|[);&|<>-])))")
+
+class LaunchGuardTests(unittest.TestCase):
+    """X-005, X-006, X-014, X-015: one shell-token check (launch_guard.py) finds a `gemini`
+    launch outside gemini-launch.sh, and an `env` launch anywhere in it, in every `.sh`
+    file and every fenced block of every `.md` file under plugins/review."""
+
+    PLUGIN = HERE.parents[2]
+    SH = "skills/adversarial/scripts/sink.sh"
+    MD = "skills/deep/SKILL.md"
 
     @classmethod
-    def direct_gemini_scripts(cls, directory):
-        """(files read, [(name, line)] that run gemini) over the *.sh files in `directory`
-        except gemini-launch.sh itself and run-tests.sh."""
-        read, hits = 0, []
-        for path in sorted(Path(directory).glob("*.sh")):
-            if path.name in ("gemini-launch.sh", "run-tests.sh"):
-                continue
-            read += 1
-            for line in path.read_text().splitlines():
-                if line.lstrip().startswith("#"):
-                    continue
-                if cls.DIRECT_GEMINI.search(line):
-                    hits.append((path.name, line))
-        return read, hits
+    def real_hits(cls):
+        return launch_guard.find_launches(cls.PLUGIN)[2]
 
-    def test_no_script_runs_a_gemini_command_of_its_own(self):
-        # X-005, X-015: a direct launch, with or without options or policy flags, and a
-        # bare piped `gemini`, must be caught in every script.
-        read, hits = self.direct_gemini_scripts(HERE)
-        self.assertGreaterEqual(read, 3, "the walk read no scripts")
+    def tree(self, rel, text):
+        """A temp plugin tree with the real launcher plus one extra file `rel` holding `text`."""
+        root = Path(tempfile.mkdtemp(prefix="launch-guard-"))
+        self.addCleanup(shutil.rmtree, str(root), True)
+        launcher = root / launch_guard.LAUNCHER
+        launcher.parent.mkdir(parents=True)
+        shutil.copy(str(LAUNCHER), str(launcher))
+        extra = root / rel
+        extra.parent.mkdir(parents=True, exist_ok=True)
+        extra.write_text(text)
+        return root
+
+    def hits(self, rel, text):
+        return launch_guard.find_launches(self.tree(rel, text))[2]
+
+    def test_the_real_tree_has_no_launch_outside_the_launcher_and_the_walk_read_files(self):
+        sh, md, hits = launch_guard.find_launches(self.PLUGIN)
+        self.assertGreaterEqual(sh, 5, "the walk read almost no .sh files")
+        self.assertGreaterEqual(md, 5, "the walk read almost no .md files with a fence")
         self.assertEqual(hits, [])
 
-    PLANTED = ("cat prompt.txt | gemini", "gemini", "  gemini < prompt.txt", "gemini -m m -p go < in.txt",
-               "x=$(gemini -p go)", "cd /tmp && gemini", "false || gemini", "do_it; gemini", "exec gemini",
-               "(gemini)", "if true; then gemini; fi", "`gemini`", "KEY=1 gemini -p go", "{ gemini; }",
-               "cat prompt.txt |gemini")
+    def test_the_launcher_may_start_gemini_but_not_env(self):
+        root = self.tree("x.md", "")
+        self.assertEqual(launch_guard.find_launches(root)[2], [])
+        with open(str(root / launch_guard.LAUNCHER), "a") as fh:
+            fh.write("\ngemini -p go\n")
+        self.assertEqual(launch_guard.find_launches(root)[2], [])
+        with open(str(root / launch_guard.LAUNCHER), "a") as fh:
+            fh.write('\n"/usr/bin/env" -i A=b python3 x\n')
+        self.assertEqual([h[3] for h in launch_guard.find_launches(root)[2]], ["env"])
 
-    def test_the_direct_launch_check_catches_every_planted_form_in_a_script_copy(self):
-        for line in self.PLANTED:
+    SCRIPT_LINES = ('"gemini" -p go < in.txt', "cat prompt.txt | gemini | less", "x=$(gemini -o json)",
+                    'x="$(gemini -o json)"', "FOO=1 gemini -p p", "command gemini -p p", "exec gemini -p p",
+                    "cat prompt.txt | gemini", "cat prompt.txt |gemini", "gemini", "cd /tmp && gemini",
+                    "false || gemini", "do_it; gemini", "(gemini)", "if true; then gemini; fi", "{ gemini; }",
+                    "`gemini -p p`", "sudo nohup gemini -p p", "/opt/bin/gemini -p p", "bash -c 'gemini -p p'",
+                    "echo hi \\\n  | gemini -p p", "cat <<EOF\n$(gemini -p p)\nEOF", "bash <<EOF\ngemini -p p\nEOF",
+                    "codex | gemini")
+
+    def test_a_planted_gemini_launch_in_a_script_is_reported(self):
+        for line in self.SCRIPT_LINES:
             with self.subTest(line=line):
-                d = Path(tempfile.mkdtemp(prefix="gemini-guard-"))
-                self.addCleanup(shutil.rmtree, str(d), True)
-                for src in HERE.glob("*.sh"):
-                    shutil.copy(str(src), str(d / src.name))
-                with open(str(d / "sink.sh"), "a") as fh:
+                hits = self.hits(self.SH, "#!/bin/bash\n" + line + "\n")
+                self.assertEqual([(h[0], h[3]) for h in hits], [(self.SH, "gemini")])
+
+    def test_a_planted_env_launch_in_the_launcher_is_reported(self):
+        for line in ("exec /usr/bin/env -i A=b python3 x", '"/usr/bin/env" -i A=b python3 x',
+                     "env -i A=b python3 x", "x=$(env)"):
+            with self.subTest(line=line):
+                root = self.tree("x.md", "")
+                with open(str(root / launch_guard.LAUNCHER), "a") as fh:
                     fh.write("\n" + line + "\n")
-                read, hits = self.direct_gemini_scripts(d)
-                self.assertGreaterEqual(read, 3)
-                self.assertEqual(hits, [("sink.sh", line)])
+                hits = launch_guard.find_launches(root)[2]
+                self.assertEqual([(h[0], h[3]) for h in hits], [(launch_guard.LAUNCHER, "env")])
 
-    def test_the_direct_launch_check_skips_a_comment_line(self):
-        d = Path(tempfile.mkdtemp(prefix="gemini-guard-"))
-        self.addCleanup(shutil.rmtree, str(d), True)
-        (d / "x.sh").write_text("# gemini -p go\n  # cat f | gemini\ntrue\n")
-        self.assertEqual(self.direct_gemini_scripts(d), (1, []))
+    def test_a_planted_gemini_launch_in_any_fence_is_reported(self):
+        for fence, close in (("```bash", "```"), ("```", "```"), ("~~~bash", "~~~"), ("~~~", "~~~"),
+                             ("````", "````"), ("````sh", "````"), ("```text title=x", "```")):
+            for line in ("gemini -m m -p p", "cat f | gemini", '"gemini" -p go < in.txt', "x=$(gemini -o json)"):
+                with self.subTest(fence=fence, line=line):
+                    text = "prose\n\n%s\n%s\n%s\n" % (fence, line, close)
+                    hits = self.hits(self.MD, text)
+                    self.assertEqual([(h[0], h[3]) for h in hits], [(self.MD, "gemini")])
 
-    def test_the_direct_launch_check_catches_a_policy_free_launch(self):
-        for line in ("gemini -m gemini-2.5-pro -p go < in.txt", "  exec gemini -p go", "x=$(gemini -p go)",
-                     "cd /tmp && gemini -m m"):
-            with self.subTest(line=line):
-                self.assertIsNotNone(self.DIRECT_GEMINI.search(line))
-        for line in ("raw_ver=\"$(gemini --version 2>/dev/null || true)\"", "if command -v gemini >/dev/null; then",
-                     "bash \"$SCRIPT_DIR/gemini-launch.sh\" 1 a b c d m p",
-                     "echo gemini is missing", "gemini-review: error", "ensure-gemini.sh", "  gemini)",
-                     "  3  Adversary unavailable (gemini not installed, auth error)",
-                     "Usage: x [--adversary auto|codex|gemini]", "  auto|codex|gemini) ;;"):
-            with self.subTest(line=line):
-                self.assertIsNone(self.DIRECT_GEMINI.search(line))
+    def test_a_planted_launch_in_an_indented_list_fence_is_reported(self):
+        self.assertEqual(len(self.hits("a.md", "1. Step\n\n   ```bash\n   gemini -p p\n   ```\n")), 1)
+
+    def test_lookups_comments_prose_and_other_names_are_not_launches(self):
+        sh_text = "\n".join(("#!/bin/bash", "# gemini -p go", "  # cat f | gemini", "command -v gemini >/dev/null",
+                             'raw="$(gemini --version 2>/dev/null || true)"', "gemini-review.sh --diff x",
+                             'echo "a | gemini"', "echo gemini", "  gemini) ;;", "which gemini",
+                             "cat <<EOF\nthe gemini CLI (gemini) | gemini\nEOF",
+                             "cat <<'EOF'\n$(gemini -p p)\nEOF"))
+        self.assertEqual(self.hits(self.SH, sh_text + "\n"), [])
+        md_text = ("Run gemini -p go, or cat f | gemini, in prose.\n\n```bash\ncommand -v gemini\n"
+                   "# gemini -p go\ngemini-review.sh --diff x\n```\nafter the fence: cat f | gemini\n")
+        self.assertEqual(self.hits(self.MD, md_text), [])
+
+    def test_a_choice_list_in_a_fence_is_not_a_pipe_but_a_piped_prompt_is(self):
+        # Docs show `codex | gemini | claude-only` and `--adversary codex|gemini` as choices.
+        ok = ("```\nADVERSARY (codex | gemini | claude-only)  X\n"
+              "/review:deep --adversary codex|gemini  # force\n```\n")
+        self.assertEqual(self.hits(self.MD, ok), [])
+        self.assertEqual(len(self.hits(self.MD, "```\ncat prompt.txt | gemini\n```\n")), 1)
+
+    def test_each_codex_bypass_fails_in_a_copy_of_the_real_tree(self):
+        # X-005 quoted `"gemini" -p go < in.txt`; X-006 a `~~~bash` fence; X-014 quoted
+        # `"/usr/bin/env" -i ...`; X-015 `cat prompt.txt | gemini | less`.
+        cases = (("X-005", self.SH, '"gemini" -p go < in.txt\n', "gemini"),
+                 ("X-006", self.MD, "~~~bash\ngemini -m m -p p\n~~~\n", "gemini"),
+                 ("X-014", launch_guard.LAUNCHER, '"/usr/bin/env" -i A=b python3 x\n', "env"),
+                 ("X-015", self.SH, "cat prompt.txt | gemini | less\n", "gemini"))
+        for ident, rel, add, word in cases:
+            with self.subTest(finding=ident):
+                root = Path(tempfile.mkdtemp(prefix="launch-guard-"))
+                self.addCleanup(shutil.rmtree, str(root), True)
+                for src in list(self.PLUGIN.rglob("*.sh")) + list(self.PLUGIN.rglob("*.md")):
+                    if "__pycache__" in src.parts:
+                        continue
+                    dst = root / src.relative_to(self.PLUGIN)
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy(str(src), str(dst))
+                self.assertEqual(launch_guard.find_launches(root)[2], [])
+                target = root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with open(str(target), "a") as fh:
+                    fh.write("\n" + add)
+                hits = launch_guard.find_launches(root)[2]
+                self.assertEqual([(h[0], h[3]) for h in hits], [(rel, word)])
 
 
 class GeminiConfigNoteTests(unittest.TestCase):

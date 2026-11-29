@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,6 +17,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import codex_review as cr  # noqa: E402
+import launch_guard  # noqa: E402
 
 PLUGIN = HERE.parents[2]  # plugins/review
 SKILL = HERE.parent / "SKILL.md"
@@ -768,22 +770,6 @@ class UntrustedInputDocTests(unittest.TestCase):
         self.assertRegex(ref, r"124[^.]*marker[^.]*timed out")
         self.assertIn("process group", ref)
 
-    # Same command-word pattern as test_gemini_review.LauncherTests.DIRECT_GEMINI, for fenced
-    # doc lines: `gemini` with or without options, alone, piped, after ; && || $( or exec.
-    _KW = r"[ \t]*(?:(?:exec|command|then|do|else|if|while|until|time|!)[ \t]+)*(?:[A-Za-z_]\w*=\S*[ \t]+)*"
-    _WORD = r"gemini(?![\w./-])(?![ \t]+--version\b)"
-    # What may follow a piped `gemini`: the end of the line, a redirect, a separator, a
-    # closing paren, an option, or a pipe into a filter. `codex | gemini | claude-only` is not.
-    _PIPE_END = (r"(?=[ \t]*(?:$|[;&<>)-]|\|[ \t]*(?:jq|tee|python3?|grep|sed|awk|cat|head|tail|tr|wc|sort)\b))")
-    DIRECT_GEMINI = re.compile(
-        # line start, ; & && || ` {: not a bare `gemini)` (a case pattern)
-        r"(?m)(?:(?:^|[;&`{]|\|\|)" + _KW + _WORD + r"(?![ \t]*\)))"
-        # a pipe, spaced or not (`cat f | gemini`, `cat f |gemini`, inside $( ) too). Not the
-        # alternation `codex|gemini`, `claude | gemini | codex` or `auto|codex|gemini)`.
-        r"|(?:(?<!codex)(?<!claude)(?<!auto)(?<!\|)\|(?!\|)" + _KW + _WORD + _PIPE_END + ")"
-        # ( or $(: a command, not prose such as `(gemini not installed`
-        r"|(?:\$?\(" + _KW + _WORD + r"(?=[ \t]*(?:$|[);&|<>-])))")
-
     def review_docs(self):
         """name -> text for every review doc that may show a command (not the CHANGELOGs)."""
         docs = {}
@@ -793,45 +779,37 @@ class UntrustedInputDocTests(unittest.TestCase):
                     docs[str(path.relative_to(PLUGIN))] = path.read_text(encoding="utf-8")
         return docs
 
-    def direct_gemini_lines(self, docs):
-        """(fenced lines read, [(doc, line)] that start gemini) over name -> text."""
-        read, hits = 0, []
-        for name, text in docs.items():
-            for line in fenced_code(text).replace("\\\n", " ").splitlines():
-                read += 1
-                if self.DIRECT_GEMINI.search(line):
-                    hits.append((name, line.strip()))
-        return read, hits
-
     def test_the_docs_start_gemini_in_exactly_one_fenced_command(self):
-        # X-006, X-015: a second fenced command that runs `gemini` (with options, or a bare
-        # piped `cat prompt.txt | gemini`) passes the stdin check and the timeout check, so
-        # count every fenced command that starts Gemini: only the pinned launcher line may.
+        # X-006, X-015: the shared shell-token check (launch_guard.py, also run by
+        # test_gemini_review.LaunchGuardTests) finds a `gemini` command word in any fence of
+        # any doc, with or without options, quoted, piped or after a wrapper. Only the pinned
+        # launcher line may start Gemini.
         docs = self.review_docs()
         for needed in ("skills/deep/SKILL.md", "skills/deep/references/untrusted-input.md",
                        "skills/adversarial/SKILL.md"):
             self.assertIn(needed, docs)
-        read, hits = self.direct_gemini_lines(docs)
-        self.assertGreater(read, 50, "the walk read almost no fenced lines")
-        self.assertEqual(hits, [])
+        sh, md, hits = launch_guard.find_launches(PLUGIN)
+        self.assertGreaterEqual(md, 5, "the walk read almost no docs with a fence")
+        self.assertEqual([h for h in hits if h[0].endswith(".md")], [])
         starts = [line.strip() for text in docs.values()
                   for line in fenced_code(text).replace("\\\n", " ").splitlines() if "gemini-launch.sh" in line]
         self.assertEqual(starts, [FALLBACK_LINE])
 
-    def test_the_fenced_gemini_check_catches_every_planted_form_in_a_doc_copy(self):
-        forms = ("cat prompt.txt | gemini", "gemini", "gemini < prompt.txt", "gemini -m m -p go < in.txt",
-                 "x=$(gemini -p go)", "cd /tmp && gemini", "false || gemini", "do_it; gemini", "exec gemini",
-                 "(gemini)", "KEY=1 gemini -p go", "cat prompt.txt |gemini")
-        for line in forms:
-            with self.subTest(line=line):
-                docs = dict(self.review_docs())
-                docs["skills/deep/SKILL.md"] += "\n```bash\n%s\n```\n" % line
-                read, hits = self.direct_gemini_lines(docs)
-                self.assertEqual(hits, [("skills/deep/SKILL.md", line)])
-        for line in ("gemini --version", "command -v gemini", 'bash "$X/gemini-launch.sh" 1 a b c d m p'):
-            with self.subTest(line=line):
-                docs = {"d.md": "```bash\n%s\n```\n" % line}
-                self.assertEqual(self.direct_gemini_lines(docs), (1, []))
+    def test_a_second_fenced_gemini_command_in_a_doc_copy_is_reported(self):
+        for fence, close, line in (("```bash", "```", "cat prompt.txt | gemini"),
+                                   ("~~~bash", "~~~", "gemini -m m -p go < in.txt"),
+                                   ("```", "```", '"gemini" -p go'), ("````", "````", "x=$(gemini -p go)")):
+            with self.subTest(fence=fence, line=line):
+                root = Path(tempfile.mkdtemp(prefix="doc-guard-"))
+                self.addCleanup(shutil.rmtree, str(root), True)
+                for name, text in self.review_docs().items():
+                    dst = root / name
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_text(text, encoding="utf-8")
+                with open(str(root / "skills/deep/SKILL.md"), "a", encoding="utf-8") as fh:
+                    fh.write("\n%s\n%s\n%s\n" % (fence, line, close))
+                hits = launch_guard.find_launches(root)[2]
+                self.assertEqual([(h[0], h[3]) for h in hits], [("skills/deep/SKILL.md", "gemini")])
 
     def test_the_direct_gemini_fallback_is_the_pinned_launcher_line(self):
         step = section(self.ref, "3. Run this single Bash command", "The launcher passes")
