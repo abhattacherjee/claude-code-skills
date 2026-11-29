@@ -2077,5 +2077,24 @@ class InstallHintsArePinnedTests(unittest.TestCase):
         self.assertEqual(self.commands("npm i -g '@google/gemini-cli@0.46.0 - 0.47.0'"), ["npm i -g"])
 
 
+class SignOffEvidenceDocTests(unittest.TestCase):
+    """#388: a sign-off carries its evidence: re-check reasons, and any fired confirm-rate guard."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.skill = (DEEP / "SKILL.md").read_text(encoding="utf-8")
+        cls.tiered = (DEEP / "references" / "tiered-lane.md").read_text(encoding="utf-8")
+
+    def test_step_2_4_writes_the_guard_log(self):
+        step = norm(section(self.skill, "### Step 2.4", "### Step 2.5"))
+        self.assertIn('--json "<RUN_DIR>/report.json" --guard-log "<RUN_DIR>/guard-log.jsonl"', step)
+
+    def test_t5_puts_a_fired_guard_on_the_first_line(self):
+        t5 = norm(section(self.tiered, "### T5 Re-check and sign-off", "### T6 Fallbacks"))
+        self.assertIn("`<RUN_DIR>/guard-log.jsonl`", t5)
+        self.assertIn("never clears it", t5)
+        self.assertIn("(confirm-rate guard fired in T2: <direction> <confirm_rate> over <judged>)", t5)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -158,6 +158,11 @@ The re-check is the sign-off:
 - Clean means signed off: every finding the adversary can check is `resolved`, `unchecked=0`, and
   there are no new survivors. The final report names the sign-off model (Codex or Gemini) and the
   `FIX_SHA` it checked.
+- A fired confirm-rate guard goes on the report's first line. Step 2.4's `synthesize.py` appends a
+  line to `<RUN_DIR>/guard-log.jsonl` each time a guard fires, and never clears it, so a later T2
+  pass over a few new findings cannot hide an earlier one. When that file has a line, put
+  `(confirm-rate guard fired in T2: <direction> <confirm_rate> over <judged>)` next to the sign-off
+  on the first line, once per direction (#388).
 - New findings go back through T2 to T4, for those findings only. Then re-check the new fix range.
 - At the cap, the open items go to the user. The run is not signed off.
 - Two re-check rounds in a row that each find a defect caused by the previous fix, in the same

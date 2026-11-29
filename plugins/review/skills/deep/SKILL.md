@@ -315,7 +315,7 @@ finding gets `rejected`.
   --adversary-verdicts "<RUN_DIR>/r2-<ADVERSARY>-verdicts.json" \
   --claude-verdicts "<RUN_DIR>/r2-claude-verdicts.json" \
   --md "<RUN_DIR>/report.md" \
-  --json "<RUN_DIR>/report.json"
+  --json "<RUN_DIR>/report.json" --guard-log "<RUN_DIR>/guard-log.jsonl"
 ```
 
 **Exit 5:** a verdicts file is malformed: no `verdicts` list, an entry with no usable or unknown
