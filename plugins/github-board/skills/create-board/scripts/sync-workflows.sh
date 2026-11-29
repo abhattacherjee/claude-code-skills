@@ -62,6 +62,7 @@ done
 [ -n "$NEW_PROJECT_ID" ] || { echo "Missing --new-project-id" >&2; exit 2; }
 [ -n "$NEW_OWNER" ] || { echo "Missing --new-owner" >&2; exit 2; }
 [ -n "$NEW_NUMBER" ] || { echo "Missing --new-number" >&2; exit 2; }
+[[ "$NEW_NUMBER" =~ ^[0-9]+$ ]] || { echo "Invalid --new-number: $NEW_NUMBER" >&2; exit 2; }
 [ -n "$TGT_REPO" ] || { echo "Missing --tgt-repo" >&2; exit 2; }
 [[ "$NEW_OWNER" =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ]] || { echo "Invalid --new-owner: $NEW_OWNER" >&2; exit 2; }
 

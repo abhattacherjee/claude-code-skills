@@ -15,6 +15,7 @@ The Demo Director estimates bounding box coordinates from thumbnail-sized frames
 
 - Path to raw video file (full resolution, e.g., 6016x3384)
 - Path to zoom-script.json with an `events` list; each event has `start`, `end`, `target_box` and `target_element`
+- Path to the analysis run dir
 - Trim start time (to calculate actual frame numbers)
 
 ## Process
@@ -23,15 +24,21 @@ For EACH event in the script's `events` list (event `start` and `end` are second
 trimmed recording):
 
 1. **Calculate frame number**: `(trim.start + event.start) * fps`
-2. **Extract the frame at full resolution**:
+2. **Extract the frame at full resolution** and save it under `<analysis-dir>/verify-frames/`:
    ```python
+   from pathlib import Path
+
    import cv2
+
+   frames_dir = Path(analysis_dir).expanduser() / "verify-frames"
+   frames_dir.mkdir(parents=True, exist_ok=True)
    cap = cv2.VideoCapture(video_path)
    cap.set(cv2.CAP_PROP_POS_FRAMES, frame_number)
    ret, frame = cap.read()
-   cv2.imwrite(f'verify_frame_{event_index}.png', frame)
+   frame_path = frames_dir / f"verify_frame_{event_index}.png"
+   cv2.imwrite(str(frame_path), frame)
    ```
-3. **Read the full-resolution frame** with vision
+3. **Read the full-resolution frame** at `frame_path` with vision
 4. **Find the `target_element`** described in the zoom event
 5. **Measure its actual pixel boundaries** in the 6016x3384 frame
 6. **Calculate corrected bounding box** with:

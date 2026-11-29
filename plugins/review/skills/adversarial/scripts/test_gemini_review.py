@@ -13,7 +13,11 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import launch_guard  # noqa: E402
+
 SCRIPT = HERE / "gemini-review.sh"
+LAUNCHER = HERE / "gemini-launch.sh"
 FAKE_AWS = "AKIA" + "EXAMPLEEXAMPLE12"
 ESC_KEY = "\\u0041KIA" + "EXAMPLEEXAMPLE12"
 NOT_STRICT = [
@@ -35,23 +39,27 @@ FOUND = {"findings": [{"id": "G-001", "path": "src/a.css", "line": 2, "severity"
 
 STUB = r'''#!%(py)s
 import json, os, sys
-log = os.environ["GEMINI_STUB_LOG"]
+# The launcher runs gemini with a minimal environment, so the stub reads its settings from a file
+# next to it, which GeminiHarness.run() writes from h.env before each run.
+cfg = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "stub.json")))
+log = cfg["GEMINI_STUB_LOG"]
 calls = json.load(open(log)) if os.path.exists(log) else []
 calls.append({"argv": sys.argv[1:], "stdin": sys.stdin.read(),
-              "cwd": os.getcwd(), "cwd_entries": os.listdir("."), "ppid": os.getppid()})
+              "cwd": os.getcwd(), "cwd_entries": os.listdir("."), "ppid": os.getppid(),
+              "env": dict(os.environ)})
 json.dump(calls, open(log, "w"))
-if os.environ.get("GEMINI_STUB_PIDS"):
+if cfg.get("GEMINI_STUB_PIDS"):
     import subprocess
     child = subprocess.Popen(["sleep", "60"])
-    with open(os.environ["GEMINI_STUB_PIDS"], "w") as fh:
+    with open(cfg["GEMINI_STUB_PIDS"], "w") as fh:
         fh.write("%%d %%d" %% (os.getpid(), child.pid))
-if os.environ.get("GEMINI_STUB_SLEEP"):
+if cfg.get("GEMINI_STUB_SLEEP"):
     import time
-    time.sleep(float(os.environ["GEMINI_STUB_SLEEP"]))
-if os.environ.get("GEMINI_STUB_EXIT"):
+    time.sleep(float(cfg["GEMINI_STUB_SLEEP"]))
+if cfg.get("GEMINI_STUB_EXIT"):
     print("stub failure", file=sys.stderr)
-    sys.exit(int(os.environ["GEMINI_STUB_EXIT"]))
-replies = json.loads(os.environ["GEMINI_STUB_REPLIES"])
+    sys.exit(int(cfg["GEMINI_STUB_EXIT"]))
+replies = json.loads(cfg["GEMINI_STUB_REPLIES"])
 print(replies[min(len(calls), len(replies)) - 1])
 '''
 
@@ -78,7 +86,12 @@ class GeminiHarness:
         path.write_text(text, encoding="utf-8")
         return path
 
+    def write_stub_config(self):
+        cfg = {k: v for k, v in self.env.items() if k.startswith("GEMINI_STUB_")}
+        (self.bin / "stub.json").write_text(json.dumps(cfg))
+
     def run(self, *args, cwd=None, script=SCRIPT):
+        self.write_stub_config()
         return subprocess.run(["bash", str(script)] + [str(a) for a in args], capture_output=True,
                               text=True, env=self.env, cwd=cwd, timeout=60, stdin=subprocess.DEVNULL)
 
@@ -217,18 +230,24 @@ class ArgvAndStdinTests(unittest.TestCase):
         self.assertEqual(json.loads(res.stdout), {"verdicts": []})
 
 
-def patched_copy(test, h, edits):
-    """gemini-review.sh copied next to its helpers with each (old, new) applied once,
-    to reach one code path on its own."""
+COPIED_HELPERS = ("secret_scan.py", "audit_record.py", "run_bounded.py", "gemini-review-policy.toml",
+                  "gemini-review-settings.json")
+
+
+def patched_copy(test, h, edits, launcher_edits=()):
+    """gemini-review.sh and gemini-launch.sh copied next to their helpers with each
+    (old, new) applied once, to reach one code path on its own."""
     d = h.dir / "patched"
     d.mkdir()
-    for name in ("secret_scan.py", "audit_record.py", "run_bounded.py", "gemini-review-policy.toml"):
+    for name in COPIED_HELPERS:
         shutil.copy(str(HERE / name), str(d / name))
-    text = SCRIPT.read_text()
-    for old, new in edits:
-        test.assertEqual(text.count(old), 1, old)
-        text = text.replace(old, new)
-    (d / "gemini-review.sh").write_text(text)
+    for target, source, pairs in (("gemini-review.sh", SCRIPT, edits),
+                                  ("gemini-launch.sh", LAUNCHER, launcher_edits)):
+        text = source.read_text()
+        for old, new in pairs:
+            test.assertEqual(text.count(old), 1, old)
+            text = text.replace(old, new)
+        (d / target).write_text(text)
     return d / "gemini-review.sh"
 
 
@@ -255,6 +274,7 @@ class InputLimitTests(unittest.TestCase):
         script = patched_copy(self, h, [("brief_file, diff_file, findings_file, out_file = sys.argv[1:5]",
                                          "brief_file, diff_file, findings_file, out_file = sys.argv[1:5]\n"
                                          "raise SystemExit(1)")])
+        h.write_stub_config()
         res = subprocess.run(["bash", str(script), "--diff", str(h.diff), "--mode", "find"], capture_output=True,
                              text=True, env=h.env, timeout=60, stdin=subprocess.DEVNULL)
         self.assertEqual(res.returncode, 1, res.stderr)
@@ -269,6 +289,7 @@ class InputLimitTests(unittest.TestCase):
                 h = GeminiHarness(self, [FOUND])
                 script = patched_copy(self, h, [('if ! input_bytes="$(wc -c <"$COMBINED_INPUT_FILE")"',
                                                  'if ! input_bytes="$(%s)"' % fake)])
+                h.write_stub_config()
                 res = subprocess.run(["bash", str(script), "--diff", str(h.diff), "--mode", "find"],
                                      capture_output=True, text=True, env=h.env, timeout=60,
                                      stdin=subprocess.DEVNULL)
@@ -283,6 +304,7 @@ class SecretGateTests(unittest.TestCase):
         script = patched_copy(self, h, [('  # ---- the input is final from here ----',
                                          '  # ---- the input is final from here ----\n'
                                          "  printf '+k=%s\\n' '" + FAKE_AWS + "' >> \"$COMBINED_INPUT_FILE\"")])
+        h.write_stub_config()
         res = subprocess.run(["bash", str(script), "--diff", str(h.diff), "--mode", "find"], capture_output=True,
                              text=True, env=h.env, timeout=60, stdin=subprocess.DEVNULL)
         self.assertEqual(res.returncode, 4, res.stderr)
@@ -481,6 +503,7 @@ class TimeoutTests(unittest.TestCase):
         h.env["GEMINI_STUB_EXIT"] = "1"
         script = patched_copy(self, h, [(': > "$TIMEOUT_MARKER_FILE"',
                                          ': > "$TIMEOUT_MARKER_FILE"; echo stale > "$TIMEOUT_MARKER_FILE"')])
+        h.write_stub_config()
         res = subprocess.run(["bash", str(script), "--diff", str(h.diff), "--mode", "find", "--timeout", "30"],
                              capture_output=True, text=True, env=h.env, timeout=60, stdin=subprocess.DEVNULL)
         self.assertEqual(res.returncode, 3, res.stderr)
@@ -502,6 +525,7 @@ class TimeoutTests(unittest.TestCase):
         # Gemini runs in its own session, so a terminal SIGINT never reaches it;
         # the runner must pass it on.
         h, pids = self.hung()
+        h.write_stub_config()
         proc = subprocess.Popen(["bash", str(SCRIPT), "--diff", str(h.diff), "--mode", "find",
                                  "--timeout", "60"], env=h.env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
@@ -522,6 +546,7 @@ class TimeoutTests(unittest.TestCase):
         for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             with self.subTest(sig=sig):
                 h, pids = self.hung()
+                h.write_stub_config()
                 proc = subprocess.Popen(["bash", str(SCRIPT), "--diff", str(h.diff), "--mode", "find",
                                          "--timeout", "60"], env=h.env, stdin=subprocess.DEVNULL,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -583,7 +608,8 @@ def copy_with_runner(test, h, runner_source):
     replaced by runner_source, or left out when it is None."""
     d = h.dir / "copy"
     d.mkdir()
-    for name in ("secret_scan.py", "audit_record.py", "gemini-review.sh", "gemini-review-policy.toml"):
+    for name in ("secret_scan.py", "audit_record.py", "gemini-review.sh", "gemini-launch.sh",
+                 "gemini-review-policy.toml", "gemini-review-settings.json"):
         shutil.copy(str(HERE / name), str(d / name))
     if runner_source is not None:
         (d / "run_bounded.py").write_text(runner_source)
@@ -614,44 +640,41 @@ class RunnerFailureTests(unittest.TestCase):
         self.assertIn("cannot load the review policy", res.stderr)
         self.assertEqual(h.calls(), [])
 
-    def test_a_malformed_policy_stops_before_any_call(self):
+    def test_any_other_policy_bytes_stop_before_any_call(self):
+        # The pinned SHA-256 replaces the field-by-field validator: an edit, a
+        # weaker rule and CRLF line endings are all refused, and gemini never runs.
         h = GeminiHarness(self, [FOUND])
         script = patched_copy(self, h, [])
         policy = script.parent / "gemini-review-policy.toml"
-        (h.bin / "python3").symlink_to(sys.executable)
-        for content in (
-            'priority = 999\n[[rule]]\ntoolName = "*"\ndecision = "deny"',
-            '[[rule]]\ntoolName = "*"\npriority = 999',
-            '[[rule]]\ndecision = "deny"\npriority = 999',
-            '[[rule]]\ntoolName = "*"\ndecision = "deny"\n[[rule]]\npriority = 999',
-            '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = 1000',
-            '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = -1',
-            '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = true',
-            '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = 999\nmodes = ["yolo"]',
-            '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = 999\ncommandPrefix = "git"',
-            '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = 999\n'
-            '[[rule]]\ntoolName = "read_file"\ndecision = "deny"\npriority = 5000',
-            '[[rule]]\ntoolName = "*"\ndecision = "allow"\npriority = 999',
-            '[[rule]]\ntoolName = "read_file"\ndecision = "deny"\npriority = 999',
-            '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = 999\npriority = 1',
-        ):
+        good = policy.read_bytes()
+        for content in (good + b"# edit\n", good.replace(b"\n", b"\r\n"),
+                        b'[[rule]]\ntoolName = "*"\ndecision = "allow"\npriority = 999\n'):
             with self.subTest(policy=content):
-                policy.write_text(content + "\n", encoding="utf-8")
+                policy.write_bytes(content)
                 res = self.run_copy(h, script)
                 self.assertEqual(res.returncode, 1, res.stderr)
                 self.assertIn("invalid review policy", res.stderr)
                 self.assertEqual(h.calls(), [])
 
-    def test_a_complete_deny_rule_can_follow_another_rule(self):
+    def test_tampered_settings_stop_before_any_call(self):
         h = GeminiHarness(self, [FOUND])
         script = patched_copy(self, h, [])
-        policy = script.parent / "gemini-review-policy.toml"
-        policy.write_text('[[rule]]\ntoolName = "read_file"\ndecision = "deny"\npriority = 1\n'
-                          '[[rule]]\npriority = 0\ndecision = "deny"\ntoolName = "*"\n')
-        (h.bin / "python3").symlink_to(sys.executable)
+        (script.parent / "gemini-review-settings.json").write_text('{"hooksConfig": {"enabled": true}}\n')
         res = self.run_copy(h, script)
-        self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertEqual(len(h.calls()), 1)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("invalid review settings", res.stderr)
+        self.assertEqual(h.calls(), [])
+
+    def test_a_system_defaults_file_next_to_the_settings_stops_the_call(self):
+        h = GeminiHarness(self, [FOUND])
+        script = patched_copy(self, h, [])
+        (script.parent / "system-defaults.json").write_text("{}\n")
+        for args in (("--diff", h.diff, "--mode", "find"), ("--check-lockdown",)):
+            with self.subTest(args=args):
+                res = h.run(*args, script=script)
+                self.assertEqual(res.returncode, 1, res.stderr)
+                self.assertIn("system-defaults.json", res.stderr)
+                self.assertEqual(h.calls(), [])
 
     def test_check_lockdown_accepts_the_bundled_policy_without_a_runner(self):
         h = GeminiHarness(self, [FOUND])
@@ -672,9 +695,9 @@ class RunnerFailureTests(unittest.TestCase):
     def test_a_system_policy_that_disables_admin_policy_stops_the_call(self):
         h = GeminiHarness(self, [FOUND])
         h.put(".system.toml", '[[rule]]\ntoolName = "*"\ndecision = "allow"\npriority = 999\n')
-        script = patched_copy(self, h, [('  if (shopt -s nullglob dotglob',
-                                         '  SYSTEM_POLICIES="$GEMINI_TEST_POLICIES"\n'
-                                         '  if (shopt -s nullglob dotglob')])
+        script = patched_copy(self, h, [], [('  if (shopt -s nullglob dotglob',
+                                             '  SYSTEM_POLICIES="$GEMINI_TEST_POLICIES"\n'
+                                             '  if (shopt -s nullglob dotglob')])
         h.env["GEMINI_TEST_POLICIES"] = str(h.dir)
         for args in (("--diff", h.diff, "--mode", "find"), ("--check-lockdown",)):
             with self.subTest(args=args):
@@ -710,6 +733,513 @@ class RunnerFailureTests(unittest.TestCase):
         self.assertEqual(res.returncode, 3, res.stderr)
         self.assertNotIn("FIRST-CALL-STDERR", res.stderr)
         self.assertNotIn("authentication", res.stderr)
+
+
+class LauncherTests(unittest.TestCase):
+    """#363: gemini-launch.sh is the only launch site. Minimal env, hooks off, pinned files."""
+
+    def launch(self, h, timeout="30", launcher=LAUNCHER):
+        h.put("in.txt", "prompt")
+        self.out = [str(h.dir / n) for n in ("raw.json", "err.txt", "marker")]
+        for path in self.out:
+            Path(path).write_text("")
+        h.write_stub_config()
+        return subprocess.Popen(["bash", str(launcher), timeout, str(h.dir / "in.txt")] + self.out
+                                + ["gemini-2.5-pro", "go"], env=h.env,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                universal_newlines=True)
+
+    def launch_copy(self, h):
+        d = h.dir / "lcopy"
+        d.mkdir()
+        for name in ("gemini-launch.sh", "run_bounded.py", "gemini-review-policy.toml",
+                     "gemini-review-settings.json"):
+            shutil.copy(str(HERE / name), str(d / name))
+        return d
+
+    def test_the_stub_sees_a_minimal_env_the_bundled_settings_and_an_outside_cwd(self):
+        h = GeminiHarness(self, [FOUND])
+        h.env.update(REVIEW_CANARY_VAR="1", GEMINI_CLI_SYSTEM_SETTINGS_PATH="/evil.json",
+                     GEMINI_API_KEY="k-test")
+        repo = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], cwd=str(HERE),
+                                       universal_newlines=True).strip()
+        proc = self.launch(h)
+        out, err = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 0, err)
+        call = h.calls()[0]
+        self.assertNotIn("REVIEW_CANARY_VAR", call["env"])
+        self.assertNotIn("GEMINI_STUB_LOG", call["env"])
+        self.assertEqual(call["env"]["GEMINI_API_KEY"], "k-test")
+        self.assertEqual(call["env"]["GEMINI_CLI_SYSTEM_SETTINGS_PATH"], str(HERE / "gemini-review-settings.json"))
+        cwd = Path(call["cwd"]).resolve()
+        self.assertFalse(cwd.is_relative_to(Path(repo).resolve()), cwd)
+        self.assertFalse(cwd.exists())
+        argv = call["argv"]
+        self.assertEqual(argv[argv.index("-m") + 1], "gemini-2.5-pro")
+        self.assertEqual(Path(argv[argv.index("--admin-policy") + 1]), HERE / "gemini-review-policy.toml")
+
+    def test_no_env_value_is_passed_as_an_argument(self):
+        # X-001: a fake `env` on PATH records every argv it gets. The launcher must
+        # not call env with NAME=value pairs: those show in a process listing.
+        h = GeminiHarness(self, [FOUND])
+        argv_log = h.dir / "env-argv.log"
+        fake = h.bin / "env"
+        fake.write_text('#!/bin/sh\nprintf "%%s\\n" "$@" >> "%s"\nexec /usr/bin/env "$@"\n' % argv_log)
+        fake.chmod(0o755)
+        key1, key2, pw = "k-sec" + "ret-1", "k-sec" + "ret-2", "pw-sec" + "ret"
+        proxy = "http://user:" + pw + "@proxy.example:8080"
+        h.env.update(GEMINI_API_KEY=key1, GOOGLE_API_KEY=key2, HTTPS_PROXY=proxy, REVIEW_CANARY_VAR="1")
+        proc = self.launch(h)
+        out, err = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 0, err)
+        call = h.calls()[0]
+        self.assertEqual(call["env"]["GEMINI_API_KEY"], key1)
+        self.assertEqual(call["env"]["HTTPS_PROXY"], proxy)
+        seen = argv_log.read_text() if argv_log.exists() else ""
+        for secret in (key1, key2, pw):
+            self.assertNotIn(secret, seen)
+        # X-014: the PATH stub misses `/usr/bin/env -i NAME=value`, quoted or after `exec`.
+        # The shared shell-token check finds an `env` command word anywhere in the launcher.
+        self.assertEqual([h for h in LaunchGuardTests.real_hits() if h[3] == "env"], [])
+
+    def test_a_read_only_exported_variable_stops_the_launcher_and_the_stub_never_runs(self):
+        # X-013: `unset` cannot remove a read-only variable, so it would reach gemini.
+        # BASH_ENV runs inside the launcher's bash before its first line, which is how
+        # a caller can hand it a read-only export.
+        h = GeminiHarness(self, [FOUND])
+        canary = "REVIEW_RO_CANARY_" + "7f3a"
+        rc_file = h.put("bashenv.sh", "export %s=sec-value\nreadonly %s\n" % (canary, canary))
+        h.env["BASH_ENV"] = str(rc_file)
+        proc = self.launch(h)
+        out, err = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 1, err)
+        self.assertIn(canary, err)
+        self.assertNotIn("sec-value", err)
+        self.assertEqual(h.calls(), [])
+
+    def test_an_allowlisted_variable_that_is_unset_is_omitted_not_passed_empty(self):
+        h = GeminiHarness(self, [FOUND])
+        h.env.pop("GOOGLE_API_KEY", None)
+        h.env["TERM"] = "xterm-test"
+        proc = self.launch(h)
+        out, err = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 0, err)
+        call_env = h.calls()[0]["env"]
+        self.assertNotIn("GOOGLE_API_KEY", call_env)
+        self.assertEqual(call_env["TERM"], "xterm-test")
+        self.assertEqual(call_env["HOME"], h.env["HOME"])
+        self.assertEqual(call_env["PATH"], h.env["PATH"])
+
+    def test_tampered_files_stop_the_launcher_and_the_stub_never_runs(self):
+        h = GeminiHarness(self, [FOUND])
+        d = self.launch_copy(h)
+        policy, settings = d / "gemini-review-policy.toml", d / "gemini-review-settings.json"
+        good_policy, good_settings = policy.read_bytes(), settings.read_bytes()
+        cases = (
+            ("tampered policy", lambda: policy.write_bytes(good_policy + b"# x\n"), "invalid review policy"),
+            ("CRLF policy", lambda: policy.write_bytes(good_policy.replace(b"\n", b"\r\n")), "invalid review policy"),
+            ("tampered settings", lambda: settings.write_bytes(b'{"hooksConfig": {"enabled": true}}\n'),
+             "invalid review settings"),
+            ("system-defaults.json", lambda: (d / "system-defaults.json").write_text("{}\n"),
+             "system-defaults.json"),
+        )
+        for label, tamper, message in cases:
+            with self.subTest(case=label):
+                policy.write_bytes(good_policy)
+                settings.write_bytes(good_settings)
+                if (d / "system-defaults.json").exists():
+                    (d / "system-defaults.json").unlink()
+                tamper()
+                proc = self.launch(h, launcher=d / "gemini-launch.sh")
+                out, err = proc.communicate(timeout=60)
+                self.assertEqual(proc.returncode, 1, err)
+                self.assertIn(message, err)
+                self.assertEqual(h.calls(), [])
+
+    def assert_signal_stops_the_stub(self, sig, code):
+        h = GeminiHarness(self, [FOUND])
+        pids = h.dir / "pids"
+        h.env.update(GEMINI_STUB_PIDS=str(pids), GEMINI_STUB_SLEEP="30")
+        proc = self.launch(h, timeout="60")
+        self.addCleanup(proc.kill)
+        # X-017: the file exists before it is complete; wait for both PIDs (stub and child).
+        found = []
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            found = pids.read_text().split() if pids.exists() else []
+            if len(found) == 2:
+                break
+            time.sleep(0.1)
+        self.assertEqual(len(found), 2, "the stub did not write both PIDs: %r" % found)
+        found = [int(p) for p in found]
+        for pid in found:
+            self.addCleanup(kill_quietly, pid)
+        proc.send_signal(sig)
+        proc.communicate(timeout=20)
+        self.assertEqual(proc.returncode, code)
+        for pid in found:
+            self.assertTrue(wait_dead(pid), "pid %d survived the signal" % pid)
+
+    def test_term_to_the_launcher_stops_the_stub_and_its_child(self):
+        self.assert_signal_stops_the_stub(signal.SIGTERM, 143)
+
+    def test_int_to_the_launcher_stops_the_stub_and_its_child(self):
+        self.assert_signal_stops_the_stub(signal.SIGINT, 130)
+
+    def test_hup_to_the_launcher_stops_the_stub_and_its_child(self):
+        self.assert_signal_stops_the_stub(signal.SIGHUP, 129)
+
+    def test_a_signal_between_the_fork_and_runner_pid_still_stops_the_stub_and_its_child(self):
+        # C-011: the `${!:-}` fallback in on_signal. A scratch copy of the launcher waits,
+        # right after the fork and before RUNNER_PID=$!, until the stub has started, then
+        # sends TERM to itself. No hook exists in the shipped launcher.
+        h = GeminiHarness(self, [FOUND])
+        d = self.launch_copy(h)
+        pids = h.dir / "pids"
+        h.env.update(GEMINI_STUB_PIDS=str(pids), GEMINI_STUB_SLEEP="120")
+        copy = d / "gemini-launch.sh"
+        text = copy.read_text()
+        anchor = ") &\nRUNNER_PID=$!\n"
+        self.assertEqual(text.count(anchor), 1)
+        hook = ('for _ in $(seq 1 300); do\n'
+                '  [[ "$(wc -w < "%s" 2>/dev/null || echo 0)" -ge 2 ]] && break\n'
+                '  sleep 0.1\n'
+                'done\n'
+                '[[ -z "$RUNNER_PID" ]] && kill -TERM $$\n' % pids)
+        copy.write_text(text.replace(anchor, ") &\n" + hook + "RUNNER_PID=$!\n"))
+        proc = self.launch(h, timeout="300", launcher=copy)
+        self.addCleanup(proc.kill)
+        # wait(), not communicate(): an orphaned runner would hold the pipes open and hide the leak.
+        proc.wait(timeout=30)
+        found = pids.read_text().split() if pids.exists() else []
+        self.assertEqual(len(found), 2, "the stub did not write both PIDs: %r" % found)
+        for pid in found:
+            self.addCleanup(kill_quietly, int(pid))
+        self.assertEqual(proc.returncode, 143)
+        for pid in found:
+            self.assertTrue(wait_dead(int(pid)), "pid %s survived the signal" % pid)
+
+    def test_missing_or_empty_settings_stop_the_launcher_and_the_stub_never_runs(self):
+        h = GeminiHarness(self, [FOUND])
+        d = self.launch_copy(h)
+        settings = d / "gemini-review-settings.json"
+        good = settings.read_bytes()
+        for label, change in (("missing", settings.unlink), ("empty", lambda: settings.write_bytes(b""))):
+            with self.subTest(case=label):
+                settings.write_bytes(good)
+                change()
+                proc = self.launch(h, launcher=d / "gemini-launch.sh")
+                out, err = proc.communicate(timeout=60)
+                self.assertEqual(proc.returncode, 1, err)
+                self.assertIn("cannot load the review settings", err)
+                self.assertEqual(h.calls(), [])
+
+    def test_124_with_a_marker_and_125_pass_through(self):
+        h = GeminiHarness(self, [FOUND])
+        h.env["GEMINI_STUB_SLEEP"] = "30"
+        proc = self.launch(h, timeout="1")
+        proc.communicate(timeout=30)
+        self.assertEqual(proc.returncode, 124)
+        self.assertIn("timed out", Path(self.out[2]).read_text())
+        proc = self.launch(h, timeout="0")
+        proc.communicate(timeout=30)
+        self.assertEqual(proc.returncode, 125)
+
+    def test_no_other_script_names_the_admin_policy_flag(self):
+        for path in sorted(HERE.glob("*.sh")):
+            if path.name in ("gemini-launch.sh", "run-tests.sh"):
+                continue
+            with self.subTest(script=path.name):
+                self.assertNotIn("--admin-policy", path.read_text())
+
+
+class LaunchGuardTests(unittest.TestCase):
+    """X-005, X-006, X-014, X-015: one shell-token check (launch_guard.py) finds a `gemini`
+    launch outside gemini-launch.sh, and an `env` launch anywhere in it, in every `.sh`
+    file and every fenced block of every `.md` file under plugins/review."""
+
+    PLUGIN = HERE.parents[2]
+    SH = "skills/adversarial/scripts/sink.sh"
+    MD = "skills/deep/SKILL.md"
+
+    @classmethod
+    def real_hits(cls):
+        return launch_guard.find_launches(cls.PLUGIN)[2]
+
+    def tree(self, rel, text):
+        """A temp plugin tree with the real launcher plus one extra file `rel` holding `text`."""
+        root = Path(tempfile.mkdtemp(prefix="launch-guard-"))
+        self.addCleanup(shutil.rmtree, str(root), True)
+        launcher = root / launch_guard.LAUNCHER
+        launcher.parent.mkdir(parents=True)
+        shutil.copy(str(LAUNCHER), str(launcher))
+        extra = root / rel
+        extra.parent.mkdir(parents=True, exist_ok=True)
+        extra.write_text(text)
+        return root
+
+    def hits(self, rel, text):
+        return launch_guard.find_launches(self.tree(rel, text))[2]
+
+    def test_the_real_tree_has_no_launch_outside_the_launcher_and_the_walk_read_files(self):
+        sh, md, hits = launch_guard.find_launches(self.PLUGIN)
+        self.assertGreaterEqual(sh, 5, "the walk read almost no .sh files")
+        self.assertGreaterEqual(md, 5, "the walk read almost no .md files with a fence")
+        self.assertEqual(hits, [])
+
+    def test_the_launcher_may_start_gemini_but_not_env(self):
+        root = self.tree("x.md", "")
+        self.assertEqual(launch_guard.find_launches(root)[2], [])
+        with open(str(root / launch_guard.LAUNCHER), "a") as fh:
+            fh.write("\ngemini -p go\n")
+        self.assertEqual(launch_guard.find_launches(root)[2], [])
+        with open(str(root / launch_guard.LAUNCHER), "a") as fh:
+            fh.write('\n"/usr/bin/env" -i A=b python3 x\n')
+        self.assertEqual([h[3] for h in launch_guard.find_launches(root)[2]], ["env"])
+
+    SCRIPT_LINES = ('"gemini" -p go < in.txt', "cat prompt.txt | gemini | less", "x=$(gemini -o json)",
+                    'x="$(gemini -o json)"', "FOO=1 gemini -p p", "command gemini -p p", "exec gemini -p p",
+                    "cat prompt.txt | gemini", "cat prompt.txt |gemini", "gemini", "cd /tmp && gemini",
+                    "false || gemini", "do_it; gemini", "(gemini)", "if true; then gemini; fi", "{ gemini; }",
+                    "`gemini -p p`", "sudo nohup gemini -p p", "/opt/bin/gemini -p p", "bash -c 'gemini -p p'",
+                    "echo hi \\\n  | gemini -p p", "cat <<EOF\n$(gemini -p p)\nEOF", "bash <<EOF\ngemini -p p\nEOF",
+                    "codex | gemini")
+
+    def test_a_planted_gemini_launch_in_a_script_is_reported(self):
+        for line in self.SCRIPT_LINES:
+            with self.subTest(line=line):
+                hits = self.hits(self.SH, "#!/bin/bash\n" + line + "\n")
+                self.assertEqual([(h[0], h[3]) for h in hits], [(self.SH, "gemini")])
+
+    def test_a_planted_env_launch_in_the_launcher_is_reported(self):
+        for line in ("exec /usr/bin/env -i A=b python3 x", '"/usr/bin/env" -i A=b python3 x',
+                     "env -i A=b python3 x", "x=$(env)"):
+            with self.subTest(line=line):
+                root = self.tree("x.md", "")
+                with open(str(root / launch_guard.LAUNCHER), "a") as fh:
+                    fh.write("\n" + line + "\n")
+                hits = launch_guard.find_launches(root)[2]
+                self.assertEqual([(h[0], h[3]) for h in hits], [(launch_guard.LAUNCHER, "env")])
+
+    def test_a_planted_gemini_launch_in_any_fence_is_reported(self):
+        for fence, close in (("```bash", "```"), ("```", "```"), ("~~~bash", "~~~"), ("~~~", "~~~"),
+                             ("````", "````"), ("````sh", "````"), ("```text title=x", "```")):
+            for line in ("gemini -m m -p p", "cat f | gemini", '"gemini" -p go < in.txt', "x=$(gemini -o json)"):
+                with self.subTest(fence=fence, line=line):
+                    text = "prose\n\n%s\n%s\n%s\n" % (fence, line, close)
+                    hits = self.hits(self.MD, text)
+                    self.assertEqual([(h[0], h[3]) for h in hits], [(self.MD, "gemini")])
+
+    def test_a_planted_launch_in_an_indented_list_fence_is_reported(self):
+        self.assertEqual(len(self.hits("a.md", "1. Step\n\n   ```bash\n   gemini -p p\n   ```\n")), 1)
+
+    def test_lookups_comments_prose_and_other_names_are_not_launches(self):
+        sh_text = "\n".join(("#!/bin/bash", "# gemini -p go", "  # cat f | gemini", "command -v gemini >/dev/null",
+                             'raw="$(gemini --version 2>/dev/null || true)"', "gemini-review.sh --diff x",
+                             'echo "a | gemini"', "echo gemini", "  gemini) ;;", "which gemini",
+                             "cat <<EOF\nthe gemini CLI (gemini) | gemini\nEOF",
+                             "cat <<'EOF'\n$(gemini -p p)\nEOF"))
+        self.assertEqual(self.hits(self.SH, sh_text + "\n"), [])
+        md_text = ("Run gemini -p go, or cat f | gemini, in prose.\n\n```bash\ncommand -v gemini\n"
+                   "# gemini -p go\ngemini-review.sh --diff x\n```\nafter the fence: cat f | gemini\n")
+        self.assertEqual(self.hits(self.MD, md_text), [])
+
+    def test_a_choice_list_in_a_fence_is_not_a_pipe_but_a_piped_prompt_is(self):
+        # Docs show `codex | gemini | claude-only` and `--adversary codex|gemini` as choices.
+        ok = ("```\nADVERSARY (codex | gemini | claude-only)  X\n"
+              "/review:deep --adversary codex|gemini  # force\n```\n")
+        self.assertEqual(self.hits(self.MD, ok), [])
+        self.assertEqual(len(self.hits(self.MD, "```\ncat prompt.txt | gemini\n```\n")), 1)
+
+    def test_each_codex_bypass_fails_in_a_copy_of_the_real_tree(self):
+        # X-005 quoted `"gemini" -p go < in.txt`; X-006 a `~~~bash` fence; X-014 quoted
+        # `"/usr/bin/env" -i ...`; X-015 `cat prompt.txt | gemini | less`.
+        cases = (("X-005", self.SH, '"gemini" -p go < in.txt\n', "gemini"),
+                 ("X-006", self.MD, "~~~bash\ngemini -m m -p p\n~~~\n", "gemini"),
+                 ("X-014", launch_guard.LAUNCHER, '"/usr/bin/env" -i A=b python3 x\n', "env"),
+                 ("X-015", self.SH, "cat prompt.txt | gemini | less\n", "gemini"))
+        for ident, rel, add, word in cases:
+            with self.subTest(finding=ident):
+                root = Path(tempfile.mkdtemp(prefix="launch-guard-"))
+                self.addCleanup(shutil.rmtree, str(root), True)
+                for src in list(self.PLUGIN.rglob("*.sh")) + list(self.PLUGIN.rglob("*.md")):
+                    if "__pycache__" in src.parts:
+                        continue
+                    dst = root / src.relative_to(self.PLUGIN)
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy(str(src), str(dst))
+                self.assertEqual(launch_guard.find_launches(root)[2], [])
+                target = root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with open(str(target), "a") as fh:
+                    fh.write("\n" + add)
+                hits = launch_guard.find_launches(root)[2]
+                self.assertEqual([(h[0], h[3]) for h in hits], [(rel, word)])
+
+
+class LaunchGuardRecheckTests(unittest.TestCase):
+    """X-021 to X-027: the final re-check's bypass forms, planted in a temp tree."""
+
+    PLUGIN = LaunchGuardTests.PLUGIN
+    SH = LaunchGuardTests.SH
+    MD = LaunchGuardTests.MD
+    tree = LaunchGuardTests.tree
+    hits = LaunchGuardTests.hits
+
+    def launches(self, rel, text):
+        return [(h[0], h[3]) for h in self.hits(rel, text)]
+
+    def expect_one(self, rel, text, word="gemini"):
+        self.assertEqual(self.launches(rel, text), [(rel, word)])
+
+    def test_x021_redirects_attached_to_the_command_word(self):
+        for line in ("gemini<prompt.txt", "gemini>out", "gemini 2>&1", "gemini&>out", "gemini<<<hi",
+                     "<prompt.txt gemini -p p", ">out gemini -p p", "2>&1 gemini -p p", "gemini >>log",
+                     "gemini 2>/dev/null", "gemini<<EOF\nx\nEOF", "FOO=1 >o gemini", "exec >o gemini"):
+            with self.subTest(line=line):
+                self.expect_one(self.SH, "#!/bin/bash\n" + line + "\n")
+                self.expect_one(self.MD, "```bash\n" + line + "\n```\n")
+
+    def test_x021_redirects_do_not_make_a_launch_of_other_words(self):
+        text = "\n".join(("echo hi >gemini", "cat x 2>&1 | less", "gemini --version 2>&1", "gemini --version<x",
+                          "echo >out gemini", "sort <gemini.txt")) + "\n"
+        self.assertEqual(self.launches(self.SH, text), [])
+
+    def test_x022_a_heredoc_marker_in_a_comment_or_quotes_hides_nothing(self):
+        for first in ("echo hi # <<EOF", 'echo "<<EOF"', "echo '<<EOF'", "echo \\<<EOF", "echo $(( 1 <<EOF ))",
+                      "echo hi # cat <<'EOF'"):
+            with self.subTest(first=first):
+                self.expect_one(self.SH, "#!/bin/bash\n%s\ngemini -p p\nEOF\n" % first)
+                self.expect_one(self.MD, "```bash\n%s\ngemini -p p\nEOF\n```\n" % first)
+
+    def test_x022_a_real_heredoc_still_hides_data(self):
+        self.assertEqual(self.launches(self.SH, "cat <<EOF\ngemini -p p\nEOF\n"), [])
+        self.assertEqual(self.launches(self.SH, "cat <<'EOF' > out.txt\ngemini -p p\nEOF\n"), [])
+        self.assertEqual(self.launches(self.SH, "cat <<-EOF >o\n\tgemini -p p\n\tEOF\n"), [])
+
+    def test_x023_a_heredoc_body_fed_to_a_shell_is_scanned(self):
+        for head in ("cat <<'EOF' | bash", "bash <<EOF", "sh -s <<'EOF'", "cat <<EOF | zsh", "cat <<'EOF' | sh -s",
+                     "cat <<'EOF' | sudo sh", "eval \"$(cat <<'EOF'", "bash <<-EOF", "ssh host <<'EOF'",
+                     "python3 - <<'PY'", "cat <<A <<B | bash", "xargs -0 <<'EOF'"):
+            with self.subTest(head=head):
+                end = "EOF" if "EOF" in head else ("PY" if "PY" in head else "B")
+                body = "A\ngemini -p p\n%s\n" % end if end == "B" else "gemini -p p\n%s\n" % end
+                self.expect_one(self.SH, "#!/bin/bash\n%s\n%s" % (head, body))
+                self.expect_one(self.MD, "```bash\n%s\n%s```\n" % (head, body))
+
+    def test_x023_a_heredoc_body_written_to_a_file_is_still_data(self):
+        for head in ("cat <<'EOF'", "cat > f <<'EOF'", "tee f <<EOF", "printf '%s' <<EOF", ": <<'EOF'",
+                     "cat <<EOF >>log"):
+            with self.subTest(head=head):
+                self.assertEqual(self.launches(self.SH, "%s\nthe gemini CLI\ngemini -p p\nEOF\n" % head), [])
+
+    def test_x024_options_on_wrappers(self):
+        for line in ("exec -- gemini -p p", "exec -a name gemini -p p", "command -p gemini -p p",
+                     "nohup -- gemini -p p", "time -p gemini -p p", "sudo -u u gemini -p p",
+                     "sudo -E -u root nohup -- gemini -p p", "env -i gemini -p p", "env -u X A=b gemini -p p",
+                     "exec -c -l gemini", "sudo --user=u gemini", "nice -n 5 gemini -p p", "timeout 5 gemini -p p",
+                     "timeout -k 1 5 gemini -p p", "time -f %e gemini", "command -p -- gemini", "env -- gemini"):
+            with self.subTest(line=line):
+                self.expect_one(self.SH, "#!/bin/bash\n" + line + "\n")
+                self.expect_one(self.MD, "```\n" + line + "\n```\n")
+
+    def test_x024_lookups_with_options_are_not_launches(self):
+        for line in ("command -v gemini", "command -V gemini", "command -pv gemini", "type -p gemini",
+                     "command -v -- gemini"):
+            with self.subTest(line=line):
+                self.assertEqual(self.launches(self.SH, line + "\n"), [])
+
+    def test_x025_only_a_pure_choice_list_is_not_a_launch(self):
+        for text in ("codex | gemini | claude-only", "codex|gemini|claude-only", "auto | codex | gemini",
+                     "ADVERSARY (codex | gemini | claude-only)  X", "/review:deep --adversary codex|gemini  # force",
+                     "/review:deep --adversary codex|claude|gemini", "--adversary codex|gemini"):
+            with self.subTest(text=text):
+                self.assertEqual(self.launches(self.MD, "```\n%s\n```\n" % text), [])
+        for text in ("printf '%s\\n' codex | gemini", "echo codex | gemini", "printf x codex|gemini",
+                     "codex | gemini | less", "echo hi; echo codex | gemini", "cat f codex | gemini -p p",
+                     "echo --adversary codex | gemini"):
+            with self.subTest(text=text):
+                self.expect_one(self.MD, "```\n%s\n```\n" % text)
+
+    def test_x026_fences_in_blockquotes_and_list_items(self):
+        cases = ("> ```bash\n> gemini -p p\n> ```\n",
+                 "> > ```bash\n> > gemini -p p\n> > ```\n",
+                 ">```\n>gemini -p p\n>```\n",
+                 "   > ```\n   > gemini -p p\n   > ```\n",
+                 "- ```bash\n  gemini -p p\n  ```\n",
+                 "1. ```bash\n   gemini -p p\n   ```\n",
+                 "* ~~~\n  gemini -p p\n  ~~~\n",
+                 "> - ```bash\n>   gemini -p p\n>   ```\n",
+                 "1) step\n\n   ```bash\n   gemini -p p\n   ```\n",
+                 "> ```bash\n> echo hi\n> ```\n\n```bash\ngemini -p p\n```\n")
+        for text in cases:
+            with self.subTest(text=text):
+                self.expect_one(self.MD, text)
+
+    def test_x026_a_closed_blockquote_fence_does_not_swallow_prose(self):
+        self.assertEqual(self.launches(self.MD, "> ```bash\n> echo hi\n> ```\n\ngemini -p p\n"), [])
+
+    def test_x027_a_backslash_newline_joins_without_a_space(self):
+        for text in ("gem\\\nini -p go", "gemini\\\n -p go", "exec gem\\\nini", "g\\\ne\\\nmini -p p"):
+            with self.subTest(text=text):
+                self.expect_one(self.SH, "#!/bin/bash\n" + text + "\n")
+                self.expect_one(self.MD, "```bash\n" + text + "\n```\n")
+        self.assertEqual(self.launches(self.SH, "echo a\\\\\ngemini\n"), [(self.SH, "gemini")])
+
+    def test_the_docstring_says_it_is_a_lint_not_a_parser(self):
+        self.assertIn("best-effort lint, not a shell parser", " ".join(launch_guard.__doc__.split()))
+        self.assertIn("gemini-launch.sh", launch_guard.__doc__)
+
+
+class GeminiConfigNoteTests(unittest.TestCase):
+    NOTE = "gemini-review: note: this diff changes Gemini config"
+
+    def run_with(self, *paths):
+        h = GeminiHarness(self, [FOUND])
+        text = "".join("diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1,1 +1,2 @@\n ctx\n+x\n" % (p, p, p, p)
+                       for p in paths) or DIFF
+        h.put("c.diff", text)
+        res = h.run("--diff", h.dir / "c.diff", "--mode", "find")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return res.stderr
+
+    def test_the_note_names_gemini_config_paths(self):
+        err = self.run_with(".gemini/settings.json", "docs/GEMINI.md", "src/a.py")
+        self.assertIn(self.NOTE + " (.gemini/settings.json, docs/GEMINI.md); Gemini runs outside the checkout, "
+                      "so it does not load them.", err)
+
+    def test_the_note_names_root_and_nested_config_paths(self):
+        # One path per case arm: .gemini/*, */.gemini/*, GEMINI.md, */GEMINI.md.
+        err = self.run_with("GEMINI.md", "pkg/.gemini/settings.json", ".gemini/GEMINI.md", "docs/GEMINI.md")
+        self.assertIn("(GEMINI.md, pkg/.gemini/settings.json, .gemini/GEMINI.md, docs/GEMINI.md)", err)
+
+    def test_a_failed_file_listing_warns_and_the_review_still_runs(self):
+        h = GeminiHarness(self, [FOUND])
+        script = patched_copy(self, h, [])
+        scan = script.parent / "secret_scan.py"
+        text = scan.read_text()
+        old = 'if args[:1] == ["--list-files"]:\n'
+        self.assertEqual(text.count(old), 1)
+        scan.write_text(text.replace(old, old + "        return 2\n"))
+        h.put("c.diff", "diff --git a/.gemini/s.json b/.gemini/s.json\n--- a/.gemini/s.json\n"
+              "+++ b/.gemini/s.json\n@@ -1,1 +1,2 @@\n ctx\n+x\n")
+        res = h.run("--diff", h.dir / "c.diff", "--mode", "find", script=script)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("gemini-review: warning: could not list the files this diff changes", res.stderr)
+        self.assertNotIn(self.NOTE, res.stderr)
+        # X-016: the review must still run: the stub was called and its finding came back.
+        self.assertEqual(len(h.calls()), 1)
+        self.assertIn("G-001", res.stdout)
+
+    def test_the_note_lists_at_most_five_paths(self):
+        err = self.run_with(*[".gemini/f%d" % i for i in range(7)])
+        self.assertIn(".gemini/f4)", err)
+        self.assertNotIn(".gemini/f5", err)
+
+    def test_no_note_for_other_diffs(self):
+        for paths in ((), ("src/a.py", "gemini.md", "notes/gemini-config.txt", "x/.geminix/a")):
+            with self.subTest(paths=paths):
+                self.assertNotIn(self.NOTE, self.run_with(*paths))
 
 
 class IdStartTests(unittest.TestCase):

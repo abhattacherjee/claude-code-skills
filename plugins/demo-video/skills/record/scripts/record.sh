@@ -197,6 +197,7 @@ TRACKER_PID=$!
 MKV_FILE="${RAW_FILE%.mp4}.mkv"
 
 # Start ffmpeg screen recording
+echo "The whole screen is recorded and frames are later read by an AI model." >&2
 ffmpeg -y -hide_banner -loglevel error \
     -f avfoundation \
     -capture_cursor 1 \

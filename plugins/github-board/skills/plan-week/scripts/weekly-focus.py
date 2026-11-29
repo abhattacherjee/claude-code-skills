@@ -684,11 +684,16 @@ _PR_LINKED_Q = (
 # target develop, so the closing keywords are read from the PR body too.
 # Keyword and reference must sit on one line ([ \t], not \s). GitHub also accepts the
 # full issue URL. Code and HTML comments are stripped first, as GitHub ignores them.
+#
+# Known limits: a stripped region becomes a space, so "Fixes `#1` #44" marks #44.
+# An unclosed <!-- hides the rest of the body. GitHub does the same when it
+# starts a line. After a mid-line unclosed <!--, GitHub still shows later text.
+# We miss a Closes #N there.
 CLOSING_RE = re.compile(
     r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[ \t]*:?[ \t]+"
     r"(?:(?:([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+))?#|"
     r"https?://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/issues/)(\d+)\b")
-NON_TEXT_RE = re.compile(r"<!--.*?-->|```.*?```|~~~.*?~~~|`[^`\n]*`", re.S)
+NON_TEXT_RE = re.compile(r"<!--.*?(?:-->|\Z)|```.*?```|~~~.*?~~~|`[^`\n]*`", re.S)
 CLOSED_Q = (
     "query($endCursor:String){search(query:\"user:%s is:issue is:closed closed:>=%s\",type:ISSUE,"
     "first:100,after:$endCursor){issueCount pageInfo{hasNextPage endCursor} nodes{... on Issue{id number closedAt "

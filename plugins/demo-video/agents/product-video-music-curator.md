@@ -62,10 +62,16 @@ Return a JSON object:
     }
   ],
   "selectedTrack": { ... },
-  "downloadCommand": "curl -L 'download_url' -o public/audio/bg-music-raw.mp3",
+  "downloadUrl": "https://assets.mixkit.co/music/738/738.mp3",
   "mixingNotes": "Set to -18dB under voiceover. Fade in over 2s at start, fade out over 3s at end. Duck 3dB during narration."
 }
 ```
+
+`downloadUrl` is the direct https link to the selected track's audio file, copied from the
+page, and nothing else: no shell command, no quotes, no flags. The orchestrator downloads it with
+`fetch-music.sh`, which takes only these hosts: `assets.mixkit.co`, `cdn.pixabay.com`,
+`freemusicarchive.org`, `files.freemusicarchive.org`. For a track elsewhere (Uppbeat needs a
+login), leave `downloadUrl` out and say the user has to download it in a browser.
 
 ## Selection Criteria
 

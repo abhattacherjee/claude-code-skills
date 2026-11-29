@@ -8,6 +8,20 @@ All notable changes to the **review** plugin are documented here.
 
 - `deep`: on your own PR, the trust check no longer stops to ask whether to run code just because the commits carry a `Co-Authored-By: Claude` trailer (#391). Trust now comes from each commit's git author; co-author trailers do not count.
 
+## [1.7.1] - 2026-11-28
+
+### Changed
+
+- `adversarial` 1.6.0: the Gemini adversary is started by one launcher, `gemini-launch.sh`, which `gemini-review.sh` and `review:deep`'s direct fallback both use (#363). It runs Gemini with only a short list of environment variables and with your own Gemini hooks turned off for the call. Before each call it compares the bundled policy and settings files with pinned SHA-256 values, so any edit to them stops the review instead of weakening it. A diff that changes `.gemini/` or `GEMINI.md` gets a note, because Gemini does not load those files during the review.
+- `adversarial`: the local report, the fallback audit file and `.gitignore` are no longer written when the file itself is a symlink or not a regular file (#373). Only the final path component is checked, not parent folders. The report stays in the run dir, and `sink.sh` exits 4 so you know the trail is incomplete.
+- `deep` 1.6.2: the direct Gemini fallback is one `gemini-launch.sh` line.
+
+## [1.7.0] - 2026-11-28
+
+### Security
+
+- `deep` 1.6.1: the `gh pr list --head` and `pr-audit.py local --out` commands work out the branch name in the shell, so the model never types it into a command. A branch name may hold `$(...)`, backticks or `;`. A detached HEAD is refused (#366).
+
 ## [1.6.0] - 2026-11-28
 
 ### Changed

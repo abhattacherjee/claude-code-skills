@@ -15,6 +15,7 @@ source "$SCRIPT_DIR/_lib.sh"
 # Defaults
 DRY_RUN=false
 INIT_MODE=false
+PUBLIC_FLAG=""
 FORCE_LOCAL=false
 GITHUB_USER=""
 SKILLS_LIST=""
@@ -52,7 +53,8 @@ Options:
   --add-plugin <name>    Add a plugin from ./build/<name>/ to plugins/
   --github-user NAME     GitHub username (default: auto-detect via gh api)
   --author NAME          Name for LICENSE copyright (default: Abhishek)
-  --init                 Initialize monorepo (create repo, first commit)
+  --init                 Scan and commit the staged files, then create the repo
+  --public               Consent to creating a public GitHub repo with --init
   --force-local          Sync even when the local ~/.claude/skills copy is OLDER
                          than the copy already in the monorepo (by default such a
                          skill is refused and skipped, see "Reversion guard")
@@ -85,6 +87,9 @@ Plugin-only monorepo (#190):
   marketplace.json too, so one tool writes them in every layout.
 
 --init and a new directory:
+  --init requires --public unless previewing with --dry-run. Before the first
+  commit, staged content and filenames are checked for potential secrets.
+  Fix or remove any flagged file and rerun --init. There is no override.
   --init, or a monorepo directory that does not exist yet, needs the skills
   named with --skills or --add. The old default set (conversation-search,
   skill-authoring, skill-publishing) named top-level skills that no longer
@@ -161,7 +166,7 @@ Stdin:
       redirected to a file, so it assigns nothing back and has no list to lose.
 
 Examples:
-  sync-monorepo.sh --init ~/dev/claude-code-skills
+  sync-monorepo.sh --init --public --add my-new-skill ~/dev/claude-code-skills
   sync-monorepo.sh ~/dev/claude-code-skills
   sync-monorepo.sh --add my-new-skill ~/dev/claude-code-skills
   sync-monorepo.sh --add-plugin <plugin-name> ~/dev/claude-code-skills
@@ -175,6 +180,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run)      DRY_RUN=true; shift ;;
     --init)         INIT_MODE=true; shift ;;
+    --public)       PUBLIC_FLAG=--public; shift ;;
     --skills)       SKILLS_LIST="$2"; shift 2 ;;
     --add)          ADD_SKILL="$2"; ADD_GIVEN=true; shift 2 ;;
     --add-plugin)   ADD_PLUGIN="$2"; shift 2 ;;
@@ -208,6 +214,7 @@ if [[ -z "$MONOREPO_DIR" ]]; then
   echo "Usage: sync-monorepo.sh [options] <monorepo-dir>" >&2
   exit 1
 fi
+export SKILLS_HOME MONOREPO_DIR
 
 # Standalone plugins: distributed via their own marketplace, not this monorepo.
 # THE one place to edit when migrating another plugin out is
@@ -230,6 +237,10 @@ early_fail() {
   fi
   exit 1
 }
+
+if $INIT_MODE && ! $DRY_RUN && [[ -z "$PUBLIC_FLAG" ]]; then
+  early_fail "--init requires --public to create a public GitHub repository"
+fi
 
 STANDALONE_PLUGINS=""
 load_standalone_plugins "$SCRIPT_DIR" || early_fail "standalone-plugins.txt could not be loaded (see above). Nothing was changed."
@@ -272,27 +283,21 @@ check_skill_arguments() {
 check_skill_arguments --skills "$SKILLS_LIST"
 check_skill_arguments --add "$ADD_SKILL"
 
-# check_plugin_build: the checks --add-plugin makes on ./build/$ADD_PLUGIN/
-# before anything is copied. Prints the reason on stderr and returns 1.
-# refuse_plugin_symlinks: plugins/ itself, and every entry directly under it,
-# must not be a symlink. rsync and cp write into plugins/<name>/, and a
-# symlinked one would send that write (and rsync --delete) to wherever the
-# link points, outside the repo (#190 X-001). Prints the reason; returns 1.
+# Check the whole destination tree before any plugin files are written.
 refuse_plugin_symlinks() {
-  local d="$MONOREPO_DIR/plugins" e
+  local d="$MONOREPO_DIR/plugins" link
   [[ -e "$d" || -L "$d" ]] || return 0
-  if [[ -L "$d" ]]; then
-    echo "Error: plugins is a symlink; refusing to write through it" >&2
+  if ! link=$(find "$d" -type l -print -quit); then
+    echo "Error: could not check plugins for symlinks" >&2
     return 1
   fi
-  for e in "$d"/* "$d"/.[!.]*; do
-    if [[ -L "$e" ]]; then
-      echo "Error: plugins/$(basename "$e") is a symlink; refusing to write through it" >&2
-      return 1
-    fi
-  done
+  if [[ -n "$link" ]]; then
+    printf 'Error: %s is a symlink; refusing to write through it\n' "${link#"$MONOREPO_DIR"/}" >&2
+    return 1
+  fi
 }
 
+# Check the --add-plugin build before anything is copied.
 check_plugin_build() {
   PLUGIN_BUILD="./build/$ADD_PLUGIN"
   # Neither ./build, the build directory nor anything in it may be a symlink:
@@ -357,7 +362,9 @@ copy_build_into() {
     cp "$dst/README.md" "$preserved"
   fi
   mkdir -p "$dst"
-  rsync -a --delete --exclude='.DS_Store' "$PLUGIN_BUILD/" "$dst/" || { rm -f "$preserved"; return 1; }
+  # purge_excluded also removes excluded files (secrets) an older copy left.
+  # The README is not excluded and is restored from the copy kept above.
+  { rsync -a --delete "${PUBLISH_EXCLUDES[@]}" "$PLUGIN_BUILD/" "$dst/" && purge_excluded "$dst"; } || { rm -f "$preserved"; return 1; }
   # Restore preserved README (overwrite auto-generated template)
   if [[ -n "$preserved" ]]; then
     cp "$preserved" "$dst/README.md"
@@ -391,23 +398,24 @@ add_plugin_from_build() {
 # .claude-plugin/ and scripts/install-plugin.sh), with ./build/$ADD_PLUGIN/
 # copied in. --add-plugin validates and checks this view before it copies
 # anything, so a build catalogue.py would refuse never lands in plugins/.
-# Symlinks are copied as symlinks, so catalogue.py's symlink checks still see
-# them. Sets STAGE_DIR; remove it with drop_staging_view.
+# Sets STAGE_DIR. Remove it with drop_staging_view.
 make_staging_view() {
   # The copy below must never follow or keep a symlink, so any symlink in what
   # it copies is refused first (#190 X-001).
   local link f
   refuse_plugin_symlinks || return 1
-  for f in plugins .claude-plugin README.md; do
+  for f in .claude-plugin README.md; do
     if [[ -L "$MONOREPO_DIR/$f" ]]; then
       echo "Error: $f is a symlink; the staging copy refuses symlinks" >&2
       return 1
     fi
   done
-  link="$(find "$MONOREPO_DIR/plugins" "$MONOREPO_DIR/.claude-plugin" -type l -print 2>/dev/null | head -1)"
-  if [[ -n "$link" ]]; then
-    echo "Error: ${link#"$MONOREPO_DIR"/} is a symlink; the staging copy refuses symlinks" >&2
-    return 1
+  if [[ -d "$MONOREPO_DIR/.claude-plugin" ]]; then
+    link=$(find "$MONOREPO_DIR/.claude-plugin" -type l -print -quit) || return 1
+    if [[ -n "$link" ]]; then
+      echo "Error: ${link#"$MONOREPO_DIR"/} is a symlink; the staging copy refuses symlinks" >&2
+      return 1
+    fi
   fi
   STAGE_DIR="$(cd "$(mktemp -d)" && pwd -P)"
   mkdir -p "$STAGE_DIR/plugins"
@@ -615,7 +623,6 @@ validate_catalogue_inputs() {
 }
 if [[ -d "$MONOREPO_DIR" ]]; then
   refuse_plugin_symlinks || { echo "Error: nothing was changed." >&2; exit 1; }
-  validate_catalogue_inputs "Nothing was changed."
 fi
 
 # --- Where each manifest's skills come from (#92) ---
@@ -649,14 +656,29 @@ fi
 #     message and exit 1.
 MANIFEST_SKILL_SOURCES=""
 MANIFEST_PLUGINS=""
+
+# Resync also reads home-directory agents with the published filenames.
+check_resync_agent() {
+  check_publish_source "Error: agents/$1" "$HOME/.claude/agents/$1" "" file >&2
+}
+
 map_manifest_skill_sources() {
-  local m pname seen="" pairs sname ssrc sok dir bad="" jqerr published parent fallback errors line
+  local m pname seen="" pairs sname ssrc sok dir bad="" jqerr jqrc published parent fallback errors line
+  local agents agent
   local us=$'\037'
   for m in "$SKILLS_HOME"/*/plugin-manifest.json "$MONOREPO_DIR"/*/plugin-manifest.json \
            ${HIDDEN_MANIFESTS[@]+"${HIDDEN_MANIFESTS[@]}"}; do
     [[ -f "$m" ]] || continue
-    if ! jqerr=$(jq empty "$m" 2>&1); then
-      echo "Error: $m is not valid JSON:" >&2
+    jqrc=0
+    jqerr=$(jq empty "$m" 2>&1) || jqrc=$?
+    if [[ "$jqrc" -ne 0 ]]; then
+      # Bad input gives a "parse error" message. Any other failure (jq missing,
+      # unreadable file, crash) is jq itself, and the exit code differs by version.
+      if [[ "$jqerr" == *"parse error"* ]]; then
+        echo "Error: $m is not valid JSON:" >&2
+      else
+        echo "Error: jq failed (exit $jqrc) while reading $m:" >&2
+      fi
       printf '%s\n' "$jqerr" | sed 's/^/    | /' >&2
       bad=1
       continue
@@ -668,7 +690,7 @@ map_manifest_skill_sources() {
     fi
     parent=${m%/*}
     fallback=${parent##*/}
-    if ! errors=$(manifest_name_errors "$m" "$fallback"); then
+    if ! errors=$(manifest_name_errors "$m" "$fallback") || ! errors=$(manifest_source_errors "$m" "$parent"); then
       while IFS= read -r line; do printf 'Error: %s: %s\n' "$m" "$line" >&2; done <<< "$errors"
       bad=1
       continue
@@ -681,6 +703,12 @@ map_manifest_skill_sources() {
     seen="${seen}${pname}"$'\n'
     is_standalone_plugin "$pname" && continue
     MANIFEST_PLUGINS="${MANIFEST_PLUGINS}${pname}"$'\n'
+    # A build can introduce these agents before the resync stage runs.
+    agents=$(jq -r '.agents | arrays | .[] | objects | .name | strings' "$m") || return 1
+    while IFS= read -r agent; do
+      [[ -n "$agent" ]] || continue
+      check_resync_agent "$agent.md" || bad=1
+    done <<< "$agents"
     published=false
     [[ -d "$MONOREPO_DIR/plugins/$pname/.claude-plugin" ]] && published=true
     # One line per entry: name, source and "ok" or the problem, joined by US. A
@@ -689,6 +717,8 @@ map_manifest_skill_sources() {
       | if type == "string" then [., ".", "ok"]
         elif type == "object" and .notarray then ["", "", "skills is not an array"]
         elif type != "object" then ["", "", "a skills[] entry is \(type), not a name or an object"]
+        elif (.source | type) == "string" and (.source | explode | any(. == 10 or . == 31))
+          then ["", "", "skill source contains a line break or field separator"]
         else
           [ (.name | if type == "string" then . else "" end),
             (.source | if type == "string" then . else "" end),
@@ -703,9 +733,19 @@ map_manifest_skill_sources() {
         bad=1
         continue
       fi
-      dir=$(resolve_source_path "$ssrc" "$(dirname "$m")")
+      dir=$(resolve_source_path "$ssrc" "$parent")
       if [[ -n "$dir" && -f "$dir/SKILL.md" ]]; then
-        dir=$(cd "$dir" && pwd -P)
+        if ! dir=$(physical_path "$dir" && printf .); then
+          echo "Error: $m: cannot resolve skill source" >&2
+          bad=1
+          continue
+        fi
+        dir=${dir%$'\n.'}
+        if [[ "$dir" == *$'\n'* || "$dir" == *"$us"* ]]; then
+          echo "Error: $m: skill source contains a line break or field separator" >&2
+          bad=1
+          continue
+        fi
         MANIFEST_SKILL_SOURCES="${MANIFEST_SKILL_SOURCES}${pname}${us}${sname}${us}${dir}"$'\n'
       elif $published; then
         echo "Error: $m: skill source $ssrc does not resolve (no SKILL.md at $dir)" >&2
@@ -845,14 +885,12 @@ echo "Monorepo:    $MONOREPO_DIR"
 echo "Source:      $SKILLS_HOME"
 echo ""
 
-check_plugin_source_versions
-
 # extract_field, extract_version, short_desc from _lib.sh
 
-# --- Init mode: create monorepo directory and git repo ---
+# --- Check init arguments before discovery ---
 if $INIT_MODE; then
-  if [[ -d "$MONOREPO_DIR/.git" ]]; then
-    echo "Warning: $MONOREPO_DIR already has a .git directory. Skipping init."
+  if [[ -d "$MONOREPO_DIR/.git" || -f "$MONOREPO_DIR/.git" ]]; then
+    echo "Warning: $MONOREPO_DIR already has Git metadata. Skipping init."
     INIT_MODE=false
   else
     # No default skill set any more (see the end of discover_skills): stop
@@ -860,10 +898,6 @@ if $INIT_MODE; then
     if ! $ADD_GIVEN && [[ -z "$SKILLS_LIST" ]]; then
       echo "Error: --init needs the skills to publish, named with --skills or --add" >&2
       exit 1
-    fi
-    echo "Initializing monorepo at $MONOREPO_DIR..."
-    if ! $DRY_RUN; then
-      mkdir -p "$MONOREPO_DIR"
     fi
   fi
 fi
@@ -1040,6 +1074,49 @@ discover_skills() {
 }
 
 SKILLS_TO_SYNC=$(discover_skills)
+
+# Bare skills and plugins without manifests use the local-first source lookup.
+check_named_skill_source() {
+  local src
+  src=$(skill_source_dir "$1") || return 1
+  [[ -n "$src" ]] || return 0
+  check_publish_source "Error: $1" "$src" "" directory >&2
+}
+
+check_resync_sources() {
+  local plugin_dir="$1" entry
+  if ! plugin_has_manifest "${plugin_dir##*/}"; then
+    for entry in "$plugin_dir"/skills/*; do
+      [[ -d "$entry" ]] || continue
+      check_named_skill_source "${entry##*/}" || return 1
+    done
+  fi
+  for entry in "$plugin_dir"/agents/*.md; do
+    [[ -f "$entry" ]] || continue
+    check_resync_agent "${entry##*/}" || return 1
+  done
+}
+
+while IFS= read -r name <&3; do
+  [[ -n "$name" ]] || continue
+  check_named_skill_source "$name" || exit 1
+done 3<<< "$SKILLS_TO_SYNC" </dev/null
+for plugin_dir in "$MONOREPO_DIR"/plugins/*; do
+  [[ -d "$plugin_dir" ]] || continue
+  check_resync_sources "$plugin_dir" || exit 1
+done
+if [[ -n "$ADD_PLUGIN" ]]; then
+  check_resync_sources "./build/$ADD_PLUGIN" || exit 1
+fi
+if [[ -d "$MONOREPO_DIR" ]]; then
+  validate_catalogue_inputs "Nothing was changed."
+fi
+check_plugin_source_versions
+
+if $INIT_MODE; then
+  echo "Initializing monorepo at $MONOREPO_DIR..."
+  if ! $DRY_RUN; then mkdir -p "$MONOREPO_DIR"; fi
+fi
 
 # An empty list needs its own branch both times: `echo ""` emits a newline, so
 # `wc -l` reports 1 skill that does not exist, and the `sed` below renders it as
@@ -1393,6 +1470,10 @@ while IFS= read -r SKILL_NAME <&3; do
         # matches prepare-plugin.sh's resolve_source_path for agents[].source.
         AGENT_SRC_RESOLVED=$(resolve_source_path "$AGENT_SRC" "$SKILL_SRC")
         if [[ -f "$AGENT_SRC_RESOLVED" ]]; then
+          if ! error=$(check_publish_source "agents[$ai].source" "$AGENT_SRC_RESOLVED" "$SKILL_SRC" file); then
+            printf 'Error: %s: %s\n' "$MANIFEST" "$error" >&2
+            exit 1
+          fi
           copy_file "$AGENT_SRC_RESOLVED" "$SKILL_DST/agents/$AGENT_NAME.md" "$SKILL_NAME/agents/$AGENT_NAME.md"
         else
           echo "  Warning: agent source not found: $AGENT_SRC_RESOLVED"
@@ -1762,7 +1843,10 @@ if [[ -x "$PREPARE_SCRIPT" ]]; then
             fi
 
             mkdir -p "$_PLUGIN_DST"
-            rsync -a --delete --exclude='.DS_Store' "$_BUILD_DIR/" "$_PLUGIN_DST/"
+            # purge_excluded also removes excluded files (secrets) an older
+            # copy left. The README is restored from the copy kept above.
+            rsync -a --delete "${PUBLISH_EXCLUDES[@]}" "$_BUILD_DIR/" "$_PLUGIN_DST/"
+            purge_excluded "$_PLUGIN_DST"
 
             # Restore preserved README
             _PRESERVED_MSG=""
@@ -1869,12 +1953,50 @@ fi
 # Patches skill content directly (SKILL.md, scripts/, references/, agents/)
 # without touching plugin README/plugin.json (those are managed separately).
 # CHANGELOG.md IS synced from source to keep version history in sync.
+publish_dirs_differ() {
+  local rc=0
+  diff -rq "${PUBLISH_EXCLUDES[@]}" "$1" "$2" >/dev/null || rc=$?
+  case "$rc" in
+    0) return 1 ;;
+    1) return 0 ;;
+    *) exit 1 ;; # diff could not read the directories.
+  esac
+}
+
+# publish_section_differs <plugin-dir> <source-dir>: true when the plugin copy
+# of a section needs a resync. A section that exists on one side only counts
+# (the first reference was added, or the last one was removed), and so does an
+# excluded secret-like file left in the plugin copy by an older release.
+publish_section_differs() {
+  local plugin_dir="$1" source_dir="$2" left
+  if [[ -d "$plugin_dir" && -d "$source_dir" ]]; then
+    if left=$(find "$plugin_dir" \( -iname '.env*' -o -iname '*.pem' -o -iname '*.key' \) -print -quit) \
+        && [[ -n "$left" ]]; then
+      return 0
+    fi
+    publish_dirs_differ "$plugin_dir" "$source_dir"
+    return
+  fi
+  [[ -d "$plugin_dir" || -d "$source_dir" ]]
+}
+
 if [[ -d "$MONOREPO_DIR/plugins" ]]; then
   PLUGINS_RESYNCED=0
   for _PLUGIN_DIR in "$MONOREPO_DIR/plugins"/*/; do
     [[ ! -d "$_PLUGIN_DIR" ]] && continue
     _PLUGIN_NAME=$(basename "$_PLUGIN_DIR")
     _PLUGIN_DRIFTED=false
+
+    # Excluded secret-like files at the plugin root (left by an older release)
+    # are removed on every sync, even when nothing else changed.
+    while IFS= read -r -d '' _STALE; do
+      if $DRY_RUN; then
+        echo "  WOULD REMOVE  plugins/$_PLUGIN_NAME/${_STALE##*/}"
+      else
+        rm -f -- "$_STALE"
+        echo "  REMOVED  plugins/$_PLUGIN_NAME/${_STALE##*/} (excluded secret-like file)"
+      fi
+    done < <(find "$_PLUGIN_DIR" -maxdepth 1 ! -type d \( -iname '.env*' -o -iname '*.pem' -o -iname '*.key' \) -print0)
 
     # Every copy below resolves its source through the same local-first
     # skill_source_dir() the main loop refused, so without this the resync
@@ -1911,18 +2033,20 @@ if [[ -d "$MONOREPO_DIR/plugins" ]]; then
       fi
     done
 
-    # Check scripts
+    # Check the same directories and patterns that the resync copies.
     if ! $_PLUGIN_DRIFTED; then
-      for _PSCRIPTS in "$_PLUGIN_DIR"skills/*/scripts; do
-        [[ ! -d "$_PSCRIPTS" ]] && continue
-        _SNAME=$(basename "$(dirname "$_PSCRIPTS")")
+      for _PSKILL_DIR in "$_PLUGIN_DIR"skills/*; do
+        [[ -d "$_PSKILL_DIR" ]] || continue
+        _SNAME=${_PSKILL_DIR##*/}
         if plugin_skill_refused "$_PLUGIN_NAME" "$_SNAME" >/dev/null; then continue; fi
         _SNAME_SRC=$(plugin_skill_source "$_PLUGIN_NAME" "$_SNAME")
-        _SRC_SCRIPTS="${_SNAME_SRC:+$_SNAME_SRC/scripts}"
-        if [[ -n "$_SRC_SCRIPTS" && -d "$_SRC_SCRIPTS" ]]; then
-          _SDIFF=$(diff -rq "$_PSCRIPTS" "$_SRC_SCRIPTS" 2>/dev/null | grep -v '.DS_Store' || true)
-          if [[ -n "$_SDIFF" ]]; then _PLUGIN_DRIFTED=true; break; fi
-        fi
+        [[ -n "$_SNAME_SRC" ]] || continue
+        for _section in scripts references; do
+          if publish_section_differs "$_PSKILL_DIR/$_section" "$_SNAME_SRC/$_section"; then
+            _PLUGIN_DRIFTED=true
+            break 2
+          fi
+        done
       done
     fi
 
@@ -1971,37 +2095,28 @@ if [[ -d "$MONOREPO_DIR/plugins" ]]; then
           if $DRY_RUN; then
             echo "  WOULD UPDATE  plugins/$_PLUGIN_NAME/skills/$_SNAME/SKILL.md"
           else
-            cp "$_SRC/SKILL.md" "$_PSKILL_DIR/SKILL.md"
+            copy_file "$_SRC/SKILL.md" "$_PSKILL_DIR/SKILL.md" "$_SNAME/SKILL.md" >/dev/null
             _PATCHED="${_PATCHED:+$_PATCHED, }SKILL.md"
           fi
         fi
 
-        # scripts/
-        if [[ -d "$_SRC/scripts" && -d "$_PSKILL_DIR/scripts" ]]; then
-          _SDIFF=$(diff -rq "$_PSKILL_DIR/scripts" "$_SRC/scripts" 2>/dev/null | grep -v '.DS_Store' || true)
-          if [[ -n "$_SDIFF" ]]; then
-            if $DRY_RUN; then
-              echo "  WOULD UPDATE  plugins/$_PLUGIN_NAME/skills/$_SNAME/scripts/"
+        for _section in scripts references; do
+          publish_section_differs "$_PSKILL_DIR/$_section" "$_SRC/$_section" || continue
+          if $DRY_RUN; then
+            echo "  WOULD UPDATE  plugins/$_PLUGIN_NAME/skills/$_SNAME/$_section/"
+          else
+            if [[ -d "$_SRC/$_section" ]]; then
+              copy_dir "$_SRC/$_section" "$_PSKILL_DIR/$_section" "$_SNAME/$_section/" >/dev/null
             else
-              rsync -a --delete --exclude='.DS_Store' "$_SRC/scripts/" "$_PSKILL_DIR/scripts/"
+              # The source no longer has this section: remove the stale copy.
+              rm -rf -- "$_PSKILL_DIR/${_section:?}"
+            fi
+            if [[ "$_section" == scripts && -d "$_PSKILL_DIR/scripts" ]]; then
               find "$_PSKILL_DIR/scripts" -name '*.sh' -exec chmod +x {} \; 2>/dev/null || true
-              _PATCHED="${_PATCHED:+$_PATCHED, }scripts"
             fi
+            _PATCHED="${_PATCHED:+$_PATCHED, }$_section"
           fi
-        fi
-
-        # references/
-        if [[ -d "$_SRC/references" && -d "$_PSKILL_DIR/references" ]]; then
-          _RDIFF=$(diff -rq "$_PSKILL_DIR/references" "$_SRC/references" 2>/dev/null | grep -v '.DS_Store' || true)
-          if [[ -n "$_RDIFF" ]]; then
-            if $DRY_RUN; then
-              echo "  WOULD UPDATE  plugins/$_PLUGIN_NAME/skills/$_SNAME/references/"
-            else
-              rsync -a --delete --exclude='.DS_Store' "$_SRC/references/" "$_PSKILL_DIR/references/"
-              _PATCHED="${_PATCHED:+$_PATCHED, }references"
-            fi
-          fi
-        fi
+        done
 
         # CHANGELOG.md — sync from source skill to plugin skill directory
         if [[ -f "$_SRC/CHANGELOG.md" && -f "$_PSKILL_DIR/CHANGELOG.md" ]]; then
@@ -2009,7 +2124,7 @@ if [[ -d "$MONOREPO_DIR/plugins" ]]; then
             if $DRY_RUN; then
               echo "  WOULD UPDATE  plugins/$_PLUGIN_NAME/skills/$_SNAME/CHANGELOG.md"
             else
-              cp "$_SRC/CHANGELOG.md" "$_PSKILL_DIR/CHANGELOG.md"
+              copy_file "$_SRC/CHANGELOG.md" "$_PSKILL_DIR/CHANGELOG.md" "$_SNAME/CHANGELOG.md" >/dev/null
               _PATCHED="${_PATCHED:+$_PATCHED, }CHANGELOG.md"
             fi
           fi
@@ -2037,7 +2152,7 @@ if [[ -d "$MONOREPO_DIR/plugins" ]]; then
             if $DRY_RUN; then
               echo "  WOULD UPDATE  plugins/$_PLUGIN_NAME/CHANGELOG.md"
             else
-              cp "$_FIRST_SRC_CL" "$_PLUGIN_DIR/CHANGELOG.md"
+              copy_file "$_FIRST_SRC_CL" "$_PLUGIN_DIR/CHANGELOG.md" "$_PLUGIN_NAME/CHANGELOG.md" >/dev/null
               _PATCHED="${_PATCHED:+$_PATCHED, }root CHANGELOG.md"
             fi
           fi
@@ -2054,7 +2169,7 @@ if [[ -d "$MONOREPO_DIR/plugins" ]]; then
             if $DRY_RUN; then
               echo "  WOULD UPDATE  plugins/$_PLUGIN_NAME/agents/$_AFILE"
             else
-              cp "$_SRC_AGENT" "$_PAGENT"
+              copy_file "$_SRC_AGENT" "$_PAGENT" "agents/$_AFILE" >/dev/null
               _PATCHED="${_PATCHED:+$_PATCHED, }agents/$_AFILE"
             fi
           fi
@@ -2593,15 +2708,30 @@ if $INIT_MODE && ! $DRY_RUN && [[ -n "$CAT_HAND_EDITS" ]]; then
 elif $INIT_MODE && ! $DRY_RUN; then
   echo "Initializing git repository..."
   cd "$MONOREPO_DIR"
-  git init
-  git add -A
+  (
+    # Reserve the directory first so cleanup removes only this run's Git metadata.
+    mkdir .git
+    trap 'rm -rf .git' EXIT
+    git init
+    git add -A
+    if ! hits=$(staged_secret_hits); then
+      echo "Error: could not scan the staged files. Initial commit refused." >&2
+      exit 1
+    fi
+    if [[ -n "$hits" ]]; then
+      printf 'Potential secrets in staged files:\n%s\n' "$hits" >&2
+      echo "Initial commit refused. Fix or remove the flagged files and rerun --init. There is no override." >&2
+      exit 1
+    fi
+    trap - EXIT
+  )
   # SKILLS_SYNCED_COUNT, not SKILL_COUNT (issue #81, second pass): "synced" is
   # past tense, persisted into a commit message this time.
   git commit -m "Initial commit: $SKILLS_SYNCED_COUNT skills synced from local source"
 
   echo ""
   echo "Creating GitHub repository..."
-  gh repo create claude-code-skills --public \
+  gh repo create claude-code-skills "$PUBLIC_FLAG" \
     --description "A curated collection of reusable Agent Skills for Claude Code, Cursor, Codex CLI, and Gemini CLI" \
     --source . --push
 

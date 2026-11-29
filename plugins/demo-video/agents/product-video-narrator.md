@@ -17,50 +17,34 @@ Take a narration script (scene-by-scene or full), generate TTS audio files, and 
 - `voice`: The selected voice configuration
 - `outputDir`: Where to save audio files (typically `public/audio/`)
 - `ttsProvider`: "openai" or "macos"
+- `generateVoiceover`: the absolute path to the produce skill's `generate-voiceover.sh`
 
 ## Workflow
 
-### For OpenAI TTS
+Narration text is never typed into a shell command, for either provider. Quotes, `$(...)` or
+backticks in a line of script would run as code inside double quotes. The text goes into a JSON
+file and the script reads it from there.
 
-1. Check for `OPENAI_API_KEY` in environment
-2. If not found, prompt user to authenticate (the orchestrator handles this)
-3. Generate audio per scene using `gpt-4o-mini-tts` model
-4. Use the `instructions` field to control delivery style
-5. Save as MP3 files in the output directory
-
-Generate audio with this Node.js script pattern:
-
-```javascript
-import OpenAI from "openai";
-import { writeFileSync } from "fs";
-
-const openai = new OpenAI();
-
-async function generateNarration(text, voice, instructions, outputPath) {
-  const response = await openai.audio.speech.create({
-    model: "gpt-4o-mini-tts",
-    voice: voice,
-    input: text,
-    instructions: instructions,
-    response_format: "mp3",
-    speed: 0.95, // Slightly slower for premium feel
-  });
-  const buffer = Buffer.from(await response.arrayBuffer());
-  writeFileSync(outputPath, buffer);
-  return outputPath;
-}
-```
-
-### For macOS TTS
-
-1. Use the `say` command with the selected voice
-2. Generate AIFF first, then convert to MP3 via ffmpeg
-3. Save to output directory
-
-```bash
-say -v "Samantha" -o /tmp/scene.aiff "Your script here"
-ffmpeg -i /tmp/scene.aiff -codec:a libmp3lame -qscale:a 2 public/audio/scene.mp3
-```
+1. Write the narration with the **Write tool** (never `echo`, `printf` or a heredoc) to
+   `narration.json` in the project directory: a JSON array, one object per scene, each with a
+   non-empty `"text"`. Put delivery style in each scene's `"instructions"` field (OpenAI only),
+   not on the command line:
+   ```json
+   [
+     { "scene": "hook", "text": "What if the hardest part was already done?", "instructions": "Speak with gentle curiosity." },
+     { "scene": "intro", "text": "A smarter way to get started." }
+   ]
+   ```
+2. Run the script the orchestrator named, from the project directory, with only fixed words
+   (provider and voice names) on the command line:
+   ```bash
+   "<generateVoiceover>" narration.json public/audio --provider openai --voice coral
+   "<generateVoiceover>" narration.json public/audio --provider macos --voice Samantha
+   ```
+   The OpenAI provider needs `OPENAI_API_KEY`; if it is not set, stop and report it (the
+   orchestrator handles authentication). The macOS provider needs `say` and `ffmpeg`.
+3. If the script exits **3**, a package it needs is not installed. Report the `Would install:`
+   line back to the orchestrator, which asks the user. Never pass `--install` yourself.
 
 ### Per-Scene Audio Generation
 

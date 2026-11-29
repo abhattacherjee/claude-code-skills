@@ -8,6 +8,18 @@ All notable changes to the **deep** skill (was `deep-review`) are documented her
 
 - The Phase 0a trust check no longer stops to ask "run code or report only?" on your own PR because its commits carry a `Co-Authored-By: Claude` trailer (#391). `references/untrusted-input.md` now says trust comes from each commit's git author only.
 
+## [1.6.2] - 2026-11-28
+
+### Changed
+
+- The direct Gemini fallback in `references/untrusted-input.md` is one `gemini-launch.sh` line, so it gets the same minimal environment, hooks-off settings and pinned policy as `gemini-review.sh` (#363). A doc test pins the line.
+
+## [1.6.1] - 2026-11-28
+
+### Security
+
+- Step 1 finds the PR with `b=$(git branch --show-current); [ -n "$b" ] && gh pr list --head "$b"`, and the local audit file is written to `./<branch with / as ->.adversarial-review.md` by a command that works out the name itself. The model never types a branch name, which can hold `$(...)`, backticks or `;`. A detached HEAD is refused (#366).
+
 ## [1.6.0] - 2026-11-28
 
 ### Added

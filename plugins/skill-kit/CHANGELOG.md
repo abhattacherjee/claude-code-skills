@@ -2,6 +2,12 @@
 
 All notable changes to the **skill-kit** plugin are documented here.
 
+## [1.4.0] - 2026-11-28
+
+### Security
+
+- `publish` 1.4.0: publishing refuses sources outside its allowed roots and symlinks in what it copies, `--init` needs `--public` and a clean secret scan, `install-plugin.sh` only replaces or removes skills it installed, and `release-monorepo.sh` pushes only `main` and the new tag. Skills installed before install receipts existed are skipped on install until you use `--force`. See `skills/publish/CHANGELOG.md` (#370, #379).
+
 ## [1.3.2] - 2026-11-28
 
 ### Changed

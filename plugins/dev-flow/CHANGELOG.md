@@ -2,6 +2,12 @@
 
 All notable changes to the **dev-flow** plugin are documented here.
 
+## [1.2.0] - 2026-11-28
+
+### Security
+
+- `worktree` 1.2.0: `setup-worktree.sh create` no longer runs `npm install` unless you pass `--install`. It prints the `install <branch>` command to run later. `--no-install` is still accepted and does nothing. The `install` command is unchanged (#379).
+
 ## [1.1.0] - 2026-10-09
 
 ### Changed

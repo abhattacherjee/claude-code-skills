@@ -2,7 +2,7 @@
 name: prune-branches
 description: "Audits and cleans stale git branches across local and remote. Use when: (1) repository has accumulated stale feature/hotfix/release branches after merges, (2) Dependabot PRs pile up with superseded older versions, (3) temp branches from git-flow-finish scripts linger as orphans, (4) git branch -d fails with 'not fully merged' on squash-merged branches, (5) periodic repo hygiene after multiple releases or hotfix cycles, (6) Dependabot PRs have been triaged into GitHub issues and the original PRs are stale, (7) 'branch cleanup' or /git-branch-cleanup (the old name of this skill)."
 metadata:
-  version: 2.1.0
+  version: 2.1.1
 ---
 
 # Git Branch Cleanup
@@ -41,7 +41,7 @@ The dry run prints the audit, then `=== Plan ===`. The first plan line is `repo 
 | Category | Detection Method | Deletion Strategy |
 |----------|-----------------|-------------------|
 | Local branches with remote `[gone]` | `git for-each-ref` where `%(upstream:track)` is `[gone]` | `git branch -d` when the audited tip is in `HEAD`, or `git branch -D` when a merged PR from the same repo has a head commit equal to the audited tip (checked with `gh pr list`). The script re-reads the tip right before the delete and skips the branch if it moved. Git's own delete refuses a branch in use by a worktree, a rebase or a bisect: `SKIPPED local (git refused: <git's message>)`, exit 5. Otherwise skipped. |
-| Finished hotfix/release branches | `git merge-base --is-ancestor` against main | `git push --force-with-lease` on the audited SHA |
+| Finished hotfix/release branches | The tip must be an ancestor of `origin/main` AND equal the `headRefOid` of a merged PR from the same repo (`isCrossRepository == false`). A branch pushed from main with no commits of its own, a reused name, or a release merged locally with no PR is reported as `KEPT (on main, no merged PR at this tip)`. A failed PR lookup reports `UNKNOWN`, leaves the branch alone, and exits 3. | `git push --force-with-lease` on the audited SHA |
 | Orphan temp branches | Matches `temp-*` or `feature/temp-*` and has no open PR. The tip must be an ancestor of `origin/main` or `origin/develop`, or equal the `headRefOid` of a merged PR from the same repo (`isCrossRepository == false`). Otherwise the branch is reported as `KEPT (unmerged work, no open PR)`. A failed lookup reports `UNKNOWN`, leaves the branch alone, and exits 3. | `git push --force-with-lease` on the audited SHA |
 | Superseded Dependabot PRs | Same dep_key with older PR number | Close PR with comment. Dependabot normally deletes its own branch when its PR closes; the script does not delete it. |
 | Issue-tracked Dependabot PRs | Cross-reference PR with GitHub issues (from triage) | Close PR with issue reference comment |

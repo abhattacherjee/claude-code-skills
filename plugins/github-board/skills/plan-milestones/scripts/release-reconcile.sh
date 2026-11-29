@@ -278,6 +278,10 @@ LAST_LABEL="${LAST_TAG:-the last tag (none)}"
 { cut -f1 "$TMP/refs"; cut -f1 "$TMP/crefs"; } | sort -n -u > "$TMP/issues"
 while IFS= read -r num; do
   [ -n "$num" ] || continue
+  if ! [[ "$num" =~ ^[0-9]+$ ]]; then
+    echo "WARN: skipping non-numeric issue reference: $num" >&2
+    continue
+  fi
   if ! RAW=$(gh api graphql -f query="$QUERY" -f o="$OWNER" -f n="$NAME" -F num="$num" 2>"$TMP/err"); then
     if grep -q "Could not resolve to an issue or pull request" "$TMP/err"; then
       echo "NOTE #$num: named by a closing keyword, but not found in $REPO" >> "$TMP/note"
