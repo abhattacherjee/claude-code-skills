@@ -144,9 +144,11 @@ Does the user have an EXISTING Figma design to use as input?
 
 1. **Extract design tokens**:
    ```bash
-   "${CLAUDE_SKILL_DIR}/scripts/extract-design-tokens.sh" ./frontend --format html > /tmp/tokens.html
+   TOKENS_DIR="$(mktemp -d)"
+   "${CLAUDE_SKILL_DIR}/scripts/extract-design-tokens.sh" ./frontend --format html > "$TOKENS_DIR/tokens.html"
+   echo "$TOKENS_DIR/tokens.html"
    ```
-2. **Build standalone HTML** using extracted tokens + chosen design
+2. **Build standalone HTML** using extracted tokens (the `tokens.html` path the echo printed) + chosen design
 3. **Include surrounding UI context** — show the new element within existing page layout
 4. **Serve and capture** — same as Workflow B
 5. **Clean up** — delete standalone HTML
