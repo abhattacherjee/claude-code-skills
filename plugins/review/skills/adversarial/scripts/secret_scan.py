@@ -43,7 +43,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from audit_record import SECRET_PATTERNS  # noqa: E402
+from audit_record import SECRET_PATTERNS, redact  # noqa: E402
 
 EXIT_CLEAN, EXIT_USAGE, EXIT_HIT = 0, 2, 4
 EXIT_UNLISTABLE = 3
@@ -379,9 +379,10 @@ def main(argv=None):
             return EXIT_USAGE
         paths = list(changed_paths(text))
         for path in paths:
-            if not path.isprintable():
+            # U+FFFD stands in for a byte that is not UTF-8, so the name is not the real one.
+            if not path.isprintable() or "\ufffd" in path:
                 print("secret_scan: a changed file name has a non-printable character: %s; "
-                      "refusing to list files" % show(path), file=sys.stderr)
+                      "refusing to list files" % redact(show(path))[0], file=sys.stderr)
                 return EXIT_UNLISTABLE
         for path in paths:
             print(path)

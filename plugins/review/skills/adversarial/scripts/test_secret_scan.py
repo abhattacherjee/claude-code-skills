@@ -477,9 +477,22 @@ class ListFilesTests(Base):
 
     def test_a_path_with_a_newline_is_refused_with_exit_3(self):
         # Escaped it would read like a backslash-n path, and neither is a file a reviewer can open.
-        res = self.run_scan("--list-files", self.put("nl.diff", diff_header("a\\nb") + diff("ok.py", "x")))
+        # ok.py comes first, so a scanner that prints as it checks would leave it on stdout.
+        res = self.run_scan("--list-files", self.put("nl.diff", diff("ok.py", "x") + diff_header("a\\nb")))
         self.assertEqual((res.returncode, res.stdout), (3, ""), res.stderr)
         self.assertIn("a changed file name has a non-printable character: a\\nb; refusing to list files", res.stderr)
+
+    def test_the_refusal_masks_a_key_in_the_file_name(self):
+        key = "AKIA" + "ABCDEFGHIJKLMNOP"
+        res = self.run_scan("--list-files", self.put("key.diff", diff_header(key + "\\nx.txt")))
+        self.assertEqual((res.returncode, res.stdout), (3, ""), res.stderr)
+        self.assertNotIn(key, res.stderr)
+        self.assertIn("REDACTED", res.stderr)
+
+    def test_a_name_with_a_byte_that_is_not_utf8_is_refused(self):
+        # unquote() turns \377 into U+FFFD, which prints and could match a real U+FFFD name.
+        res = self.run_scan("--list-files", self.put("ff.diff", diff("ok.py", "x") + diff_header("f\\377.txt")))
+        self.assertEqual((res.returncode, res.stdout), (3, ""), res.stderr)
 
     def test_a_backslash_path_and_a_normal_path_are_listed_as_written(self):
         text = diff_header("dir\\\\file.txt") + diff("ok.py", "x")
