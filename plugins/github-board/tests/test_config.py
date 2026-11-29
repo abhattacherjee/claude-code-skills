@@ -310,6 +310,27 @@ def test_init_rejects_an_owner_with_a_trailing_newline():
     assert not load_lib().config_path().exists()
 
 
+# X-005: the temp name must not grow with the target's basename (255-byte filename limit).
+# 245 bytes: the old "." + name + "." + random + ".tmp" form overflowed here.
+def test_init_writes_through_a_symlink_with_a_long_target_name(cfg_home, tmp_path):
+    target = tmp_path / "dotfiles" / ("c" * 240 + ".json")
+    target.parent.mkdir()
+    c = cfg_copy(); del c["create_board"]
+    try:
+        target.write_text(json.dumps(c))
+    except OSError:
+        pytest.skip("this filesystem refuses a 245-byte filename")
+    path = cfg_home / "github-board" / "config.json"
+    path.parent.mkdir(parents=True)
+    path.symlink_to(target)
+    r = run_cli("init", "--require", "create_board",
+                stdin=json.dumps({"create_board": {"template_owner": "octo-org", "template_number": 4}}))
+    assert r.returncode == 0, r.stderr
+    assert path.is_symlink() and os.readlink(path) == str(target)
+    assert json.loads(target.read_text())["create_board"]["template_number"] == 4
+    assert not list(target.parent.glob("*.tmp"))
+
+
 # C-004: init writes through a symlinked config (a dotfiles link) and keeps the link.
 def test_init_writes_through_a_config_symlink(cfg_home, tmp_path):
     target = tmp_path / "dotfiles" / "config.json"

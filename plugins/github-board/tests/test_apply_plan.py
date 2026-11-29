@@ -171,6 +171,27 @@ def test_dry_run_lists_closed_moves(tmp_path):
     assert _patches(calls) == []
 
 
+def test_non_numeric_milestone_number_is_refused_before_any_patch(tmp_path, monkeypatch):
+    # The ambiguity check already drops a milestone without a numeric number, so a real list
+    # cannot reach the guard. Stub the producer: a jq shim answers the title -> number map
+    # with "@x" and passes every other jq call through.
+    shim_dir = tmp_path / "shim"
+    shim_dir.mkdir()
+    real_jq = shutil.which("jq")
+    shim = shim_dir / "jq"
+    shim.write_text("#!/bin/sh\n"
+                    'case "$*" in *from_entries*) echo \'{"v0.6":"@x"}\'; exit 0;; esac\n'
+                    f'exec {real_jq} "$@"\n')
+    shim.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shim_dir}{os.pathsep}{os.environ['PATH']}")
+    r, calls, _ = _run(tmp_path, {"moves": [
+        {"issue": 11, "to": "v0.6", "rationale": "belongs with the v0.6 theme"}]}, "--apply")
+    assert r.returncode != 0, r.stdout + r.stderr
+    assert "#11 -> v0.6: FAILED — milestone v0.6 has a number that is not numeric (@x)" in r.stderr
+    assert not [c for c in calls if "milestone=@x" in c], calls
+    assert _patches(calls) == []
+
+
 def test_failed_write_prints_error_and_exits_1(tmp_path):
     r, calls, _ = _run(tmp_path, {"closed_moves": [{"issue": 181, "to": "v0.6"},
                                                    {"issue": 182, "to": "v0.6"}]},

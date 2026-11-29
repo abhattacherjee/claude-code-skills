@@ -336,7 +336,7 @@ def read_payload(from_file: Optional[str]) -> Any:
 
 
 def _write_private(path: Path, text: str) -> None:
-    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix="." + path.name + ".", suffix=".tmp")
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".gb-", suffix=".tmp")
     try:
         try:
             os.fchmod(fd, 0o600)
