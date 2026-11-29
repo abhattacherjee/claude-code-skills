@@ -452,6 +452,13 @@ class ListFilesTests(Base):
         text = "diff --git a/a b b/a b\n--- a/a b\t\n+++ b/a b\t\n@@ -1 +1 @@\n-a\n+b\n"
         self.assertEqual(self.list_files("space.diff", text), "a b\n")
 
+    def test_a_spaced_name_that_only_the_diff_header_carries_is_listed_whole(self):
+        # C-010: no ---/+++ and no rename lines, so header_paths is the only source.
+        text = ("diff --git a/dir x/a b b/dir x/a b\nold mode 100644\nnew mode 100755\n"
+                "diff --git a/img 1.png b/img 1.png\nindex 1..2 100644\n"
+                "Binary files a/img 1.png and b/img 1.png differ\n")
+        self.assertEqual(self.list_files("space-header.diff", text), "dir x/a b\nimg 1.png\n")
+
     def test_a_deletion_whose_header_has_no_new_side_lists_the_old_path(self):
         text = ('diff --git "a/gone" "/dev/null"\ndeleted file mode 100644\n--- "a/gone"\n'
                 "+++ /dev/null\n@@ -1 +0,0 @@\n-x\n")

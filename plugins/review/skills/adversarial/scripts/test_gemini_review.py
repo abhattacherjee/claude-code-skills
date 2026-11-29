@@ -795,6 +795,28 @@ class LauncherTests(unittest.TestCase):
         seen = argv_log.read_text() if argv_log.exists() else ""
         for secret in (key1, key2, pw):
             self.assertNotIn(secret, seen)
+        # X-014: the PATH stub misses `/usr/bin/env -i NAME=value`. The old launcher's
+        # form was an exec of env; no code line of the launcher may name `env` as a command.
+        for line in LAUNCHER.read_text().replace("\\\n", " ").splitlines():
+            if line.lstrip().startswith("#"):
+                continue
+            with self.subTest(line=line):
+                self.assertNotRegex(line, r"(?:^|[\s;&|(/])env(?:\s|$)")
+
+    def test_a_read_only_exported_variable_stops_the_launcher_and_the_stub_never_runs(self):
+        # X-013: `unset` cannot remove a read-only variable, so it would reach gemini.
+        # BASH_ENV runs inside the launcher's bash before its first line, which is how
+        # a caller can hand it a read-only export.
+        h = GeminiHarness(self, [FOUND])
+        canary = "REVIEW_RO_CANARY_" + "7f3a"
+        rc_file = h.put("bashenv.sh", "export %s=sec-value\nreadonly %s\n" % (canary, canary))
+        h.env["BASH_ENV"] = str(rc_file)
+        proc = self.launch(h)
+        out, err = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 1, err)
+        self.assertIn(canary, err)
+        self.assertNotIn("sec-value", err)
+        self.assertEqual(h.calls(), [])
 
     def test_an_allowlisted_variable_that_is_unset_is_omitted_not_passed_empty(self):
         h = GeminiHarness(self, [FOUND])
@@ -841,11 +863,16 @@ class LauncherTests(unittest.TestCase):
         h.env.update(GEMINI_STUB_PIDS=str(pids), GEMINI_STUB_SLEEP="30")
         proc = self.launch(h, timeout="60")
         self.addCleanup(proc.kill)
+        # X-017: the file exists before it is complete; wait for both PIDs (stub and child).
+        found = []
         deadline = time.time() + 20
-        while time.time() < deadline and not pids.exists():
+        while time.time() < deadline:
+            found = pids.read_text().split() if pids.exists() else []
+            if len(found) == 2:
+                break
             time.sleep(0.1)
-        self.assertTrue(pids.exists(), "the stub did not start")
-        found = [int(p) for p in pids.read_text().split()]
+        self.assertEqual(len(found), 2, "the stub did not write both PIDs: %r" % found)
+        found = [int(p) for p in found]
         for pid in found:
             self.addCleanup(kill_quietly, pid)
         proc.send_signal(sig)
@@ -862,6 +889,36 @@ class LauncherTests(unittest.TestCase):
 
     def test_hup_to_the_launcher_stops_the_stub_and_its_child(self):
         self.assert_signal_stops_the_stub(signal.SIGHUP, 129)
+
+    def test_a_signal_between_the_fork_and_runner_pid_still_stops_the_stub_and_its_child(self):
+        # C-011: the `${!:-}` fallback in on_signal. A scratch copy of the launcher waits,
+        # right after the fork and before RUNNER_PID=$!, until the stub has started, then
+        # sends TERM to itself. No hook exists in the shipped launcher.
+        h = GeminiHarness(self, [FOUND])
+        d = self.launch_copy(h)
+        pids = h.dir / "pids"
+        h.env.update(GEMINI_STUB_PIDS=str(pids), GEMINI_STUB_SLEEP="120")
+        copy = d / "gemini-launch.sh"
+        text = copy.read_text()
+        anchor = ") &\nRUNNER_PID=$!\n"
+        self.assertEqual(text.count(anchor), 1)
+        hook = ('for _ in $(seq 1 300); do\n'
+                '  [[ "$(wc -w < "%s" 2>/dev/null || echo 0)" -ge 2 ]] && break\n'
+                '  sleep 0.1\n'
+                'done\n'
+                '[[ -z "$RUNNER_PID" ]] && kill -TERM $$\n' % pids)
+        copy.write_text(text.replace(anchor, ") &\n" + hook + "RUNNER_PID=$!\n"))
+        proc = self.launch(h, timeout="300", launcher=copy)
+        self.addCleanup(proc.kill)
+        # wait(), not communicate(): an orphaned runner would hold the pipes open and hide the leak.
+        proc.wait(timeout=30)
+        found = pids.read_text().split() if pids.exists() else []
+        self.assertEqual(len(found), 2, "the stub did not write both PIDs: %r" % found)
+        for pid in found:
+            self.addCleanup(kill_quietly, int(pid))
+        self.assertEqual(proc.returncode, 143)
+        for pid in found:
+            self.assertTrue(wait_dead(int(pid)), "pid %s survived the signal" % pid)
 
     def test_missing_or_empty_settings_stop_the_launcher_and_the_stub_never_runs(self):
         h = GeminiHarness(self, [FOUND])
@@ -898,17 +955,70 @@ class LauncherTests(unittest.TestCase):
                 self.assertNotRegex(text, r"(?m)^\s*gemini --approval-mode")
                 self.assertNotIn("--admin-policy", text)
 
-    # A command word `gemini` (line start, after ; & | ` or $( , optionally after exec or
-    # command) that is not the harmless `gemini --version` probe.
-    DIRECT_GEMINI = re.compile(r"(?m)(?:^|[;&|`]|\$\()[ \t]*(?:(?:exec|command)[ \t]+)?gemini(?=[ \t])(?![ \t]+--version\b)")
+    # `gemini` as a command word in any position: line start, or after ; & | ( { ` $( or a
+    # keyword (exec, command, then, do, else, if, while, until, time, !), optionally after
+    # NAME=value words. Not `gemini-launch.sh` (a name character follows), not
+    # `command -v gemini` (an option sits between), not the `gemini --version` probe.
+    _KW = r"[ \t]*(?:(?:exec|command|then|do|else|if|while|until|time|!)[ \t]+)*(?:[A-Za-z_]\w*=\S*[ \t]+)*"
+    _WORD = r"gemini(?![\w./-])(?![ \t]+--version\b)"
+    # What may follow a piped `gemini`: the end of the line, a redirect, a separator, a
+    # closing paren, an option, or a pipe into a filter. `codex | gemini | claude-only` is not.
+    _PIPE_END = (r"(?=[ \t]*(?:$|[;&<>)-]|\|[ \t]*(?:jq|tee|python3?|grep|sed|awk|cat|head|tail|tr|wc|sort)\b))")
+    DIRECT_GEMINI = re.compile(
+        # line start, ; & && || ` {: not a bare `gemini)` (a case pattern)
+        r"(?m)(?:(?:^|[;&`{]|\|\|)" + _KW + _WORD + r"(?![ \t]*\)))"
+        # a pipe, spaced or not (`cat f | gemini`, `cat f |gemini`, inside $( ) too). Not the
+        # alternation `codex|gemini`, `claude | gemini | codex` or `auto|codex|gemini)`.
+        r"|(?:(?<!codex)(?<!claude)(?<!auto)(?<!\|)\|(?!\|)" + _KW + _WORD + _PIPE_END + ")"
+        # ( or $(: a command, not prose such as `(gemini not installed`
+        r"|(?:\$?\(" + _KW + _WORD + r"(?=[ \t]*(?:$|[);&|<>-])))")
 
-    def test_no_script_runs_a_gemini_command_of_its_own(self):
-        # X-005: a direct launch with no policy flags must also be caught.
-        for path in sorted(HERE.glob("*.sh")):
+    @classmethod
+    def direct_gemini_scripts(cls, directory):
+        """(files read, [(name, line)] that run gemini) over the *.sh files in `directory`
+        except gemini-launch.sh itself and run-tests.sh."""
+        read, hits = 0, []
+        for path in sorted(Path(directory).glob("*.sh")):
             if path.name in ("gemini-launch.sh", "run-tests.sh"):
                 continue
-            with self.subTest(script=path.name):
-                self.assertIsNone(self.DIRECT_GEMINI.search(path.read_text()))
+            read += 1
+            for line in path.read_text().splitlines():
+                if line.lstrip().startswith("#"):
+                    continue
+                if cls.DIRECT_GEMINI.search(line):
+                    hits.append((path.name, line))
+        return read, hits
+
+    def test_no_script_runs_a_gemini_command_of_its_own(self):
+        # X-005, X-015: a direct launch, with or without options or policy flags, and a
+        # bare piped `gemini`, must be caught in every script.
+        read, hits = self.direct_gemini_scripts(HERE)
+        self.assertGreaterEqual(read, 3, "the walk read no scripts")
+        self.assertEqual(hits, [])
+
+    PLANTED = ("cat prompt.txt | gemini", "gemini", "  gemini < prompt.txt", "gemini -m m -p go < in.txt",
+               "x=$(gemini -p go)", "cd /tmp && gemini", "false || gemini", "do_it; gemini", "exec gemini",
+               "(gemini)", "if true; then gemini; fi", "`gemini`", "KEY=1 gemini -p go", "{ gemini; }",
+               "cat prompt.txt |gemini")
+
+    def test_the_direct_launch_check_catches_every_planted_form_in_a_script_copy(self):
+        for line in self.PLANTED:
+            with self.subTest(line=line):
+                d = Path(tempfile.mkdtemp(prefix="gemini-guard-"))
+                self.addCleanup(shutil.rmtree, str(d), True)
+                for src in HERE.glob("*.sh"):
+                    shutil.copy(str(src), str(d / src.name))
+                with open(str(d / "sink.sh"), "a") as fh:
+                    fh.write("\n" + line + "\n")
+                read, hits = self.direct_gemini_scripts(d)
+                self.assertGreaterEqual(read, 3)
+                self.assertEqual(hits, [("sink.sh", line)])
+
+    def test_the_direct_launch_check_skips_a_comment_line(self):
+        d = Path(tempfile.mkdtemp(prefix="gemini-guard-"))
+        self.addCleanup(shutil.rmtree, str(d), True)
+        (d / "x.sh").write_text("# gemini -p go\n  # cat f | gemini\ntrue\n")
+        self.assertEqual(self.direct_gemini_scripts(d), (1, []))
 
     def test_the_direct_launch_check_catches_a_policy_free_launch(self):
         for line in ("gemini -m gemini-2.5-pro -p go < in.txt", "  exec gemini -p go", "x=$(gemini -p go)",
@@ -916,7 +1026,10 @@ class LauncherTests(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertIsNotNone(self.DIRECT_GEMINI.search(line))
         for line in ("raw_ver=\"$(gemini --version 2>/dev/null || true)\"", "if command -v gemini >/dev/null; then",
-                     "bash \"$SCRIPT_DIR/gemini-launch.sh\" 1 a b c d m p", "# gemini -p is run by the launcher"):
+                     "bash \"$SCRIPT_DIR/gemini-launch.sh\" 1 a b c d m p",
+                     "echo gemini is missing", "gemini-review: error", "ensure-gemini.sh", "  gemini)",
+                     "  3  Adversary unavailable (gemini not installed, auth error)",
+                     "Usage: x [--adversary auto|codex|gemini]", "  auto|codex|gemini) ;;"):
             with self.subTest(line=line):
                 self.assertIsNone(self.DIRECT_GEMINI.search(line))
 
@@ -957,6 +1070,9 @@ class GeminiConfigNoteTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("gemini-review: warning: could not list the files this diff changes", res.stderr)
         self.assertNotIn(self.NOTE, res.stderr)
+        # X-016: the review must still run: the stub was called and its finding came back.
+        self.assertEqual(len(h.calls()), 1)
+        self.assertIn("G-001", res.stdout)
 
     def test_the_note_lists_at_most_five_paths(self):
         err = self.run_with(*[".gemini/f%d" % i for i in range(7)])

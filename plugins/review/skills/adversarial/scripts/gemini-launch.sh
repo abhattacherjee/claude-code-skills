@@ -6,7 +6,8 @@
 # First checks the bundled review policy and settings by SHA-256 (exit 1 and no
 # gemini on any mismatch). Then runs gemini through run_bounded.py from an empty
 # directory outside the checkout, with a minimal environment (every exported variable
-# off the allowlist is unset; no value goes through argv), the user's Gemini hooks
+# off the allowlist is unset, and one that cannot be unset stops the launch with exit 1;
+# no value goes through argv), the user's Gemini hooks
 # off, and the deny-all admin policy.
 # run_bounded.py's exit code (124 with a marker, 125 usage error, gemini's own
 # code) and the marker file pass through unchanged. TERM, INT or HUP stops the
@@ -132,6 +133,18 @@ PY="$(command -v python3)" || { echo "gemini-review: python3 not found" >&2; exi
     esac
   done
   for fn in $(compgen -A function); do unset -f "$fn" 2>/dev/null || true; done
+  # A read-only variable cannot be unset and would reach gemini. Fail closed: list
+  # the exports again and refuse to start if any is left off the allowlist. Print the
+  # name only, never the value.
+  for name in $(compgen -e); do
+    case " $ENV_ALLOWLIST " in
+      *" $name "*) ;;
+      *)
+        echo "gemini-review: cannot remove the exported variable $name (read-only?); not starting gemini" >&2
+        exit 1
+        ;;
+    esac
+  done
   for name in $ENV_ALLOWLIST; do
     if [[ -n "${!name+x}" ]]; then export "$name"; fi
   done
