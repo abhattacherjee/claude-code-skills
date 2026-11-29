@@ -275,6 +275,8 @@ run_in "$PROJ" "$WT" --help
 check "--help exits 0 and shows usage" 0 'Usage: setup-worktree.sh'
 check "--help documents remove --force" 0 'remove <branch> \[--force\]'
 check "--help documents opt-in installation" 0 --install
+grep -Fq 'create [--new] [--install]' "$PLUGIN/README.md" && ok "the README command table lists create --install" || bad "the README command table lists create --install" "missing from README.md"
+grep -Fq '`create` does not install dependencies unless you pass `--install`' "$PLUGIN/README.md" && ok "the README says create installs only with --install" || bad "the README says create installs only with --install" "README.md still implies a default install"
 for f in "$WT" "$SKILLS/worktree/SKILL.md"; do
   grep -Eq 'mcp-events-server|backend|frontend' "$f" && bad "$(basename "$f") names no project-specific package directory" "$(grep -En 'mcp-events-server|backend|frontend' "$f" | head -2)" || ok "$(basename "$f") names no project-specific package directory"
 done
@@ -435,6 +437,9 @@ FAIL_ERR="$ERR"
 : > "$NPM_LOG"
 run_in "$NP" "$WT" create --new works --install
 check "create --install installs both packages" 0 'Installed dependencies in 2 package'
+check "the install message names the worktree root, not a dot" 0 'Installing dependencies in the worktree root\.\.\.'
+printf '%s\n' "$OUT" | grep -Fq 'Installing dependencies in ....' && bad "the install message never prints four dots" "$OUT" || ok "the install message never prints four dots"
+printf '%s\n' "$OUT" | grep -Fxq 'Installing dependencies in web...' && ok "the install message names a subdirectory" || bad "the install message names a subdirectory" "$OUT"
 has "create --install calls npm in the worktree root" "$NPM_LOG" "$TMP/work/npmrepo--works: install --silent"
 has "create --install calls npm in the subdirectory" "$NPM_LOG" "$TMP/work/npmrepo--works/web: install --silent"
 run_in "$NP" "$WT" install feature/works

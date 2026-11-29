@@ -28,7 +28,7 @@ Invoke as `/dev-flow:<skill>`. The old names still match as trigger phrases.
 - two Claude Code sessions are fighting over the same branch,
 - you want to set up parallel development.
 
-A branch checked out in one worktree cannot be checked out in another (git enforces this). Each worktree has its own `node_modules`. The script runs `npm install` in the worktree root and in each immediate subdirectory that has a `package.json` and no `node_modules`, and exits 1 if any install fails. A worktree has no Python virtualenv, so run the project's own setup first and check that imports resolve inside the worktree.
+A branch checked out in one worktree cannot be checked out in another (git enforces this). Each worktree has its own `node_modules`. `create` does not install dependencies unless you pass `--install`. With `--install`, or with the `install` command, the script runs `npm install` in the worktree root and in each immediate subdirectory that has a `package.json` and no `node_modules`, and exits 1 if any install fails. A worktree has no Python virtualenv, so run the project's own setup first and check that imports resolve inside the worktree.
 
 ### Use `changelog` when
 
@@ -50,7 +50,7 @@ Each skill's commands run its own script through `${CLAUDE_SKILL_DIR}`, so they 
 
 | Skill | Script | Purpose |
 |---|---|---|
-| `worktree` | `setup-worktree.sh list\|create [--new]\|remove [--force]\|install` | Manages the worktrees of the repo you are in. |
+| `worktree` | `setup-worktree.sh list\|create [--new] [--install]\|remove [--force]\|install` | Manages the worktrees of the repo you are in. |
 | `worktree` | `validate-skill.sh <skill-dir>` | Same validator as the repo root. |
 | `changelog` | `update-changelog.sh [--dry-run] [--since REF] [--version X.Y.Z] [repo-dir]` | Builds the changelog entry from git history. |
 | `changelog` | `validate-skill.sh <skill-dir>` | Same validator as the repo root. |

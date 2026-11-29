@@ -11,6 +11,8 @@ All notable changes to the **publish** skill (was `skill-publishing`) are docume
   - A symlinked file, or a symlink inside a skill or hooks directory, is refused with exit 1 and nothing written.
   - Files named `.env*`, `*.pem`, `*.key`, `__pycache__`, `*.pyc` and `node_modules` are left out of every build and sync.
   - A symlink anywhere under `plugins/` stops `sync-monorepo.sh`, not only one directly under it.
+  - A command or agent source file named `.env*`, `*.pem` or `*.key` is refused with exit 1 before anything is written.
+  - A resync removes excluded files an older release left in a destination, and `release-monorepo.sh` pushes only `main` and the new tag even when `push.followTags` is set.
   - A source that does not exist now stops `prepare-plugin.sh` before it clears the output directory.
   - Skill names, and the GitHub user, typed into `sync-individual-repos.sh` and `prepare-skill-repo.sh` may only use letters, digits, `.`, `_` and `-`, and may not start with `-`.
   - `sync-monorepo.sh --init` needs the new `--public` flag (it creates a public GitHub repo). Before the first commit it checks file names and added lines for likely secrets, and stops on a hit. There is no override: fix or remove the flagged file and run it again.

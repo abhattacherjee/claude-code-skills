@@ -367,6 +367,31 @@ sys.exit(0 if pos == sorted(pos) else 1)
 PYEND
 has "the verifier takes an analysis run directory as input" "$AGENTS/zoom-qa-verifier.md" 'Path to the analysis run dir'
 has "the verifier writes frames under the analysis run directory" "$AGENTS/zoom-qa-verifier.md" '<analysis-dir>/verify-frames/'
+# Run the verifier's own python block with a fake cv2 and check where the frame lands.
+mkdir -p "$TMP/vercv" "$TMP/ver-cwd" "$TMP/ver-analysis"
+cat > "$TMP/vercv/cv2.py" <<'PYEND'
+CAP_PROP_POS_FRAMES = 1
+class VideoCapture:
+    def __init__(self, path): pass
+    def set(self, prop, value): pass
+    def read(self): return True, "frame"
+def imwrite(path, frame):
+    open(path, "w").write(frame)
+    return True
+PYEND
+cat > "$TMP/ver-run.py" <<'PYEND'
+import re, sys, textwrap
+text = open(sys.argv[1], encoding="utf-8").read()
+block = textwrap.dedent(re.search(r"```python\n(.*?)```", text, re.S).group(1))
+exec(block, {"analysis_dir": sys.argv[2], "video_path": "video.mp4", "frame_number": 0, "event_index": 3})
+PYEND
+VER_RC=0
+(cd "$TMP/ver-cwd" && PYTHONPATH="$TMP/vercv" python3 "$TMP/ver-run.py" "$AGENTS/zoom-qa-verifier.md" "$TMP/ver-analysis") >"$TMP/ver-out" 2>&1 || VER_RC=$?
+[[ "$VER_RC" == 0 ]] && ok "the verifier's python block runs against a fake cv2" || bad "the verifier's python block runs against a fake cv2" "$(cat "$TMP/ver-out")"
+[[ -f "$TMP/ver-analysis/verify-frames/verify_frame_3.png" ]] \
+  && ok "the verifier saves the frame under <analysis-dir>/verify-frames/" || bad "the verifier saves the frame under <analysis-dir>/verify-frames/" "$(find "$TMP/ver-analysis" -type f)"
+[[ -z "$(ls -A "$TMP/ver-cwd")" ]] \
+  && ok "the verifier leaves nothing in the working directory" || bad "the verifier leaves nothing in the working directory" "$(ls -A "$TMP/ver-cwd")"
 grep -A 1 -F 'subagent_type: "demo-video:zoom-qa-verifier"' "$SKILLS/record/SKILL.md" \
   | grep -E 'Pass .*Step 2.*-o.*run dir' >/dev/null \
   && ok "record SKILL.md passes the Step 2 analysis directory to the verifier" \
@@ -404,13 +429,6 @@ check "pip says yes but the imports still fail: exit 1 and names them" 1 "" 'sti
 case "$OUT" in *"All dependencies installed"*) bad "no 'All dependencies installed' when something is missing" "$OUT" ;; *) ok "no 'All dependencies installed' when something is missing" ;; esac
 
 echo "record.sh"
-awk '
-  /^[[:space:]]*ffmpeg[[:space:]]/ { capture = 1; exit }
-  /^[[:space:]]*echo .*The whole screen is recorded and frames are later read by an AI model.*>&2/ { notice = 1 }
-  END { exit !(notice && capture) }
-' "$REC/record.sh" \
-  && ok "the screen recording notice goes to stderr before ffmpeg capture" \
-  || bad "the screen recording notice goes to stderr before ffmpeg capture" "missing notice before the capture command"
 run_in "$PROJ" "$REC/record.sh" --help
 check "--help exits 0 and shows usage" 0 'USAGE:'
 case "$OUT" in
@@ -466,6 +484,8 @@ if "-list_devices" in args:
     sys.stderr.write("[AVFoundation indev @ 0x1] [1] Capture screen 0\n")
     sys.exit(1)
 out = args[-1]
+if "copy" not in args:
+    sys.stderr.write("FAKE-FFMPEG-CAPTURE-START\n")
 if "copy" in args:
     shutil.copy(args[args.index("-i") + 1], out)
     sys.exit(0)
@@ -490,6 +510,16 @@ RECENV="PATH=$TMP/rec-bin:$TMP/stubs:$PATH"
 : > "$TMP/rec-log"
 run_in "$PROJ" env "$RECENV" REC_LOG="$TMP/rec-log" FAKE_FFMPEG=fail "$REC/record.sh" --raw-only -d 1 -o "$TMP/rec1" -n demo
 check "ffmpeg that records nothing: exit 1 with a message" 1 "" 'ffmpeg wrote no video'
+# The notice must reach stderr before the capture starts, in the --raw-only mode the skill uses.
+notice_before_capture() {
+  printf '%s\n' "$ERR" | awk '
+    /The whole screen is recorded and frames are later read by an AI model/ { if (!n) n = NR }
+    /FAKE-FFMPEG-CAPTURE-START/ { if (!c) c = NR }
+    END { exit !(n && c && n < c) }'
+}
+notice_before_capture && ok "--raw-only: the recording notice reaches stderr before the capture starts" \
+  || bad "--raw-only: the recording notice reaches stderr before the capture starts" "$ERR"
+case "$OUT" in *"whole screen is recorded"*) bad "the recording notice stays off stdout" "$OUT" ;; *) ok "the recording notice stays off stdout" ;; esac
 case "$OUT" in *"Recording complete"*) bad "ffmpeg that records nothing: no 'Recording complete' line" "$OUT" ;; *) ok "ffmpeg that records nothing: no 'Recording complete' line" ;; esac
 mkdir -p "$TMP/recdash"
 run_in "$TMP/recdash" env "$RECENV" REC_LOG="$TMP/rec-log" "$REC/record.sh" --raw-only -d 1 -o -recdash -n demo
@@ -497,6 +527,8 @@ check "-o -recdash (a directory that starts with a dash): exit 0" 0 'Recording c
 [[ -f "$TMP/recdash/-recdash/demo-raw.mp4" ]] && ok "-o -recdash: the recording lands in ./-recdash" || bad "-o -recdash: the recording lands in ./-recdash" "$(ls "$TMP/recdash")"
 run_in "$PROJ" env "$RECENV" REC_LOG="$TMP/rec-log" "$REC/record.sh" -d 1 -o "$TMP/rec2" -n demo
 check "a cursor log with no positions (no --raw-only): exit 1 with a message" 1 "" 'wrote no positions'
+notice_before_capture && ok "without --raw-only: the recording notice reaches stderr before the capture starts" \
+  || bad "without --raw-only: the recording notice reaches stderr before the capture starts" "$ERR"
 [[ -f "$TMP/rec2/demo-raw.mp4" ]] && ok "a cursor log with no positions: the raw recording is kept" || bad "a cursor log with no positions: the raw recording is kept" "$(ls "$TMP/rec2" 2>&1)"
 [[ ! -s "$TMP/rec-log" ]] && ok "a cursor log with no positions: smart-zoom is not run" || bad "a cursor log with no positions: smart-zoom is not run" "$(cat "$TMP/rec-log")"
 run_in "$PROJ" env "$RECENV" REC_LOG="$TMP/rec-log" FAKE_TRACKER_POSITIONS=1 "$REC/record.sh" -d 1 -o "$TMP/rec3" -n demo \
@@ -1042,6 +1074,16 @@ grep -Fxq 'custom/' "$TMP/work/npm-works/.gitignore" && grep -Fxq 'node_modules/
   && ok "scaffold keeps existing .gitignore entries and adds its own" \
   || bad "scaffold keeps existing .gitignore entries and adds its own" "missing separate ignore entries"
 [[ "$(cat "$TMP/npm-ok-log" 2>/dev/null)" == "$TMP/work/npm-works: npm install" ]] && ok "npm install ran once, inside the new project" || bad "npm install ran once, inside the new project" "log: $(cat "$TMP/npm-ok-log" 2>/dev/null)"
+# A .gitignore that is a symlink is refused before anything is written, and its target is untouched.
+mkdir -p "$TMP/work/ig-link" "$TMP/work/ig-target"
+printf 'target-line\n' > "$TMP/work/ig-target/outside"
+ln -s "$TMP/work/ig-target/outside" "$TMP/work/ig-link/.gitignore"
+run_in "$PROJ" env PATH="$TMP/npm-ok:$TMP/stubs:$PATH" "$PRO/scaffold-project.sh" "$TMP/work/ig-link" --skip-install
+check "a symlinked .gitignore is refused with a message" 1 "" 'symlink'
+[[ "$(cat "$TMP/work/ig-target/outside")" == target-line ]] \
+  && ok "the symlinked .gitignore target is unchanged" || bad "the symlinked .gitignore target is unchanged" "$(cat "$TMP/work/ig-target/outside")"
+[[ ! -e "$TMP/work/ig-link/package.json" ]] \
+  && ok "a refused symlinked .gitignore leaves no scaffold files" || bad "a refused symlinked .gitignore leaves no scaffold files" "package.json was written"
 # A rerun after a failed install finishes the install (the files exist from the first run).
 rm -f "$TMP/npm-ok-log"
 run_in "$PROJ" env PATH="$TMP/npm-ok:$TMP/stubs:$PATH" "$PRO/scaffold-project.sh" "$TMP/work/npm-fails"

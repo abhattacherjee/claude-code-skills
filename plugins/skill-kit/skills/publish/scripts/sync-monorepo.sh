@@ -362,7 +362,9 @@ copy_build_into() {
     cp "$dst/README.md" "$preserved"
   fi
   mkdir -p "$dst"
-  rsync -a --delete "${PUBLISH_EXCLUDES[@]}" "$PLUGIN_BUILD/" "$dst/" || { rm -f "$preserved"; return 1; }
+  # --delete-excluded also removes excluded files (secrets) an older copy left.
+  # The README is not excluded and is restored from the copy kept above.
+  rsync -a --delete --delete-excluded "${PUBLISH_EXCLUDES[@]}" "$PLUGIN_BUILD/" "$dst/" || { rm -f "$preserved"; return 1; }
   # Restore preserved README (overwrite auto-generated template)
   if [[ -n "$preserved" ]]; then
     cp "$preserved" "$dst/README.md"
@@ -661,14 +663,22 @@ check_resync_agent() {
 }
 
 map_manifest_skill_sources() {
-  local m pname seen="" pairs sname ssrc sok dir bad="" jqerr published parent fallback errors line
+  local m pname seen="" pairs sname ssrc sok dir bad="" jqerr jqrc published parent fallback errors line
   local agents agent
   local us=$'\037'
   for m in "$SKILLS_HOME"/*/plugin-manifest.json "$MONOREPO_DIR"/*/plugin-manifest.json \
            ${HIDDEN_MANIFESTS[@]+"${HIDDEN_MANIFESTS[@]}"}; do
     [[ -f "$m" ]] || continue
-    if ! jqerr=$(jq empty "$m" 2>&1); then
-      echo "Error: $m is not valid JSON:" >&2
+    jqrc=0
+    jqerr=$(jq empty "$m" 2>&1) || jqrc=$?
+    if [[ "$jqrc" -ne 0 ]]; then
+      # Bad input gives a "parse error" message. Any other failure (jq missing,
+      # unreadable file, crash) is jq itself, and the exit code differs by version.
+      if [[ "$jqerr" == *"parse error"* ]]; then
+        echo "Error: $m is not valid JSON:" >&2
+      else
+        echo "Error: jq failed (exit $jqrc) while reading $m:" >&2
+      fi
       printf '%s\n' "$jqerr" | sed 's/^/    | /' >&2
       bad=1
       continue
@@ -1833,7 +1843,9 @@ if [[ -x "$PREPARE_SCRIPT" ]]; then
             fi
 
             mkdir -p "$_PLUGIN_DST"
-            rsync -a --delete "${PUBLISH_EXCLUDES[@]}" "$_BUILD_DIR/" "$_PLUGIN_DST/"
+            # --delete-excluded also removes excluded files (secrets) an older
+            # copy left. The README is restored from the copy kept above.
+            rsync -a --delete --delete-excluded "${PUBLISH_EXCLUDES[@]}" "$_BUILD_DIR/" "$_PLUGIN_DST/"
 
             # Restore preserved README
             _PRESERVED_MSG=""
@@ -1950,6 +1962,23 @@ publish_dirs_differ() {
   esac
 }
 
+# publish_section_differs <plugin-dir> <source-dir>: true when the plugin copy
+# of a section needs a resync. A section that exists on one side only counts
+# (the first reference was added, or the last one was removed), and so does an
+# excluded secret-like file left in the plugin copy by an older release.
+publish_section_differs() {
+  local plugin_dir="$1" source_dir="$2" left
+  if [[ -d "$plugin_dir" && -d "$source_dir" ]]; then
+    if left=$(find "$plugin_dir" \( -name '.env*' -o -name '*.pem' -o -name '*.key' \) -print -quit) \
+        && [[ -n "$left" ]]; then
+      return 0
+    fi
+    publish_dirs_differ "$plugin_dir" "$source_dir"
+    return
+  fi
+  [[ -d "$plugin_dir" || -d "$source_dir" ]]
+}
+
 if [[ -d "$MONOREPO_DIR/plugins" ]]; then
   PLUGINS_RESYNCED=0
   for _PLUGIN_DIR in "$MONOREPO_DIR/plugins"/*/; do
@@ -2001,8 +2030,7 @@ if [[ -d "$MONOREPO_DIR/plugins" ]]; then
         _SNAME_SRC=$(plugin_skill_source "$_PLUGIN_NAME" "$_SNAME")
         [[ -n "$_SNAME_SRC" ]] || continue
         for _section in scripts references; do
-          [[ -d "$_PSKILL_DIR/$_section" && -d "$_SNAME_SRC/$_section" ]] || continue
-          if publish_dirs_differ "$_PSKILL_DIR/$_section" "$_SNAME_SRC/$_section"; then
+          if publish_section_differs "$_PSKILL_DIR/$_section" "$_SNAME_SRC/$_section"; then
             _PLUGIN_DRIFTED=true
             break 2
           fi
@@ -2061,13 +2089,17 @@ if [[ -d "$MONOREPO_DIR/plugins" ]]; then
         fi
 
         for _section in scripts references; do
-          [[ -d "$_SRC/$_section" && -d "$_PSKILL_DIR/$_section" ]] || continue
-          publish_dirs_differ "$_PSKILL_DIR/$_section" "$_SRC/$_section" || continue
+          publish_section_differs "$_PSKILL_DIR/$_section" "$_SRC/$_section" || continue
           if $DRY_RUN; then
             echo "  WOULD UPDATE  plugins/$_PLUGIN_NAME/skills/$_SNAME/$_section/"
           else
-            copy_dir "$_SRC/$_section" "$_PSKILL_DIR/$_section" "$_SNAME/$_section/" >/dev/null
-            if [[ "$_section" == scripts ]]; then
+            if [[ -d "$_SRC/$_section" ]]; then
+              copy_dir "$_SRC/$_section" "$_PSKILL_DIR/$_section" "$_SNAME/$_section/" >/dev/null
+            else
+              # The source no longer has this section: remove the stale copy.
+              rm -rf -- "$_PSKILL_DIR/${_section:?}"
+            fi
+            if [[ "$_section" == scripts && -d "$_PSKILL_DIR/scripts" ]]; then
               find "$_PSKILL_DIR/scripts" -name '*.sh' -exec chmod +x {} \; 2>/dev/null || true
             fi
             _PATCHED="${_PATCHED:+$_PATCHED, }$_section"

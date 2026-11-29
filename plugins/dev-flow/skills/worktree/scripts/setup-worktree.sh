@@ -295,7 +295,11 @@ install_deps() {
       [ "$name" = node_modules ] && continue
     fi
     if [ -f "$dir/package.json" ] && [ ! -d "$dir/node_modules" ]; then
-      echo "Installing dependencies in $name..."
+      if [ "$name" = "." ]; then
+        echo "Installing dependencies in the worktree root..."
+      else
+        echo "Installing dependencies in $name..."
+      fi
       if (cd "$dir" && npm install --silent); then
         installed=$((installed + 1))
       else

@@ -421,7 +421,8 @@ $PLUGIN_INVENTORY"
 $TAG_BODY"
   echo "TAGGED     $TAG_NAME"
 
-  git push origin main "refs/tags/$TAG_NAME"
+  # --no-follow-tags: push.followTags=true would add other annotated tags.
+  git push --no-follow-tags origin main "refs/tags/$TAG_NAME"
   echo "PUSHED     origin main + $TAG_NAME"
 
   # Create GitHub release from the annotated tag

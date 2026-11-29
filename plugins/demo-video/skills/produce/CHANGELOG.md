@@ -6,7 +6,7 @@ All notable changes to the **produce** skill (was `product-video-creation`) are 
 
 ### Security
 
-- The scaffold writes a `.gitignore` (`node_modules/`, `out/`, `public/screenshots/`, `public/audio/`, `.env*`) and keeps any entries already there (#379). The version follows the `demo-video` plugin.
+- The scaffold writes a `.gitignore` (`node_modules/`, `out/`, `public/screenshots/`, `public/audio/`, `.env*`) and keeps any entries already there. It stops with an error if `.gitignore` is a symlink (#379). The version follows the `demo-video` plugin.
 
 ## [1.1.0] - 2026-11-28
 

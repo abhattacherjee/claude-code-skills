@@ -1422,13 +1422,21 @@ check_refused_source() {
                         source=../alias
                     fi ;;
             esac ;;
+        secret-env) printf 'Fixture entry.\n' > "$pack/.env.local"; source=.env.local ;;
+        secret-pem) printf 'Fixture entry.\n' > "$pack/entry.pem"; source=entry.pem ;;
+        secret-key) printf '%s\n' '---' 'tools: Read' '---' 'Fixture entry.' > "$pack/entry.key"; source=entry.key ;;
+        secret-env-agent) printf '%s\n' '---' 'tools: Read' '---' 'Fixture entry.' > "$pack/.env"; source=.env ;;
         git-dir|git-alias)
             mkdir -p "$pack/.git"
             cp "$pack/SKILL.md" "$pack/.git/entry.md"
             source=".git/entry.md"
             if [[ "$kind" == git-alias ]]; then
                 source=".Git/entry.md"
-                [[ -f "$pack/$source" ]] || return 0
+                if [[ ! -f "$pack/$source" ]]; then
+                    # A case-sensitive volume cannot reach the Git directory through .Git.
+                    echo "SKIP: git-alias $field on this case-sensitive volume" | tee "$SCRATCH_DIR/git-alias.skip"
+                    return 0
+                fi
             fi ;;
     esac
     jq -n --arg field "$field" --arg src "$source" '
@@ -8378,6 +8386,210 @@ PATH="$i94_shim:$PATH" run_sync "$i94_tree/home" "$i94_tree/mono" "$i94_stdout" 
 assert_eq "#94 backstop keeps a trailing newline in the plugin name and exits 1" 1 "$i94_rc"
 assert_contains "#94 backstop with a trailing newline names the plugin name" \
     "plugin name <$(printf %q $'bad94\n')> is not a single path component" "$(cat "$i94_stderr")"
+
+# ---------------------------------------------------------------------------
+# Review fixes for #396 (#370, #379).
+# ---------------------------------------------------------------------------
+rf396="$SCRATCH_DIR/rf396"
+rf396_lib="$(dirname "$SYNC_SCRIPT")/_lib.sh"
+
+# X-001: an excluded file already in a destination is removed by a resync, and
+# a hand-written plugin README is still kept.
+mkdir -p "$rf396/x1/skills" "$rf396/x1/repo"
+seed_top_level_skill "$rf396/x1/skills"
+seed_top_level_skill "$rf396/x1/repo"
+x1_skill="$rf396/x1/skills/seed-skill"
+x1_plugin="$rf396/x1/repo/plugins/pack"
+printf '%s\n' '{"name":"pack","version":"1.0.0","description":"Fixture plugin.","skills":["seed-skill"]}' > "$x1_skill/plugin-manifest.json"
+mkdir -p "$x1_skill/scripts" "$x1_skill/references"
+printf 'one\n' > "$x1_skill/scripts/keep"
+printf 'one\n' > "$x1_skill/references/keep"
+rc396=0
+run_sync "$rf396/x1/skills" "$rf396/x1/repo" "$SCRATCH_DIR/rf.out" "$SCRATCH_DIR/rf.err" || rc396=$?
+assert_eq "X-001 first sync builds the plugin" 0 "$rc396"
+printf '\nHand-written README line.\n' >> "$x1_plugin/README.md"
+plant396() {
+    local dir
+    for dir in "$rf396/x1/repo/seed-skill/scripts" "$rf396/x1/repo/seed-skill/references" \
+               "$x1_plugin/skills/seed-skill/scripts" "$x1_plugin/skills/seed-skill/references"; do
+        [[ -d "$dir" ]] || continue
+        touch "$dir/.env.old" "$dir/old.pem" "$dir/old.key"
+    done
+}
+leftover396() {
+    find "$rf396/x1/repo" \( -name '.env*' -o -name '*.pem' -o -name '*.key' \) -print | LC_ALL=C sort
+}
+# A source change triggers a resync of the copied directories.
+plant396
+assert_eq "X-001 the fixture holds planted secret files" 12 "$(leftover396 | wc -l | tr -d ' ')"
+printf 'two\n' >> "$x1_skill/scripts/keep"
+rc396=0
+run_sync "$rf396/x1/skills" "$rf396/x1/repo" "$SCRATCH_DIR/rf.out" "$SCRATCH_DIR/rf.err" || rc396=$?
+assert_eq "X-001 resync with planted secret files succeeds" 0 "$rc396"
+assert_eq "X-001 a resync removes excluded files already in a destination" "" "$(leftover396)"
+assert_contains "X-001 the hand-written plugin README survives the resync" "Hand-written README line." "$(cat "$x1_plugin/README.md")"
+assert_contains "X-001 the resync still copies the source change" "two" "$(cat "$x1_plugin/skills/seed-skill/scripts/keep")"
+# No source change: a secret planted in the plugin copy alone is still found and removed.
+touch "$x1_plugin/skills/seed-skill/scripts/.env.only"
+rc396=0
+run_sync "$rf396/x1/skills" "$rf396/x1/repo" "$SCRATCH_DIR/rf.out" "$SCRATCH_DIR/rf.err" || rc396=$?
+assert_eq "X-001 a sync with only a planted plugin secret succeeds" 0 "$rc396"
+assert_eq "X-001 a planted plugin secret counts as drift and is removed" absent \
+    "$([[ -e "$x1_plugin/skills/seed-skill/scripts/.env.only" ]] && echo present || echo absent)"
+# A full plugin rebuild (the skill's SKILL.md changed) also clears the plugin root.
+touch "$x1_plugin/.env.root" "$x1_plugin/root.pem"
+printf '\nAn added line.\n' >> "$x1_skill/SKILL.md"
+rc396=0
+run_sync "$rf396/x1/skills" "$rf396/x1/repo" "$SCRATCH_DIR/rf.out" "$SCRATCH_DIR/rf.err" || rc396=$?
+assert_eq "X-001 a full rebuild with planted root secrets succeeds" 0 "$rc396"
+assert_eq "X-001 a full rebuild removes excluded files from the plugin root" "" \
+    "$(find "$x1_plugin" -maxdepth 1 \( -name '.env*' -o -name '*.pem' \) -print)"
+assert_contains "X-001 the hand-written plugin README survives a full rebuild" "Hand-written README line." "$(cat "$x1_plugin/README.md")"
+
+# X-007: adding or removing the references directory resyncs the plugin.
+mkdir -p "$rf396/x7/skills" "$rf396/x7/repo"
+seed_top_level_skill "$rf396/x7/skills"
+seed_top_level_skill "$rf396/x7/repo"
+x7_skill="$rf396/x7/skills/seed-skill"
+x7_plugin="$rf396/x7/repo/plugins/pack/skills/seed-skill"
+printf '%s\n' '{"name":"pack","version":"1.0.0","description":"Fixture plugin.","skills":["seed-skill"]}' > "$x7_skill/plugin-manifest.json"
+mkdir -p "$x7_skill/scripts"
+printf 'one\n' > "$x7_skill/scripts/keep"
+rc396=0
+run_sync "$rf396/x7/skills" "$rf396/x7/repo" "$SCRATCH_DIR/rf.out" "$SCRATCH_DIR/rf.err" || rc396=$?
+assert_eq "X-007 first sync of a skill without references succeeds" 0 "$rc396"
+assert_eq "X-007 the plugin starts without references" absent "$([[ -e "$x7_plugin/references" ]] && echo present || echo absent)"
+mkdir -p "$x7_skill/references"
+printf 'first reference\n' > "$x7_skill/references/new.md"
+rc396=0
+run_sync "$rf396/x7/skills" "$rf396/x7/repo" "$SCRATCH_DIR/rf.out" "$SCRATCH_DIR/rf.err" || rc396=$?
+assert_eq "X-007 a sync after adding references succeeds" 0 "$rc396"
+assert_eq "X-007 the first references file reaches the plugin" "first reference" "$(cat "$x7_plugin/references/new.md" 2>/dev/null)"
+rm -rf "$x7_skill/references"
+rc396=0
+run_sync "$rf396/x7/skills" "$rf396/x7/repo" "$SCRATCH_DIR/rf.out" "$SCRATCH_DIR/rf.err" || rc396=$?
+assert_eq "X-007 a sync after removing references succeeds" 0 "$rc396"
+assert_eq "X-007 removing the source references removes them from the plugin" absent \
+    "$([[ -e "$x7_plugin/references" ]] && echo present || echo absent)"
+assert_file_exists "X-007 the plugin keeps its other files" "$x7_plugin/scripts/keep"
+
+# X-006: links inside excluded directories are not copied, so they do not block.
+# A link in copied content is still refused.
+mkdir -p "$rf396/x6/skills" "$rf396/x6/repo"
+seed_top_level_skill "$rf396/x6/skills"
+seed_top_level_skill "$rf396/x6/repo"
+x6_skill="$rf396/x6/skills/seed-skill"
+printf '%s\n' '{"name":"pack","version":"1.0.0","description":"Fixture plugin.","skills":["seed-skill"]}' > "$x6_skill/plugin-manifest.json"
+mkdir -p "$x6_skill/scripts/node_modules/.bin" "$x6_skill/scripts/__pycache__"
+printf 'one\n' > "$x6_skill/scripts/keep"
+ln -s ../keep "$x6_skill/scripts/node_modules/.bin/tool"
+ln -s ../keep "$x6_skill/scripts/__pycache__/link"
+rc396=0
+run_sync "$rf396/x6/skills" "$rf396/x6/repo" "$SCRATCH_DIR/rf.out" "$SCRATCH_DIR/rf.err" || rc396=$?
+assert_eq "X-006 sync accepts links inside excluded directories" 0 "$rc396"
+assert_file_exists "X-006 the regular file is published" "$rf396/x6/repo/plugins/pack/skills/seed-skill/scripts/keep"
+assert_eq "X-006 the excluded links are not published" "" \
+    "$(find "$rf396/x6/repo" -type l -print)"
+rc396=0
+"$PREPARE_SCRIPT" --github-user fixture --output-dir "$rf396/x6/build" "$x6_skill/plugin-manifest.json" \
+    >"$SCRATCH_DIR/rf.out" 2>"$SCRATCH_DIR/rf.err" || rc396=$?
+assert_eq "X-006 prepare accepts links inside excluded directories" 0 "$rc396"
+ln -s keep "$x6_skill/scripts/linked"
+rc396=0
+run_sync "$rf396/x6/skills" "$rf396/x6/repo" "$SCRATCH_DIR/rf.out" "$SCRATCH_DIR/rf.err" || rc396=$?
+assert_eq "X-006 a link in copied content is still refused" 1 "$rc396"
+assert_contains "X-006 the refusal names the symlink" "refusing to copy a symlink" "$(cat "$SCRATCH_DIR/rf.err")"
+rm "$x6_skill/scripts/linked"
+
+# X-002: explicit command and agent sources with secret-like names are refused
+# before any write, through both entry points. Regular names still work (the
+# allowed-roots fixture above publishes commands/local.md and agents/local.md).
+check_refused_source secret-env commands "a secret-like filename" "refusing a secret-like filename"
+check_refused_source secret-pem commands "a secret-like filename" "refusing a secret-like filename"
+check_refused_source secret-key agents "a secret-like filename" "refusing a secret-like filename"
+check_refused_source secret-env-agent agents "a secret-like filename" "refusing a secret-like filename"
+
+# C-006: the .Git alias case reports a skip when the volume is case-sensitive.
+mkdir -p "$rf396/case"
+touch "$rf396/case/probe"
+if [[ -e "$rf396/case/PROBE" ]]; then
+    assert_eq "C-006 a case-insensitive volume exercises the .Git alias" yes \
+        "$(grep -q 'SKIP: git-alias' "$SCRATCH_DIR/git-alias.skip" 2>/dev/null && echo no || echo yes)"
+else
+    assert_eq "C-006 a case-sensitive volume reports the .Git alias skip" yes \
+        "$(grep -q 'SKIP: git-alias' "$SCRATCH_DIR/git-alias.skip" 2>/dev/null && echo yes || echo no)"
+fi
+
+# C-007: filename patterns match scripts/pre-commit.sh, and findings carry the
+# right path for unusual names and the other content alternatives.
+hook_env=$(grep '^STAGED_ENV=' "$REPO_ROOT/scripts/pre-commit.sh" | sed -E "s/.*grep -E '([^']*)'.*/\1/")
+hook_key=$(grep '^SECRET_FILES=' "$REPO_ROOT/scripts/pre-commit.sh" | sed -E "s/.*grep -E '([^']*)'.*/\1/")
+lib_env=$(sed -n "s/^[[:space:]]*local path env_pattern='\(.*\)'\$/\1/p" "$rf396_lib")
+lib_key=$(sed -n "s/^[[:space:]]*local key_pattern='\(.*\)'\$/\1/p" "$rf396_lib")
+assert_eq "C-007 the hook's .env pattern is not empty" yes "$([[ -n "$hook_env" ]] && echo yes || echo no)"
+assert_eq "C-007 the init scan uses the pre-commit .env filename pattern" "$hook_env" "$lib_env"
+assert_eq "C-007 the hook's key pattern is not empty" yes "$([[ -n "$hook_key" ]] && echo yes || echo no)"
+assert_eq "C-007 the init scan uses the pre-commit key filename pattern" "$hook_key" "$lib_key"
+rf_scan="$rf396/scan"
+git init -q "$rf_scan"
+gh_token="gh""p_$(printf 'a%.0s' $(seq 1 36))"
+sk_token="s""k-$(printf 'b%.0s' $(seq 1 24))"
+pw_line='pass''word = "abcdefgh1"'
+printf '%s\n' "$pw_line" > "$rf_scan/we ird\"é.md"
+printf '%s\n' "$pw_line" > "$rf_scan/line
+break.md"
+printf '%s\n' "$gh_token" > "$rf_scan/gh.txt"
+printf '%s\n' "$sk_token" > "$rf_scan/sk.txt"
+printf '%s\n' 'harmless text' > "$rf_scan/clean.txt"
+git -C "$rf_scan" add -A
+rf_hits=$(cd "$rf_scan" && source "$rf396_lib" && staged_secret_hits) || rf_hits="scan failed"
+assert_contains "C-007 a content hit in a path with a space, quote and accent names the path" 'we ird\"' "$rf_hits"
+assert_contains "C-007 the quoted path is reported with its finding" "(secret content)" "$(grep 'we ird' <<< "$rf_hits")"
+assert_contains "C-007 a content hit in a path with a newline is found" 'line\nbreak.md" (secret content)' "$rf_hits"
+assert_contains "C-007 a GitHub token is found" "gh.txt (secret content)" "$rf_hits"
+assert_contains "C-007 an sk- key is found" "sk.txt (secret content)" "$rf_hits"
+assert_not_contains "C-007 a clean file is not reported" "clean.txt" "$rf_hits"
+assert_eq "C-007 findings never print the matched content" absent \
+    "$(grep -qF -e "$gh_token" -e "$sk_token" -e 'abcdefgh1' <<< "$rf_hits" && echo present || echo absent)"
+
+# C-008: the dry-run preview counts only the files the copy would write.
+cnt396="$rf396/count"
+mkdir -p "$cnt396/src/sub" "$cnt396/src/node_modules" "$cnt396/src/__pycache__" "$cnt396/src/.git" "$cnt396/src/.claude"
+touch "$cnt396/src/a.sh" "$cnt396/src/sub/b.sh" "$cnt396/src/c.md"
+touch "$cnt396/src/.env" "$cnt396/src/.env.local" "$cnt396/src/x.pem" "$cnt396/src/x.key" "$cnt396/src/x.pyc" "$cnt396/src/.DS_Store"
+touch "$cnt396/src/node_modules/f" "$cnt396/src/__pycache__/f" "$cnt396/src/.git/f" "$cnt396/src/.claude/f"
+dry396=$( source "$rf396_lib"; DRY_RUN=true; copy_dir "$cnt396/src" "$cnt396/dst" "fixture/" )
+assert_contains "C-008 the preview counts only the three published files" "WOULD COPY    fixture/ (3 files)" "$dry396"
+assert_eq "C-008 the preview writes nothing" absent "$([[ -e "$cnt396/dst" ]] && echo present || echo absent)"
+rc396=0
+"$PREPARE_SCRIPT" --dry-run --github-user fixture --output-dir "$cnt396/out" "$x6_skill/plugin-manifest.json" \
+    >"$SCRATCH_DIR/rf.out" 2>"$SCRATCH_DIR/rf.err" || rc396=$?
+assert_eq "C-008 a prepare preview succeeds" 0 "$rc396"
+assert_contains "C-008 the prepare preview counts the skill's two published files" \
+    "WOULD COPY  skills/seed-skill/ (2 files)" "$(cat "$SCRATCH_DIR/rf.out")"
+
+# Extra: a failing jq is reported as jq failing, not as invalid JSON.
+jqf="$rf396/jqfail"
+mkdir -p "$jqf/skills/pack" "$jqf/repo" "$jqf/bin"
+seed_top_level_skill "$jqf/skills"
+printf '%s\n' '{"name":"pack","version":"1.0.0","description":"Fixture plugin.","skills":["seed-skill"]}' > "$jqf/skills/pack/plugin-manifest.json"
+real_jq=$(command -v jq)
+cat > "$jqf/bin/jq" <<SHIM
+#!/bin/sh
+if [ "\$1" = empty ]; then echo "jq: fixture failure" >&2; exit 3; fi
+exec "$real_jq" "\$@"
+SHIM
+chmod +x "$jqf/bin/jq"
+rc396=0
+PATH="$jqf/bin:$PATH" run_sync "$jqf/skills" "$jqf/repo" "$SCRATCH_DIR/rf.out" "$SCRATCH_DIR/rf.err" || rc396=$?
+assert_eq "a failing jq refuses the sync" 1 "$rc396"
+assert_contains "a failing jq is named as a jq failure" "jq failed" "$(cat "$SCRATCH_DIR/rf.err")"
+assert_not_contains "a failing jq is not called invalid JSON" "is not valid JSON" "$(cat "$SCRATCH_DIR/rf.err")"
+printf '{ broken\n' > "$jqf/skills/pack/plugin-manifest.json"
+rc396=0
+run_sync "$jqf/skills" "$jqf/repo" "$SCRATCH_DIR/rf.out" "$SCRATCH_DIR/rf.err" || rc396=$?
+assert_eq "invalid JSON still refuses the sync" 1 "$rc396"
+assert_contains "invalid JSON is still reported as invalid JSON" "is not valid JSON" "$(cat "$SCRATCH_DIR/rf.err")"
 
 echo ""
 if [[ "$FAIL_COUNT" -eq 0 ]]; then

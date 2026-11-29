@@ -160,6 +160,9 @@ if [[ -d "$PLUGIN_DIR/skills" ]]; then
         fi
         mkdir -p "$SKILL_DST"
         rsync "${SKILL_RSYNC_ARGS[@]}" "$skill_dir/" "$SKILL_DST/"
+        # rsync -a copies a read-only source mode (0555) onto the copy. Make it
+        # writable so the receipt can be written and the skill removed later.
+        chmod -R u+w "$SKILL_DST"
         # Record ownership only after the skill has been copied.
         rm -rf "$SKILL_RECEIPT"
         printf '%s\n' "$PLUGIN_NAME" > "$SKILL_RECEIPT"

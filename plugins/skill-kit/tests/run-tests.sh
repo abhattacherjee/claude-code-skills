@@ -399,6 +399,75 @@ run_in "$PROJ" "$INSTALLER" --uninstall "$INSTALL_FIXTURE"
 check "uninstall removes the plugin's installed skill" 0 'REMOVED  skills/tiny/'
 [[ ! -e "$INSTALL_DST" ]] && ok "uninstall removes the skill directory" || bad "uninstall removes the skill directory" "directory still exists"
 
+# Links and odd shapes at the destination. A link must never be written through.
+INSTALL_OUTSIDE="$TMP/install outside"
+rm -rf "$INSTALL_DST" "$INSTALL_OUTSIDE"
+mkdir -p "$INSTALL_OUTSIDE"
+printf 'Outside file\n' > "$INSTALL_OUTSIDE/keep.txt"
+outside_digest() { (cd "$INSTALL_OUTSIDE" && find . -print | LC_ALL=C sort && find . -type f -exec cat {} +) | cksum; }
+OUTSIDE_BEFORE="$(outside_digest)"
+ln -s "$INSTALL_OUTSIDE" "$INSTALL_DST"
+run_in "$PROJ" "$INSTALLER" "$INSTALL_FIXTURE"
+check "install skips a skill directory that is a symlink" 0 "$INSTALL_SKIP"
+[[ "$(outside_digest)" == "$OUTSIDE_BEFORE" && -L "$INSTALL_DST" ]] \
+  && ok "install leaves the symlink and its target alone" || bad "install leaves the symlink and its target alone" "link or target changed"
+run_in "$PROJ" "$INSTALLER" --force "$INSTALL_FIXTURE"
+check "forced install replaces a symlinked skill directory" 0 'INSTALLED  skills/tiny/'
+[[ "$(outside_digest)" == "$OUTSIDE_BEFORE" && -d "$INSTALL_DST" && ! -L "$INSTALL_DST" \
+    && "$(cat "$INSTALL_DST/.installed-by")" == tiny-plugin ]] \
+  && ok "forced install writes a real directory and never writes through the link" \
+  || bad "forced install writes a real directory and never writes through the link" "target changed or link kept"
+
+rm -rf "$INSTALL_DST"
+mkdir -p "$INSTALL_DST"
+printf 'User skill\n' > "$INSTALL_DST/SKILL.md"
+printf 'tiny-plugin\n' > "$INSTALL_OUTSIDE/receipt"
+ln -s "$INSTALL_OUTSIDE/receipt" "$INSTALL_DST/.installed-by"
+OUTSIDE_BEFORE="$(outside_digest)"
+run_in "$PROJ" "$INSTALLER" "$INSTALL_FIXTURE"
+check "install does not trust a symlinked receipt" 0 "$INSTALL_SKIP"
+run_in "$PROJ" "$INSTALLER" --uninstall "$INSTALL_FIXTURE"
+check "uninstall does not trust a symlinked receipt" 0 'SKIP .*skills/tiny/ .*not installed by tiny-plugin'
+[[ -f "$INSTALL_DST/SKILL.md" && "$(outside_digest)" == "$OUTSIDE_BEFORE" ]] \
+  && ok "a symlinked receipt leaves the skill and the link target alone" || bad "a symlinked receipt leaves the skill and the link target alone" "skill or target changed"
+run_in "$PROJ" "$INSTALLER" --force "$INSTALL_FIXTURE"
+check "forced install replaces a skill with a symlinked receipt" 0 'INSTALLED  skills/tiny/'
+[[ ! -L "$INSTALL_DST/.installed-by" && "$(cat "$INSTALL_DST/.installed-by")" == tiny-plugin \
+    && "$(outside_digest)" == "$OUTSIDE_BEFORE" ]] \
+  && ok "forced install replaces the receipt link, not its target" || bad "forced install replaces the receipt link, not its target" "receipt still a link or target changed"
+
+rm -rf "$INSTALL_DST"
+printf 'A plain file\n' > "$INSTALL_DST"
+run_in "$PROJ" "$INSTALLER" "$INSTALL_FIXTURE"
+check "install skips a plain file at the skill path" 0 "$INSTALL_SKIP"
+run_in "$PROJ" "$INSTALLER" --force "$INSTALL_FIXTURE"
+check "forced install replaces a plain file at the skill path" 0 'INSTALLED  skills/tiny/'
+[[ -d "$INSTALL_DST" && "$(cat "$INSTALL_DST/.installed-by")" == tiny-plugin ]] \
+  && ok "the plain file becomes an installed skill" || bad "the plain file becomes an installed skill" "no directory or receipt"
+
+rm -rf "$INSTALL_DST"
+mkdir -p "$INSTALL_DST"
+printf 'Other plugin skill\n' > "$INSTALL_DST/SKILL.md"
+printf 'other-plugin\n' > "$INSTALL_DST/.installed-by"
+run_in "$PROJ" "$INSTALLER" --force "$INSTALL_FIXTURE"
+check "forced install replaces a skill owned by another plugin" 0 'INSTALLED  skills/tiny/'
+[[ "$(cat "$INSTALL_DST/.installed-by")" == tiny-plugin ]] \
+  && ok "the receipt names the new owner" || bad "the receipt names the new owner" "$(cat "$INSTALL_DST/.installed-by")"
+
+# A read-only source directory (mode 0555) must not stop the receipt being written.
+rm -rf "$INSTALL_DST"
+chmod 555 "$INSTALL_FIXTURE/skills/tiny"
+run_in "$PROJ" "$INSTALLER" "$INSTALL_FIXTURE"
+check "install copes with a read-only source skill directory" 0 'INSTALLED  skills/tiny/'
+[[ "$(cat "$INSTALL_DST/.installed-by" 2>/dev/null)" == tiny-plugin ]] \
+  && ok "a read-only source skill still gets its receipt" || bad "a read-only source skill still gets its receipt" "receipt missing"
+run_in "$PROJ" "$INSTALLER" "$INSTALL_FIXTURE"
+check "reinstall over a read-only copy works" 0 'INSTALLED  skills/tiny/'
+run_in "$PROJ" "$INSTALLER" --uninstall "$INSTALL_FIXTURE"
+check "uninstall removes a read-only copy" 0 'REMOVED  skills/tiny/'
+[[ ! -e "$INSTALL_DST" ]] && ok "the read-only copy is gone" || bad "the read-only copy is gone" "directory still exists"
+chmod 755 "$INSTALL_FIXTURE/skills/tiny"
+
 echo "bad input and --help, one case per publish script"
 run_in "$PROJ" "$PUBLISH/prepare-plugin.sh" "$TMP/no-such-manifest.json"
 check "prepare-plugin: missing manifest exits non-zero" nonzero "" 'manifest file not found'
@@ -438,23 +507,25 @@ for f in CONTRIBUTING.md .github/PULL_REQUEST_TEMPLATE.md .github/workflows/vali
 done
 
 check_repo_names() {
-  local value="$1" reason="$2" field root dir args
+  local value="$1" reason="$2" field root dir args want
   for field in "typed skill name" "frontmatter name" "prepare GitHub user" "sync GitHub user"; do
     root=$(mktemp -d "$TMP/names.XXXXXX")
     dir="$root/skills/tiny"
     mkdir -p "$dir/.git"
     cp "$FX/tiny/SKILL.md" "$dir/"
     case "$field" in
-      "typed skill name") args=("$PUBLISH/sync-individual-repos.sh" --github-user tester tiny "$value") ;;
+      "typed skill name") want='invalid skill name|Unknown option'; args=("$PUBLISH/sync-individual-repos.sh" --github-user tester tiny "$value") ;;
       "frontmatter name")
+        want='invalid SKILL.md frontmatter name'
         printf '%s\n' '---' "name: $value" 'description: Fixture.' '---' > "$dir/SKILL.md"
         args=("$PUBLISH/prepare-skill-repo.sh" --github-user tester "$dir") ;;
-      "prepare GitHub user") args=("$PUBLISH/prepare-skill-repo.sh" --github-user "$value" "$dir") ;;
-      "sync GitHub user") args=("$PUBLISH/sync-individual-repos.sh" --github-user "$value" tiny) ;;
+      "prepare GitHub user") want='invalid GitHub username'; args=("$PUBLISH/prepare-skill-repo.sh" --github-user "$value" "$dir") ;;
+      "sync GitHub user") want='invalid GitHub username'; args=("$PUBLISH/sync-individual-repos.sh" --github-user "$value" tiny) ;;
     esac
     cp -R "$root" "$root.before"
     run_in "$PROJ" env SKILLS_HOME="$root/skills" "${args[@]}"
-    check "$field with $reason is refused" 1
+    # The name guard must be what refused it, not some later failure.
+    check "$field with $reason is refused" 1 "" "$want"
     if diff -rq "$root.before" "$root" >/dev/null; then
       ok "$field with $reason leaves all fixture files unchanged"
     else
@@ -509,7 +580,7 @@ if grep -Eq '^[[:space:]]*git[[:space:]]+push[[:space:]].*[[:space:]]--tags([[:s
 else
   ok "release push omits --tags"
 fi
-if grep -Fq 'git push origin main "refs/tags/$TAG_NAME"' "$PUBLISH/release-monorepo.sh"; then
+if grep -Fq 'git push --no-follow-tags origin main "refs/tags/$TAG_NAME"' "$PUBLISH/release-monorepo.sh"; then
   ok "release push names main and the release tag ref"
 else
   bad "release push names main and the release tag ref" "expected an explicit release tag ref"
@@ -555,6 +626,8 @@ check "main behind origin/main: refuses, non-zero" nonzero "" 'behind origin/mai
 
 rel_clone "$REL/d"
 rel_git -C "$REL/d" tag -a local-only -m "Local fixture tag"
+# With push.followTags set, an unrelated annotated tag would ride along on the push.
+rel_git -C "$REL/d" config push.followTags true
 rel_run --co-author "Co-Authored-By: Fixture Bot <bot@example.invalid>" patch "$REL/d"
 check "on main, up to date: releases v0.0.1, exit 0" 0 'PUSHED'
 rel_git --git-dir="$REL/remote.git" tag -l | grep -qx v0.0.1 && ok "…the tag reaches the remote" || bad "…the tag reaches the remote" "$(rel_git --git-dir="$REL/remote.git" tag -l)"

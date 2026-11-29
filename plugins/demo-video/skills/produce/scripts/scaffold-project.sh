@@ -105,6 +105,13 @@ fi
 mkdir -p -- "$PROJECT_DIR"
 cd -- "$PROJECT_DIR"
 
+# Appending to a linked .gitignore would write its target, and Git ignores a
+# linked .gitignore. Refuse before anything is written.
+if [[ -L .gitignore ]]; then
+  echo "Error: $PROJECT_DIR/.gitignore is a symlink; refusing to write through it" >&2
+  exit 1
+fi
+
 # The name goes into JSON. The `--` keeps a name like "--version" from being read as a node option. JSON.stringify escapes quotes, backslashes and control characters.
 JSON_NAME=$(node -e 'process.stdout.write(JSON.stringify(process.argv[1]))' -- "$PROJECT_NAME")
 cat > package.json <<PJSON

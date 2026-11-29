@@ -617,12 +617,23 @@ publish_file_count() (
   rsync -r --list-only "$@" | awk '/^-/ {n++} END {print n+0}'
 )
 
+# True when a file name matches the secret-like patterns in PUBLISH_EXCLUDES
+# (.env*, *.pem, *.key). Keep this in step with that list.
+secret_like_name() {
+  case "${1##*/}" in
+    .env*|*.pem|*.key) return 0 ;;
+  esac
+  return 1
+}
+
 # The trailing slash lets a checked source directory have another name.
-# Skip Git metadata, but check every other entry, including dangling links.
+# Skip the directories PUBLISH_EXCLUDES leaves out, since they are not copied,
+# but check every other entry, including dangling links.
 check_copy_links() {
   local label="$1" src="$2" kind="$3" link
   if [[ "$kind" == directory && -d "$src" ]]; then
-    if ! link=$(find "$src/" -mindepth 1 -name .git -prune -o -type l -print -quit); then
+    if ! link=$(find "$src/" -mindepth 1 \( -type d \( -name .git -o -name .claude \
+        -o -name node_modules -o -name __pycache__ \) \) -prune -o -type l -print -quit); then
       printf '%s: could not scan the source directory\n' "$label"
       return 1
     fi
@@ -717,7 +728,8 @@ copy_dir() {
     echo "  WOULD COPY    $label ($count files)"
   else
     mkdir -p "$dst"
-    rsync -a --delete "${PUBLISH_EXCLUDES[@]}" "$src/" "$dst/"
+    # --delete-excluded also removes excluded files an older copy left behind.
+    rsync -a --delete --delete-excluded "${PUBLISH_EXCLUDES[@]}" "$src/" "$dst/"
     echo "  SYNCED  $label"
   fi
 }
@@ -842,6 +854,12 @@ source_root_ok() {
 # Missing sources keep the reader's usual error. A dangling link is refused.
 check_publish_source() {
   local field="$1" source="$2" manifest_dir="$3" kind="$4" physical
+  # A command or agent file is copied by name, so the secret-like names that a
+  # directory copy leaves out are refused here.
+  if [[ "$kind" == file ]] && secret_like_name "$source"; then
+    printf '%s: refusing a secret-like filename\n' "$field"
+    return 1
+  fi
   if [[ -e "$source" ]]; then
     if ! physical=$(physical_path "$source" && printf .) || ! source_root_ok "${physical%$'\n.'}" "$manifest_dir"; then
       printf '%s: source is outside the allowed roots\n' "$field"
