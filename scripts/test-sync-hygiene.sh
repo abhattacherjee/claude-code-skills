@@ -8510,6 +8510,38 @@ else
 fi
 chmod 755 "$r401/repo/seed-skill/references/locked"
 rmdir "$r401/repo/seed-skill/references/locked"
+
+# A monorepo path that holds a newline: the top-level listing is null-separated,
+# so the copy is still scanned (X-008).
+nl401="$SCRATCH_DIR/nl"$'\n'"repo"
+mkdir -p "$SCRATCH_DIR/nl401-skills" "$nl401/seed-skill/scripts"
+seed_top_level_skill "$SCRATCH_DIR/nl401-skills"
+seed_top_level_skill "$nl401"
+mkdir -p "$SCRATCH_DIR/nl401-skills/seed-skill/scripts"
+printf 'one\n' > "$SCRATCH_DIR/nl401-skills/seed-skill/scripts/keep"
+touch "$nl401/seed-skill/scripts/old.key"
+rc401=0
+run_sync "$SCRATCH_DIR/nl401-skills" "$nl401" "$SCRATCH_DIR/nl401.out" "$SCRATCH_DIR/nl401.err" || rc401=$?
+assert_eq "#401 a monorepo path with a newline: a secret-like file in a top-level copy refuses" 1 "$rc401"
+assert_contains "#401 a monorepo path with a newline: the refusal names the file" \
+    "seed-skill/scripts/old.key" "$(cat "$SCRATCH_DIR/nl401.err")"
+
+# A monorepo root that cannot be listed cannot be checked, so the run stops (X-002).
+un401="$SCRATCH_DIR/un401"
+mkdir -p "$SCRATCH_DIR/un401-skills" "$un401"
+seed_top_level_skill "$SCRATCH_DIR/un401-skills"
+seed_top_level_skill "$un401"
+chmod 311 "$un401"
+if [[ -r "$un401" ]]; then
+    echo "SKIP: #401 unreadable-root case (running as root)"
+else
+    rc401=0
+    run_sync "$SCRATCH_DIR/un401-skills" "$un401" "$SCRATCH_DIR/un401.out" "$SCRATCH_DIR/un401.err" || rc401=$?
+    assert_eq "#401 an unreadable monorepo root exits 1" 1 "$rc401"
+    assert_contains "#401 an unreadable monorepo root says nothing was changed" \
+        "cannot be read, so its layout and published copies cannot be checked. Nothing was changed." "$(cat "$SCRATCH_DIR/un401.err")"
+fi
+chmod 755 "$un401"
 # An in-repo skill (its own source) is a source, not a copy: not checked.
 mkdir -p "$r401/repo/in-repo"
 cat > "$r401/repo/in-repo/SKILL.md" <<'INREPO'
@@ -8661,11 +8693,14 @@ assert_file_exists "protect: --add-plugin keeps the destination .DS_Store" "$x17
 # the staging copy --add-plugin checks first) and scribbles over its README first; every other rsync call runs the real one.
 c006_real_rsync="$(command -v rsync)"
 c006_shim="$SCRATCH_DIR/c006-shim"
+C006_LOG="$SCRATCH_DIR/c006-shim.log"
+: > "$C006_LOG"
 mkdir -p "$c006_shim"
 cat > "$c006_shim/rsync" <<SHIM
 #!/bin/bash
 last="\${!#}"
 if [[ "\$last" == "\$C006_ROOT"/plugins/*/ ]]; then
+    printf '%s\n' "\$last" >> "\$C006_LOG"
     printf 'JUNK from the failed rsync\n' > "\${last}README.md"
     exit 23
 fi
@@ -8675,16 +8710,19 @@ chmod +x "$c006_shim/rsync"
 # run_sync_c006 <skills-home> <monorepo> <out> <err> [args...]: run_sync with the shim first on PATH.
 run_sync_c006() {
     local rc=0
-    ( export PATH="$c006_shim:$PATH" C006_ROOT="$2"; run_sync "$@" ) || rc=$?
+    ( export PATH="$c006_shim:$PATH" C006_ROOT="$2" C006_LOG; run_sync "$@" ) || rc=$?
     return "$rc"
 }
 # --add-plugin
 printf '# x17-pack\n\nKept README text. `x17-skill`\n' > "$x17/repo/plugins/x17-pack/README.md"
 printf 'changed\n' >> "$RUN_CWD/build/x17-pack/skills/x17-skill/SKILL.md"
+cp "$x17/repo/plugins/x17-pack/README.md" "$SCRATCH_DIR/c006a.readme.orig"
 rc401=0
 run_sync_c006 "$SKILLS_HOME_FIXTURE" "$x17/repo" "$SCRATCH_DIR/c006a.out" "$SCRATCH_DIR/c006a.err" --add-plugin x17-pack || rc401=$?
 assert_eq "C-006 --add-plugin: a failed rsync exits 1" 1 "$rc401"
-assert_contains "C-006 --add-plugin: the hand-written README is put back" "Kept README text." "$(cat "$x17/repo/plugins/x17-pack/README.md")"
+assert_contains "C-006 --add-plugin: the shim ran and named the destination" "$x17/repo/plugins/x17-pack/" "$(cat "$C006_LOG")"
+cmp -s "$SCRATCH_DIR/c006a.readme.orig" "$x17/repo/plugins/x17-pack/README.md" && cmp_rc=0 || cmp_rc=1
+assert_eq "C-006 --add-plugin: the README is put back byte for byte" 0 "$cmp_rc"
 assert_not_contains "C-006 --add-plugin: the junk the rsync left is gone" "JUNK" "$(cat "$x17/repo/plugins/x17-pack/README.md")"
 rm -rf "$RUN_CWD/build/x17-pack"
 # auto-build rebuild
@@ -8698,10 +8736,14 @@ run_sync "$c006/skills" "$c006/repo" "$SCRATCH_DIR/c006.out" "$SCRATCH_DIR/c006.
 assert_eq "C-006 rebuild: the first sync builds the plugin" 0 "$rc401"
 printf '\nKept README text.\n' >> "$c006/repo/plugins/pack/README.md"
 printf '\nAn added line.\n' >> "$c006/skills/seed-skill/SKILL.md"
+cp "$c006/repo/plugins/pack/README.md" "$SCRATCH_DIR/c006.readme.orig"
+: > "$C006_LOG"
 rc401=0
 run_sync_c006 "$c006/skills" "$c006/repo" "$SCRATCH_DIR/c006.out" "$SCRATCH_DIR/c006.err" || rc401=$?
 assert_eq "C-006 rebuild: a failed rsync exits 1" 1 "$rc401"
-assert_contains "C-006 rebuild: the hand-written README is put back" "Kept README text." "$(cat "$c006/repo/plugins/pack/README.md")"
+assert_contains "C-006 rebuild: the shim ran and named the destination" "$c006/repo/plugins/pack/" "$(cat "$C006_LOG")"
+cmp -s "$SCRATCH_DIR/c006.readme.orig" "$c006/repo/plugins/pack/README.md" && cmp_rc=0 || cmp_rc=1
+assert_eq "C-006 rebuild: the README is put back byte for byte" 0 "$cmp_rc"
 assert_not_contains "C-006 rebuild: the junk the rsync left is gone" "JUNK" "$(cat "$c006/repo/plugins/pack/README.md")"
 assert_contains "C-006 rebuild: the error says the README was kept" "its README was kept" "$(cat "$SCRATCH_DIR/c006.err")"
 

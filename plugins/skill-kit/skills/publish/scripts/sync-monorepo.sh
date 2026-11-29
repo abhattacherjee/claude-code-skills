@@ -246,6 +246,9 @@ fi
 
 STANDALONE_PLUGINS=""
 load_standalone_plugins "$SCRIPT_DIR" || early_fail "standalone-plugins.txt could not be loaded (see above). Nothing was changed."
+if [[ -d "$MONOREPO_DIR" && ! -r "$MONOREPO_DIR" ]]; then
+  early_fail "$MONOREPO_DIR cannot be read, so its layout and published copies cannot be checked. Nothing was changed."
+fi
 
 is_standalone_plugin() {
   local _p
@@ -312,19 +315,25 @@ refuse_published_secrets() {
   local dirs=("$@") d name src hits listing
   if [[ ${#dirs[@]} -eq 0 ]]; then
     dirs=("$MONOREPO_DIR/plugins")
-    if ! listing=$(find "$MONOREPO_DIR" -mindepth 1 -maxdepth 1 -type d); then
+    # Null-separated, so a path that holds a newline is still scanned.
+    listing=$(mktemp) || {
+      echo "Error: could not check the published copies for secret-like files" >&2
+      return 1
+    }
+    if ! find "$MONOREPO_DIR" -mindepth 1 -maxdepth 1 -type d -print0 > "$listing"; then
+      rm -f "$listing"
       echo "Error: could not check the published copies for secret-like files" >&2
       return 1
     fi
-    while IFS= read -r d; do
-      [[ -n "$d" ]] || continue
+    while IFS= read -r -d '' d; do
       name=${d##*/}
       [[ "$name" != .git && "$name" != plugins ]] || continue
-      src=$(skill_source_dir "$name") || return 1
+      src=$(skill_source_dir "$name") || { rm -f "$listing"; return 1; }
       [[ -n "$src" ]] || continue
       [[ "$src" -ef "$d" ]] && continue
       dirs+=("$d")
-    done <<< "$listing"
+    done < "$listing"
+    rm -f "$listing"
   fi
   if ! hits=$(published_secret_hits "$MONOREPO_DIR" "${dirs[@]}"); then
     echo "Error: could not check the published copies for secret-like files" >&2
