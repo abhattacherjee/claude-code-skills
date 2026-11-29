@@ -100,14 +100,18 @@ def test_sync_workflows_rejects_a_malformed_owner(tmp_path, owner):
     assert done.returncode == 2 and gh_calls(log) == [], done.stderr
 
 
-@pytest.mark.parametrize("number", ["@x", "1a", "-1", "+1", "1 2", "1\n"])
+@pytest.mark.parametrize("number", ["@x", "1a", "-1", "+1", "1 2", "1\n", ""])
 def test_sync_workflows_rejects_a_non_numeric_project_number(tmp_path, number):
     env, log = _env(tmp_path, [])
     done = _run("sync-workflows.sh", ["--snapshot", str(_wf_snapshot(tmp_path)), "--new-project-id",
                                       "PVT_1", "--new-owner", "acme", "--new-number", number,
                                       "--tgt-repo", "acme/app"], env)
     assert done.returncode == 2
-    assert f"Invalid --new-number: {number}" in done.stderr
+    # An empty value is refused earlier, as a missing option.
+    expected = ["Invalid --new-number: " + number]
+    if number == "":
+        expected.append("Missing --new-number")
+    assert any(m in done.stderr for m in expected), done.stderr
     assert all(call[:2] != ["api", "graphql"] for call in gh_calls(log))
 
 

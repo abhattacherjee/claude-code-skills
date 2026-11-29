@@ -1,4 +1,13 @@
-"""Reserve gh api's typed field flag for numeric fields."""
+"""Lint for the usual spellings of gh's typed field flag (-F, --field). Not a shell parser.
+
+The real guard is the digit check each script runs before every -F. Each of those checks has
+its own behaviour test.
+
+Known blind spots:
+- Values with quoted spaces, or a single-quoted "$var": the value check sees only the first word.
+- A flag split by a line continuation inside the flag name.
+- Python files: they are not scanned.
+"""
 import re
 
 from gbtest import PLUGIN, SKILLS_DIR

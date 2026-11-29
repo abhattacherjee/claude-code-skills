@@ -12,9 +12,13 @@ def _confirmed_run(tmp_path, repo, **env):
 
 def _looked_up(calls, branch):
     # The gh stub ignores --head, so check the lookup named the right branch. Both the dry
-    # run and the confirmed --delete run audit it, so expect at least two lookups.
-    seen = [c for c in calls if c.startswith("pr list --state all --head %s " % branch)]
-    assert len(seen) >= 2, calls
+    # run and the confirmed --delete run audit it, so expect exactly two lookups, and none for
+    # any other branch (each test creates only one hotfix/release head).
+    prefix = "pr list --state all --head "
+    heads = [c for c in calls if c.startswith(prefix)]
+    seen = [c for c in heads if c.startswith(prefix + branch + " ")]
+    assert len(seen) == 2, calls
+    assert heads == seen, calls
 
 
 def test_hotfix_from_main_with_no_merged_pr_is_kept(tmp_path):
