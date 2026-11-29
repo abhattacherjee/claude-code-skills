@@ -351,8 +351,9 @@ jobs:
         with:
           python-version: "3.9"
 
+      # Pinned with hashes (#374). Update the versions in the requirements file.
       - name: Install pytest
-        run: python -m pip install pytest
+        run: 'python -m pip install --only-binary=:all: --require-hashes -r .github/requirements/pytest.txt'
 
       # Several test modules skip themselves when jq or zsh is missing. Install both,
       # and fail the job if anything is skipped anyway, so a skip can never pass as green.
@@ -389,8 +390,9 @@ jobs:
         with:
           python-version: "3.9"
 
+      # Pinned with hashes (#374). Update the versions in the requirements file.
       - name: Install pytest
-        run: python -m pip install pytest
+        run: 'python -m pip install --only-binary=:all: --require-hashes -r .github/requirements/pytest.txt'
 
       - name: Install jq (Ubuntu)
         if: runner.os == 'Linux'

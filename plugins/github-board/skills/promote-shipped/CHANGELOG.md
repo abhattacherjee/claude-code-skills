@@ -4,6 +4,12 @@ All notable changes to the `promote-shipped` skill (named `github-release-board-
 before 2.0.0) are documented here.
 This skill follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.6] - 2026-11-29
+
+### Security
+
+- The temp files (board list, inventory, candidates) go in a new `mktemp -d` run directory, not fixed `/tmp/release-board-*.json` and `/tmp/cand-*.json` names (#376).
+
 ## [2.1.5] - 2026-11-28
 
 ### Security
@@ -328,4 +334,4 @@ This skill follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `references/projects-v2-graphql-snippets.md` — GraphQL queries + mutation reference for debugging.
 - Pre-flight: scripts bail with a clear message if `gh` lacks `read:project` / `project` scopes.
 - AskUserQuestion integration when multiple boards found, plus pre-apply confirmation.
-- Validated against `abhattacherjee/tiny-vacation-agent` and `abhattacherjee/obsidian-brain` boards.
+- Validated against a private repo and `abhattacherjee/obsidian-brain` boards.

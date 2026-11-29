@@ -2,7 +2,7 @@
 name: publish
 description: "Was the skill-publishing skill. Publishes Claude Code skills as installable plugins and syncs them to a GitHub monorepo. Plugin-first: every skill with a plugin-manifest.json is auto-assembled and synced as a plugin. Also supports bare skill publishing and individual repos. Use when: (1) user says 'publish', 'share', or 'sync' a skill, (2) a skill needs to be made installable by others, (3) syncing skills/plugins to the monorepo, (4) creating a versioned monorepo release, (5) assembling a plugin from skills + commands, (6) user says 'publish plugin' or 'package plugin'."
 metadata:
-  version: 1.4.2
+  version: 1.4.3
 ---
 
 # Publish Skills & Plugins
@@ -330,7 +330,7 @@ correct username.
 ### Step 5: Verify
 
 After pushing:
-1. Clone to a temp dir: `git clone <url> /tmp/test-skill`
+1. Clone to a fresh temp dir: `git clone <url> "$(mktemp -d)/test-skill"`
 2. Confirm `SKILL.md` is at root with correct frontmatter
 3. Confirm `scripts/` and `references/` are present (if applicable)
 4. Check that `.claude/` was NOT committed
@@ -465,9 +465,10 @@ Then commit `plugins/<plugin-name>/` and the catalogue files the sync lists on a
 ### Step 5: Install (Consumer)
 
 ```bash
-git clone https://github.com/USER/claude-code-skills.git /tmp/ccs
-"${CLAUDE_SKILL_DIR}/scripts/install-plugin.sh" /tmp/ccs/plugins/<plugin-name>
-rm -rf /tmp/ccs
+CCS="$(mktemp -d)"
+git clone https://github.com/USER/claude-code-skills.git "$CCS"
+"${CLAUDE_SKILL_DIR}/scripts/install-plugin.sh" "$CCS/plugins/<plugin-name>"
+rm -rf "$CCS"
 ```
 
 ## Key Decisions

@@ -218,6 +218,22 @@ assert_line_present() {
     fi
 }
 
+# assert_ccs_per_clone <description> <text>: every `git clone ... "$CCS"` line in a
+# generated README has its own CCS="$(mktemp -d)" line, so one block cannot lose the
+# assignment while another keeps it. A clone into a fixed target (no "$CCS") is not
+# counted. Needs at least one block.
+assert_ccs_per_clone() {
+    local description="$1" text="$2" ccs clone
+    ccs="$(grep -cxF 'CCS="$(mktemp -d)"' <<< "$text" || true)"
+    clone="$(grep -cE '^git clone .*"\$CCS"$' <<< "$text" || true)"
+    if [[ "$ccs" -ge 1 && "$ccs" == "$clone" ]]; then
+        echo "PASS: $description"
+    else
+        echo "FAIL: $description (CCS=\"\$(mktemp -d)\" lines: $ccs, git clone into \"\$CCS\" lines: $clone)"
+        FAIL_COUNT=$((FAIL_COUNT + 1))
+    fi
+}
+
 assert_line_absent() {
     local description="$1" needle="$2" haystack="$3"
     if grep -qxF -- "$needle" <<< "$haystack"; then
@@ -3530,11 +3546,26 @@ assert_eq "…and agrees with the catalogue row count actually written" \
 # correct single line below is replaced by two broken fragment lines ("cp -r
 # …/my ~/.claude/skills/my" and "cp -r …/skill ~/.claude/skills/skill"). ---
 assert_line_present "install-all commands contain the one correct cp -r line for the space-named skill" \
-    "cp -r /tmp/claude-code-skills/my skill ~/.claude/skills/my skill" "$SPACE_README"
+    'cp -r "$CCS"/my skill ~/.claude/skills/my skill' "$SPACE_README"
 assert_line_absent "…and not the broken first-word-only fragment" \
-    "cp -r /tmp/claude-code-skills/my ~/.claude/skills/my" "$SPACE_README"
+    'cp -r "$CCS"/my ~/.claude/skills/my' "$SPACE_README"
 assert_line_absent "…nor the broken second-word-only fragment" \
-    "cp -r /tmp/claude-code-skills/skill ~/.claude/skills/skill" "$SPACE_README"
+    'cp -r "$CCS"/skill ~/.claude/skills/skill' "$SPACE_README"
+
+# --- Assertion (#376): the printed install snippets use a fresh private dir. The
+# generator strings escape `$`, so the literal CCS="$(mktemp -d)" line must reach the
+# README unexpanded (an unescaped $(mktemp -d) would bake a real temp path in), and no
+# fixed /tmp path may remain. ---
+assert_line_present "the root README carries the literal CCS=\"\$(mktemp -d)\" line, not an expanded path (#376)" \
+    'CCS="$(mktemp -d)"' "$SPACE_README"
+assert_ccs_per_clone "…and every git clone block in the root README has its own CCS assignment (#376)" "$SPACE_README"
+assert_not_contains "…and the root README names no fixed /tmp/ccs" "/tmp/ccs" "$SPACE_README"
+assert_not_contains "…nor a fixed /tmp/claude-code-skills" "/tmp/claude-code-skills" "$SPACE_README"
+SPACE_SKILL_README="$(cat "$MONOREPO_SPACE_FIXTURE/my skill/README.md" 2>/dev/null || true)"
+assert_line_present "the generated per-skill README carries the literal CCS=\"\$(mktemp -d)\" line (#376)" \
+    'CCS="$(mktemp -d)"' "$SPACE_SKILL_README"
+assert_ccs_per_clone "…and every git clone block in the per-skill README has its own CCS assignment (#376)" "$SPACE_SKILL_README"
+assert_not_contains "…and names no fixed /tmp path" "/tmp/" "$SPACE_SKILL_README"
 
 # --- Assertion: CHANGELOG skill inventory (site 5/5). Also independent of
 # site 1. Verified by hand against a scratch revert of this loop alone: both
@@ -3912,7 +3943,7 @@ assert_contains "…and its \"Synced N skills\" figure is the full three" \
 # round could plausibly introduce at these sites. Labelled honestly rather than
 # left implying a fail-first they do not have. ---
 assert_line_present "control: install-all still emits the last skill's cp line after the fd-3 conversion (site 4/5)" \
-    "cp -r /tmp/claude-code-skills/drain-gamma ~/.claude/skills/drain-gamma" "$DRAIN_README"
+    'cp -r "$CCS"/drain-gamma ~/.claude/skills/drain-gamma' "$DRAIN_README"
 assert_contains "control: the CHANGELOG inventory still carries the last skill's entry (site 5/5)" \
     "- \`drain-gamma\` v1.0.0" "$DRAIN_CHANGELOG"
 
@@ -4039,7 +4070,7 @@ assert_contains "…and the README count is 1" \
 assert_contains "…and the CHANGELOG count is 1" \
     "Synced 1 skills from local source." "$DUPSKILLS_CHANGELOG"
 assert_eq "…and exactly one install-all cp line is published as an instruction" \
-    "1" "$(grep -cxF "cp -r /tmp/claude-code-skills/dup-skill ~/.claude/skills/dup-skill" <<< "$DUPSKILLS_README" || true)"
+    "1" "$(grep -cxF 'cp -r "$CCS"/dup-skill ~/.claude/skills/dup-skill' <<< "$DUPSKILLS_README" || true)"
 
 # ------------------------------------------------------------------
 # Defect 12 — an unreadable skills[] must not be swallowed
@@ -5545,6 +5576,10 @@ SCALAR_DBLSPACE_RC=0
 run_prepare dblspace-plugin "$SCRATCH_DIR/scalar-dblspace.stdout" \
     "$SCRATCH_DIR/scalar-dblspace.stderr" || SCALAR_DBLSPACE_RC=$?
 SCALAR_DBLSPACE_README="$(cat "$PREPARE_OUT_DIR/dblspace-plugin/README.md" 2>/dev/null || true)"
+assert_line_present "the generated plugin README carries the literal CCS=\"\$(mktemp -d)\" line (#376)" \
+    'CCS="$(mktemp -d)"' "$SCALAR_DBLSPACE_README"
+assert_ccs_per_clone "…and every git clone block in the plugin README (install and uninstall) has its own CCS assignment (#376)" "$SCALAR_DBLSPACE_README"
+assert_not_contains "…and names no fixed /tmp/ccs" "/tmp/ccs" "$SCALAR_DBLSPACE_README"
 
 SCALAR_DBLESC_RC=0
 run_prepare dblspaceesc-plugin "$SCRATCH_DIR/scalar-dblesc.stdout" \
@@ -7299,7 +7334,7 @@ done
 # count and their install-all lines, and the README agreed with itself, so
 # nothing flagged it. Fixture: three skills synced fully, then alpha edited and
 # re-synced on its own. The template's generic install example has a fourth
-# "cp -r /tmp/claude-code-skills/SKILL_NAME" line, so the install-all count
+# 'cp -r "$CCS"/SKILL_NAME' line, so the install-all count
 # below matches the three names only.
 N93_HOME="$SCRATCH_DIR/skills-home-n93"
 N93_MONO="$SCRATCH_DIR/monorepo-n93"
@@ -7327,7 +7362,7 @@ assert_eq "--skills alpha after a full sync exits 0 (#93)" "0" "$N93_RC"
 assert_eq "…and the catalogue still has 3 rows" "3" "$(skill_catalog_row_count "$N93_MONO/README.md")"
 assert_contains "…and the count still reads 3" "A curated collection of 3 reusable" "$N93_README"
 assert_eq "…and the install-all block still has 3 lines" "3" \
-    "$(grep -cE '^cp -r /tmp/claude-code-skills/(alpha|beta|gamma) ' "$N93_MONO/README.md" || true)"
+    "$(grep -cE '^cp -r "\$CCS"/(alpha|beta|gamma) ' "$N93_MONO/README.md" || true)"
 for _s in beta gamma; do
     assert_eq "…and $_s's row is byte-identical to the full sync's" \
         "$(grep -F "| [$_s](./$_s/) |" <<< "$N93_README_FULL")" "$(grep -F "| [$_s](./$_s/) |" <<< "$N93_README" || true)"

@@ -2,7 +2,7 @@
 name: promote-shipped
 description: "Moves GitHub Projects (v2) board items to Done after a release or hotfix merges to main. Use when: (1) a release branch finished via Git Flow and the GitHub Release is published, (2) a hotfix shipped to main + back-merged to develop, (3) /finish just completed a release or hotfix, (4) the board has closed issues sitting in non-Done columns ('Dev Complete', 'In Review', 'Done in develop') whose linked PRs merged, (5) 'release board promote' or /github-release-board-promote (the old name of this skill). Previews before writing. No-op when the repo has no boards."
 metadata:
-  version: 2.1.5
+  version: 2.1.6
 ---
 
 # GitHub Release Board Promote
@@ -18,18 +18,22 @@ skill reads it and promotes them in one pass.
 ## Quick Check
 
 ```bash
-# 1. Discover boards for a repo (returns 0/1/N boards as JSON)
+# 1. Make a private run directory. It prints a new path: write that path
+#    literally in place of <run-dir> in every command below.
+mktemp -d "${TMPDIR:-/tmp}/release-board.XXXXXX"
+
+# 2. Discover boards for a repo (returns 0/1/N boards as JSON)
 "${CLAUDE_SKILL_DIR}/scripts/discover-boards.sh" <owner> <repo> --json
 
-# 2. Inventory items + status field (use board ID from step 1)
-"${CLAUDE_SKILL_DIR}/scripts/inventory-board.sh" --board-id <PVT_xxx> > /tmp/release-board-inv.json
+# 3. Inventory items + status field (use board ID from step 2)
+"${CLAUDE_SKILL_DIR}/scripts/inventory-board.sh" --board-id <PVT_xxx> > <run-dir>/inv.json
 
-# 3. Filter to promotable candidates (closed issue + merged PR + status != Done)
-"${CLAUDE_SKILL_DIR}/scripts/find-promotable.sh" /tmp/release-board-inv.json > /tmp/release-board-cand.json
+# 4. Filter to promotable candidates (closed issue + merged PR + status != Done)
+"${CLAUDE_SKILL_DIR}/scripts/find-promotable.sh" <run-dir>/inv.json > <run-dir>/cand.json
 
-# 4. Preview, then apply
-"${CLAUDE_SKILL_DIR}/scripts/apply-promotions.sh" /tmp/release-board-cand.json --dry-run
-"${CLAUDE_SKILL_DIR}/scripts/apply-promotions.sh" /tmp/release-board-cand.json --apply
+# 5. Preview, then apply
+"${CLAUDE_SKILL_DIR}/scripts/apply-promotions.sh" <run-dir>/cand.json --dry-run
+"${CLAUDE_SKILL_DIR}/scripts/apply-promotions.sh" <run-dir>/cand.json --apply
 ```
 
 ## Pre-flight
@@ -100,11 +104,21 @@ Generate the task checklist before starting:
 
 ## Workflow
 
+### Phase 0 — Run directory
+
+```bash
+mktemp -d "${TMPDIR:-/tmp}/release-board.XXXXXX"
+```
+
+The command prints a new private directory. Write that printed path literally in place of
+`<run-dir>` in every later command (each Bash call is a fresh shell, so a variable cannot
+carry it).
+
 ### Phase 1 — Discover boards
 
 ```bash
-"${CLAUDE_SKILL_DIR}/scripts/discover-boards.sh" <owner> <repo> --json > /tmp/release-board-list.json
-jq '.boards | length' /tmp/release-board-list.json
+"${CLAUDE_SKILL_DIR}/scripts/discover-boards.sh" <owner> <repo> --json > <run-dir>/list.json
+jq '.boards | length' <run-dir>/list.json
 ```
 
 The second command prints the board count (`COUNT`). Each Bash call is a fresh shell, so
@@ -125,11 +139,11 @@ the cached list: re-run Phase 1 once.
 
 ### Phase 2 — Inventory
 
-Take the picked board's `id` from `/tmp/release-board-list.json` (`.boards[<picked-index>].id`)
+Take the picked board's `id` from `<run-dir>/list.json` (`.boards[<picked-index>].id`)
 and write it literally in place of `<board-id>`:
 
 ```bash
-"${CLAUDE_SKILL_DIR}/scripts/inventory-board.sh" --board-id <board-id> > /tmp/release-board-inv.json
+"${CLAUDE_SKILL_DIR}/scripts/inventory-board.sh" --board-id <board-id> > <run-dir>/inv.json
 "${CLAUDE_SKILL_DIR}/scripts/inventory-board.sh" --board-id <board-id> --human   # also show summary
 ```
 
@@ -142,8 +156,8 @@ With a Status field but no Done-like option, it exits 0 with `doneOptionId: null
 ### Phase 3 — Find promotable
 
 ```bash
-"${CLAUDE_SKILL_DIR}/scripts/find-promotable.sh" /tmp/release-board-inv.json --human
-"${CLAUDE_SKILL_DIR}/scripts/find-promotable.sh" /tmp/release-board-inv.json > /tmp/release-board-cand.json
+"${CLAUDE_SKILL_DIR}/scripts/find-promotable.sh" <run-dir>/inv.json --human
+"${CLAUDE_SKILL_DIR}/scripts/find-promotable.sh" <run-dir>/inv.json > <run-dir>/cand.json
 ```
 
 Every candidate (status set, not already Done, closed Issue or merged PR) is assigned
@@ -175,8 +189,8 @@ the looser legacy filter (rarely correct; it cannot reach the no-PR classes at a
 > reports the gap: each succeeds on its own subset.
 >
 > ```bash
-> "${CLAUDE_SKILL_DIR}/scripts/find-promotable.sh" inv.json > /tmp/cand-default.json                   # reaches nopr + wontfix
-> "${CLAUDE_SKILL_DIR}/scripts/find-promotable.sh" inv.json --skip-main-check > /tmp/cand-merged.json  # reaches merged
+> "${CLAUDE_SKILL_DIR}/scripts/find-promotable.sh" <run-dir>/inv.json > <run-dir>/cand-default.json                   # reaches nopr + wontfix
+> "${CLAUDE_SKILL_DIR}/scripts/find-promotable.sh" <run-dir>/inv.json --skip-main-check > <run-dir>/cand-merged.json  # reaches merged
 > ```
 >
 > Apply both candidate sets, then check the arithmetic: the promoted total should
@@ -243,7 +257,7 @@ If the candidate count is 0, exit cleanly — board is in sync with main.
 ### Phase 4 — Preview
 
 ```bash
-"${CLAUDE_SKILL_DIR}/scripts/apply-promotions.sh" /tmp/release-board-cand.json --dry-run
+"${CLAUDE_SKILL_DIR}/scripts/apply-promotions.sh" <run-dir>/cand.json --dry-run
 ```
 
 Always run dry-run first. The preview shows per-item: current → Done transition
@@ -303,7 +317,7 @@ The user can also type a custom answer ("apply but skip #X") — handle by mutat
 the candidate JSON before calling `--apply`.
 
 ```bash
-"${CLAUDE_SKILL_DIR}/scripts/apply-promotions.sh" /tmp/release-board-cand.json --apply
+"${CLAUDE_SKILL_DIR}/scripts/apply-promotions.sh" <run-dir>/cand.json --apply
 ```
 
 For each candidate the apply phase performs up to three writes:
@@ -340,7 +354,7 @@ later, re-run `apply-promotions.sh` against the SAME candidates file (the card i
 now Done, so a fresh Phase 3 pass will no longer list it):
 
 ```bash
-"${CLAUDE_SKILL_DIR}/scripts/apply-promotions.sh" /tmp/release-board-cand.json --apply
+"${CLAUDE_SKILL_DIR}/scripts/apply-promotions.sh" <run-dir>/cand.json --apply
 ```
 
 The status mutation is idempotent, so the re-run is safe — but note that items whose

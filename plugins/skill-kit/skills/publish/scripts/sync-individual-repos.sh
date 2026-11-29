@@ -143,9 +143,10 @@ git clone https://github.com/$GITHUB_USER/$skill_name.git .claude/skills/$skill_
 ### Via monorepo (all skills)
 
 \`\`\`bash
-git clone https://github.com/$GITHUB_USER/claude-code-skills.git /tmp/claude-code-skills
-cp -r /tmp/claude-code-skills/$skill_name ~/.claude/skills/$skill_name
-rm -rf /tmp/claude-code-skills
+CCS=\"\$(mktemp -d)\"
+git clone https://github.com/$GITHUB_USER/claude-code-skills.git \"\$CCS\"
+cp -r \"\$CCS\"/$skill_name ~/.claude/skills/$skill_name
+rm -rf \"\$CCS\"
 \`\`\`
 
 ## Updating

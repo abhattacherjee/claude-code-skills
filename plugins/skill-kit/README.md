@@ -1,7 +1,7 @@
 # skill-kit
 
 <!-- plugin-meta:start -->
-**Version:** 1.4.2 · **3** skills · **0** agents · **0** commands
+**Version:** 1.4.3 · **3** skills · **0** agents · **0** commands
 <!-- plugin-meta:end -->
 
 Three skills for the life of a Claude Code skill, in one install. `author` writes and optimizes it, `publish` packages it as a plugin and syncs it to a GitHub monorepo, and `extract` turns what a work session taught you into a new or updated skill.
@@ -188,7 +188,7 @@ Each skill's commands run its own scripts through `${CLAUDE_SKILL_DIR}`, so they
 | `publish` | `install-plugin.sh <plugin-dir>` | Installs a plugin locally. |
 | `publish` | `prepare-skill-repo.sh <skill-dir>` | First-time publish of a skill as its own repo. |
 | `publish` | `sync-individual-repos.sh [--all] [--push]` | Syncs published individual repos. |
-| `publish` | `apply-branch-protection.sh [--all] [--dry-run] [repo-name...]` | Applies branch protection rulesets to the published repos. |
+| `publish` | `apply-branch-protection.sh [--all] [--dry-run] [--replace] [repo-name...]` | Creates the branch protection ruleset on the published repos. Compares an existing one and changes it only with `--replace`. |
 | `publish` | `validate-skill.sh <skill-dir>` | Same validator as `author`. |
 | `extract` | `claudeception-activator.sh` | Optional hook text (see above). |
 | `extract` | `validate-skill.sh <skill-dir>` | Same validator as `author`. |

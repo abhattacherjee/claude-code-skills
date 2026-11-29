@@ -82,6 +82,6 @@
 
 Not part of the implementation pass. After the PR merges:
 1. `claude plugin install spec@claude-code-skills`; `codex plugin add spec@claude-code-skills`.
-2. Move out-of-repo callers, one PR per repo: claude-code-config (settings, MANIFEST, and the live skills it tracks: prd-creator, architecture-page, ui-from-requirements, review-feedback-loop if tracked there), codex-config (config.toml), cc-token-router (`inject_rubric.py` skip list: add `/spec:create`, keep the old name), control-tower (classifier: add the new names, keep the old ones for old transcripts), docs, prime-plays-ui, tiny-vacation-agent (`implement-story` `Skill(skill=...)` calls and the others).
+2. Move out-of-repo callers, one PR per repo: claude-code-config (settings, MANIFEST, and the live skills it tracks: prd-creator, architecture-page, ui-from-requirements, review-feedback-loop if tracked there), codex-config (config.toml), cc-token-router (`inject_rubric.py` skip list: add `/spec:create`, keep the old name), control-tower (classifier: add the new names, keep the old ones for old transcripts), docs, prime-plays-ui, <private-repo> (`implement-story` `Skill(skill=...)` calls and the others).
 3. Update `~/.claude`, `~/.agents`, `~/.codex` copies; uninstall/remove the three old plugins in Claude Code and Codex.
 4. Dogfood each skill through a plain-language `claude -p` request.
