@@ -8580,6 +8580,40 @@ assert_eq "X-017 the rebuild removes stale cache files under hooks/" "" \
     "$(find "$x16_plugin/hooks" \( -name __pycache__ -o -name '*.pyc' \) -print 2>/dev/null)"
 chmod -R u+w "$x16" 2>/dev/null || true
 
+# X-016 through copy_dir: a resync of a read-only scripts/ folder (mode 0555)
+# with a stale cache in the copy finishes and removes the cache, in the
+# top-level skill copy and in the plugin copy.
+x16b="$SCRATCH_DIR/x16b"
+mkdir -p "$x16b/skills" "$x16b/repo"
+seed_top_level_skill "$x16b/skills"
+seed_top_level_skill "$x16b/repo"
+x16b_skill="$x16b/skills/seed-skill"
+printf '%s\n' '{"name":"pack","version":"1.0.0","description":"Fixture plugin.","skills":["seed-skill"]}' > "$x16b_skill/plugin-manifest.json"
+mkdir -p "$x16b_skill/scripts"
+printf 'one\n' > "$x16b_skill/scripts/keep"
+chmod 555 "$x16b_skill/scripts"
+rc401=0
+run_sync "$x16b/skills" "$x16b/repo" "$SCRATCH_DIR/x16b.out" "$SCRATCH_DIR/x16b.err" || rc401=$?
+assert_eq "X-016 copy_dir: first sync of a read-only scripts/ folder succeeds" 0 "$rc401"
+for x16b_dst in "$x16b/repo/seed-skill/scripts" "$x16b/repo/plugins/pack/skills/seed-skill/scripts"; do
+    chmod u+w "$x16b_dst"
+    mkdir -p "$x16b_dst/__pycache__"
+    touch "$x16b_dst/__pycache__/m.pyc"
+    chmod 555 "$x16b_dst"
+done
+chmod u+w "$x16b_skill/scripts"
+printf 'two\n' >> "$x16b_skill/scripts/keep"
+chmod 555 "$x16b_skill/scripts"
+rc401=0
+run_sync "$x16b/skills" "$x16b/repo" "$SCRATCH_DIR/x16b.out" "$SCRATCH_DIR/x16b.err" || rc401=$?
+assert_eq "X-016 copy_dir: a resync over read-only copies with a stale cache finishes" 0 "$rc401"
+for x16b_dst in "$x16b/repo/seed-skill/scripts" "$x16b/repo/plugins/pack/skills/seed-skill/scripts"; do
+    assert_eq "X-016 copy_dir: the stale cache is removed from ${x16b_dst#"$x16b"/}" absent \
+        "$([[ -e "$x16b_dst/__pycache__" ]] && echo present || echo absent)"
+    assert_contains "X-016 copy_dir: the change reaches ${x16b_dst#"$x16b"/}" two "$(cat "$x16b_dst/keep")"
+done
+chmod -R u+w "$x16b" 2>/dev/null || true
+
 # X-017 through --add-plugin (copy_build_into): a stale cache under the
 # destination's hooks/ is removed, and the README there is kept.
 x17="$SCRATCH_DIR/x17"
