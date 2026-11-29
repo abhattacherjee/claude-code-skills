@@ -151,7 +151,7 @@ Does the user have an EXISTING Figma design to use as input?
 2. **Build standalone HTML** using extracted tokens (the `tokens.html` path the echo printed) + chosen design
 3. **Include surrounding UI context** — show the new element within existing page layout
 4. **Serve and capture** — same as Workflow B
-5. **Clean up** — delete the standalone HTML, then run `rm -rf -- "<directory of the tokens.html path the echo printed>"`. Write the literal path; each Bash call is a fresh shell, so the variable from step 1 is gone
+5. **Clean up** — delete the standalone HTML, then run `rm -rf -- '<directory of the tokens.html path the echo printed>'` (single quotes, so `$` is not expanded; never paste a path that contains a single quote, and `mktemp -d` never makes one). Write the literal path; each Bash call is a fresh shell, so the variable from step 1 is gone
 
 ---
 

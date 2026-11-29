@@ -305,6 +305,19 @@ if not isinstance(jobs, dict) or not jobs:
     prob("no jobs found"); jobs = {}
 n = 0
 shas = set()
+pins = []
+def check_pin(where, u):
+    # local ./ refs are commit-bound; docker:// needs a sha256 digest; remote needs a 40-hex SHA
+    if isinstance(u, str) and u.startswith("./"):
+        return
+    if isinstance(u, str) and u.startswith("docker://"):
+        if not re.fullmatch(r"docker://[^@]+@sha256:[0-9a-f]{64}", u):
+            prob("%s: uses %r is not pinned by @sha256:<64 hex>" % (where, u))
+        return
+    if isinstance(u, str) and re.fullmatch(r"[^@]+@[0-9a-f]{40}", u):
+        pins.append(u)
+    else:
+        prob("%s: uses %r is not a full-SHA pin" % (where, u))
 for jn, job in jobs.items():
     if not isinstance(job, dict):
         prob("job %s is not a mapping" % jn); continue
@@ -312,16 +325,13 @@ for jn, job in jobs.items():
         prob("job %s sets permissions" % jn)
     if "uses" in job:  # reusable workflow call
         n += 1
-        ju = job["uses"]
-        if not (isinstance(ju, str) and re.fullmatch(r"[^@]+@[0-9a-f]{40}", ju)):
-            prob("job %s: uses %r is not a full-SHA pin" % (jn, ju))
+        check_pin("job %s" % jn, job["uses"])
     for i, st in enumerate(job.get("steps") or []):
         if not isinstance(st, dict) or "uses" not in st:
             continue
         n += 1
         u = st["uses"]
-        if not (isinstance(u, str) and re.fullmatch(r"[^@]+@[0-9a-f]{40}", u)):
-            prob("job %s step %d: uses %r is not a full-SHA pin" % (jn, i, u))
+        check_pin("job %s step %d" % (jn, i), u)
         if isinstance(u, str) and "@" in u and u.split("@", 1)[0].lower() == "actions/checkout":
             shas.add(u.split("@", 1)[1])
             w = st.get("with")
@@ -331,20 +341,33 @@ if n < 1:
     prob("no step uses an action, so the pin checks covered nothing")
 print("steps=%d" % n)
 print("checkout=%s" % ",".join(sorted(shas)))
+for u in pins:
+    print("pin: " + u)
 for m in problems:
     print("problem: " + m)
 PY
 }
 
-# pin_comments <file>: line 1 = number of SHA-pinned lines; line 2 = those lacking a
-# trailing "# vX.Y.Z" comment. (Comments are not in the YAML parse.)
+# pin_comments <file>: per-pin check. Line 1 = number of remote pins in the YAML parse;
+# line 2 = problems: each pin whose exact owner/repo@<sha> text is not on a raw line
+# ending in "# vX.Y.Z", plus a count mismatch between such raw lines and the pins.
+# (Comments are not in the YAML parse, so the raw lines are read separately.)
 pin_comments() {
-  local line n=0 miss=""
+  local pins line pin n=0 miss="" good=0 found
+  local vre='[[:space:]]#[[:space:]]v[0-9]+(\.[0-9]+)*$'
+  pins=$(template_scan "$1" | sed -n 's/^pin: //p')
+  while IFS= read -r pin; do
+    [[ -n "$pin" ]] || continue
+    n=$((n + 1)); found=0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      if [[ "$line" == *"$pin"* && "$line" =~ $vre ]]; then found=1; break; fi
+    done < "$1"
+    [[ "$found" -eq 1 ]] || miss+="${miss:+; }$pin"
+  done <<<"$pins"
   while IFS= read -r line || [[ -n "$line" ]]; do
-    [[ "$line" =~ @[0-9a-f]{40} ]] || continue
-    n=$((n + 1))
-    [[ "$line" =~ @[0-9a-f]{40}\ \#\ v[0-9]+(\.[0-9]+)*$ ]] || miss+="${miss:+; }$line"
+    [[ "$line" =~ @[0-9a-f]{40}$vre ]] && good=$((good + 1))
   done < "$1"
+  [[ "$good" -eq "$n" ]] || miss+="${miss:+; }$good commented raw lines for $n pins"
   printf '%s\n%s\n' "$n" "$miss"
 }
 
@@ -399,12 +422,21 @@ GF=$(guard_wf m9 "$GOOD_PERMS" '    uses: owner/repo/.github/workflows/ci.yml@ma
 scan_expect "a job-level reusable workflow not pinned to a SHA" "$GF" "full-SHA pin"
 GF=$(guard_wf m10 "$GOOD_PERMS" '    uses: owner/repo/.github/workflows/ci.yml@'"$PIN_SHA" "$GOOD_STEP")
 check "scan: a pinned job-level uses counts toward the steps total" "steps=2" "$(template_scan "$GF" | sed -n 1p)"
+check "scan: a fully pinned job-level fixture has no problems" "" "$(scan_problems "$GF")"
+GF=$(guard_wf m12 "$GOOD_PERMS" '    uses: ./.github/workflows/ci.yml' "$GOOD_STEP")
+check "scan: a local ./ job call needs no SHA" "" "$(scan_problems "$GF")"
+GF=$(guard_wf m13 "$GOOD_PERMS" "" $'      - uses: ./.github/actions/x\n      - uses: actions/checkout@'"$PIN_SHA"$' # v7.0.1\n        with:\n          persist-credentials: false')
+check "scan: a local ./ step action needs no SHA" "" "$(scan_problems "$GF")"
+GF=$(guard_wf m14 "$GOOD_PERMS" '    uses: docker://alpine:3' "$GOOD_STEP")
+scan_expect "a docker:// ref without a sha256 digest" "$GF" "sha256"
 GF=$(guard_wf m11 "$GOOD_PERMS" "" $'      - uses: Actions/checkout@'"$PIN_SHA"$' # v7.0.1')
 scan_expect "a mixed-case Actions/checkout without persist-credentials" "$GF" "persist-credentials"
 GF=$(guard_wf m8 "$GOOD_PERMS" "" $'      - uses: actions/checkout@'"$PIN_SHA"$'\n        with:\n          persist-credentials: false')
-check "pin comment: a pin without a version comment is flagged" "1|      - uses: actions/checkout@$PIN_SHA" "$(pin_comments "$GF" | sed -n 1p)|$(pin_comments "$GF" | sed -n 2p)"
+check "pin comment: a pin without a version comment is flagged" "1|actions/checkout@$PIN_SHA; 0 commented raw lines for 1 pins" "$(pin_comments "$GF" | sed -n 1p)|$(pin_comments "$GF" | sed -n 2p)"
 GF=$(guard_wf good2 "$GOOD_PERMS" "" "$GOOD_STEP")
 check "pin comment: a commented pin is accepted" "1|" "$(pin_comments "$GF" | sed -n 1p)|$(pin_comments "$GF" | sed -n 2p)"
+GF=$(guard_wf m15 "$GOOD_PERMS" "" $'      - uses: actions/checkout@'"$PIN_SHA"$' # v7.0.1\n        with:\n          persist-credentials: false\n      - uses: "actions/setup-node@ab\\x33c42e5aac5ba805825da76410c181273ba90b1"')
+check "pin comment: an escaped SHA with its comment deleted is flagged" "2|actions/setup-node@ab3c42e5aac5ba805825da76410c181273ba90b1; 1 commented raw lines for 2 pins" "$(pin_comments "$GF" | sed -n 1p)|$(pin_comments "$GF" | sed -n 2p)"
 # No parser at all: python3 on PATH, ruby not, and python's yaml skipped. Must exit 3.
 mkdir -p "$GUARD_TMP/bin"; ln -sf "$(command -v python3)" "$GUARD_TMP/bin/python3"
 CI_YAML_FORCE_RUBY=1 PATH="$GUARD_TMP/bin" template_scan "$GF" >"$GUARD_TMP/np.out" 2>&1 && NP_RC=0 || NP_RC=$?
