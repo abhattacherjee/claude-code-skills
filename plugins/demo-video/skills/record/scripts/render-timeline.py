@@ -14,7 +14,7 @@ try:
     import cv2
     import numpy as np
 except ImportError:
-    print("Missing: pip3 install opencv-python numpy", file=sys.stderr)
+    print("Missing: opencv-python numpy. Run install-deps.sh (it installs pinned versions after a yes)", file=sys.stderr)
     sys.exit(1)
 
 

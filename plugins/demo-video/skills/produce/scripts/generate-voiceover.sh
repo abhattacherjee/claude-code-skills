@@ -7,8 +7,9 @@ usage() {
 Usage: $(basename "$0") [OPTIONS] <script-file> <output-dir>
 
 Generate TTS voiceover audio from a narration script.
-Run it from your project directory: the openai package is loaded (and, if
-missing, installed with npm) there.
+Run it from your project directory: the openai package is loaded from there.
+If it is missing, the openai provider exits 3 and installs nothing; ask the
+user, then run again with --install to install openai@7.57.0 there.
 
 Options:
   --provider <openai|macos>  TTS provider (default: openai if OPENAI_API_KEY is set, else macos)
@@ -17,6 +18,7 @@ Options:
   --instructions <text>      Voice style instructions for OpenAI TTS
   --speed <n>                Speech speed 0.25-4.0 (default: 0.95)
   --list-voices              List available voices for the selected provider
+  --install                  Install openai@7.57.0 with npm if it is missing (ask first)
   -h, --help                 Show this help
 
 Script file format (JSON array; every scene needs a non-empty "text"):
@@ -42,6 +44,7 @@ MODEL="gpt-4o-mini-tts"
 INSTRUCTIONS="Speak warmly and calmly. Pause naturally between sentences. Do not rush."
 SPEED="0.95"
 LIST_VOICES=false
+INSTALL=false
 SCRIPT_FILE=""
 OUTPUT_DIR=""
 
@@ -60,6 +63,7 @@ while [[ $# -gt 0 ]]; do
     --instructions) INSTRUCTIONS="$2"; shift 2 ;;
     --speed) SPEED="$2"; shift 2 ;;
     --list-voices) LIST_VOICES=true; shift ;;
+    --install) INSTALL=true; shift ;;
     -h|--help) usage 0 ;;
     -*) echo "Unknown option: $1" >&2; exit 2 ;;
     *)
@@ -246,10 +250,16 @@ case "$PROVIDER" in
       exit 1
     fi
 
-    # Load the openai package from the current directory; install it there if missing.
+    # Load the openai package from the current directory. Install it there only with --install.
+    OPENAI_PKG="openai@7.57.0"
     if ! node -e 'require.resolve("openai")' >/dev/null 2>&1; then
-      echo "Installing the openai package in $PWD ..."
-      if ! NPM_OUT=$(npm install --no-save openai 2>&1); then
+      if ! $INSTALL; then
+        echo "Would install: $OPENAI_PKG (npm, in $PWD)" >&2
+        echo "Ask the user, then run again with --install." >&2
+        exit 3
+      fi
+      echo "Installing $OPENAI_PKG in $PWD ..."
+      if ! NPM_OUT=$(npm install --no-save --ignore-scripts --no-audit --no-fund "$OPENAI_PKG" 2>&1); then
         printf '%s\n' "$NPM_OUT" | tail -n 5 >&2
         echo "Error: npm install openai failed in $PWD" >&2
         exit 1

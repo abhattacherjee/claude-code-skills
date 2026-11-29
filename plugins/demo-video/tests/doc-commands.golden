@@ -1,0 +1,166 @@
+plugins/demo-video/README.md	Then tell Claude: "process my recording into a demo video". The skill checks the dependencies, asks before it installs any (at pinned versions), and runs the scripts for you. To record, it runs `record.sh` (press Ctrl+C to stop).
+plugins/demo-video/README.md	| `capture-screenshots.sh` | Capture screenshots of the running app (Playwright) |
+plugins/demo-video/README.md	| `generate-voiceover.sh` | Generate TTS voiceover (OpenAI or macOS) from a narration JSON |
+plugins/demo-video/README.md	| `install-deps.sh` | Check ffmpeg, pyobjc, opencv, numpy; with `--install`, install pinned versions |
+plugins/demo-video/README.md	| `record.sh` | Record screen + cursor + window bounds (MKV for crash safety, remux to MP4) |
+plugins/demo-video/README.md	| `render-and-preview.sh` | Lint, render to MP4, print specs, optionally make a contact sheet and open the player |
+plugins/demo-video/README.md	| `scaffold-project.sh` | Scaffold a new Remotion + Tailwind + Lucide project with Google Fonts (no existing project needed) |
+plugins/demo-video/README.md	| `task-manifest.sh` | Emit the task manifest (JSON array) used for progress tracking |
+plugins/demo-video/README.md	| ffmpeg | `install-deps.sh` (Homebrew, asks first) | Screen capture + video encoding |
+plugins/demo-video/README.md	| numpy | `install-deps.sh` (`==2.5.4`, asks first) | Array operations |
+plugins/demo-video/README.md	| opencv-python | `install-deps.sh` (`==4.14.0.94`, asks first) | Frame extraction + processing |
+plugins/demo-video/README.md	| pyobjc-framework-Quartz | `install-deps.sh` (`==13.0`, asks first) | Cursor + window tracking |
+plugins/demo-video/agents/product-video-music-curator.md	`fetch-music.sh`, which takes only these hosts: `assets.mixkit.co`, `cdn.pixabay.com`,
+plugins/demo-video/agents/product-video-narrator.md	   line back to the orchestrator, which asks the user. Never pass `--install` yourself.
+plugins/demo-video/agents/product-video-narrator.md	   orchestrator handles authentication). The macOS provider needs `say` and `ffmpeg`.
+plugins/demo-video/agents/product-video-narrator.md	- `generateVoiceover`: the absolute path to the produce skill's `generate-voiceover.sh`
+plugins/demo-video/skills/produce/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/capture-screenshots.sh" ./public/screenshots --url https://myapp.com
+plugins/demo-video/skills/produce/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/capture-screenshots.sh" ./public/screenshots \
+plugins/demo-video/skills/produce/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/fetch-music.sh" --url-file music-url.txt --out public/audio/bg-music-raw.mp3
+plugins/demo-video/skills/produce/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/generate-voiceover.sh" --list-voices --provider macos
+plugins/demo-video/skills/produce/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/generate-voiceover.sh" --list-voices --provider openai
+plugins/demo-video/skills/produce/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/generate-voiceover.sh" narration.json ./public/audio --provider openai --voice ash
+plugins/demo-video/skills/produce/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/generate-voiceover.sh" narration.json ./public/audio \
+plugins/demo-video/skills/produce/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/render-and-preview.sh"
+plugins/demo-video/skills/produce/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/render-and-preview.sh" --contact-sheet
+plugins/demo-video/skills/produce/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/render-and-preview.sh" --contact-sheet
+plugins/demo-video/skills/produce/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/render-and-preview.sh" --help
+plugins/demo-video/skills/produce/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/render-and-preview.sh" --no-open --contact-sheet
+plugins/demo-video/skills/produce/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/render-and-preview.sh" --output out/reel-v2.mp4
+plugins/demo-video/skills/produce/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/scaffold-project.sh" <PROJECT_DIR> --name "<NAME>" --aspect 9:16
+plugins/demo-video/skills/produce/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/scaffold-project.sh" <PROJECT_DIR> --name "<NAME>" --aspect 9:16
+plugins/demo-video/skills/produce/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/task-manifest.sh" full-video
+plugins/demo-video/skills/produce/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/task-manifest.sh" full-video
+plugins/demo-video/skills/produce/SKILL.md	- `--install` also runs `npm install`. Without it the script writes the files, installs nothing and prints a `Would install:` line. Show the user that line. Ask the user, then run again with `--install` only after they say yes. Never add `--install` on your own. `--skip-install` is still accepted and means the default.
+plugins/demo-video/skills/produce/SKILL.md	- `--name "<NAME>"` sets the `name` in `package.json`. Without it, the name is the directory name. Use it when the user gave a project name. npm only accepts lowercase letters, digits and hyphens, so for "Launch Reel" pass `launch-reel` and keep "Launch Reel" as the title inside the video.
+plugins/demo-video/skills/produce/SKILL.md	3. Renders to MP4 via `npx --no-install remotion render` (the project's own remotion; it downloads nothing)
+plugins/demo-video/skills/produce/SKILL.md	Run the script below, or hand the job to the `product-video-narrator` agent with `subagent_type: "demo-video:product-video-narrator"` (pass it the narration JSON, the voice, the provider, the output directory, and the absolute path of the `generate-voiceover.sh` in the command below as `generateVoiceover`). Write the narration JSON with the Write tool, never inline in a command, and put each scene's delivery style in its `"instructions"` field, not on the command line.
+plugins/demo-video/skills/produce/SKILL.md	The script creates a complete Remotion + Tailwind + Lucide project with Google Fonts pre-configured. Every direct dependency in `package.json` is pinned to an exact version. If `<PROJECT_DIR>/remotion.config.ts` already exists, it leaves the files alone (and with `--install` only runs `npm install`), so running it again after a failed install finishes the install. It first checks that every direct dependency in that `package.json` (`dependencies`, `devDependencies`, `optionalDependencies`, `peerDependencies`) is an exact `x.y.z` (transitive packages are not checked). An old scaffold with `latest` or `^1.2.3` is named in the `Would install:` note, and `--install` refuses it (exit 1) until you set exact versions. A `package.json` with a `workspaces` key is refused too (exit 1 with `--install`), because the member manifests are not checked; without `--install` the script prints `Would install: nothing.` Pin the members and run `npm install` yourself.
+plugins/demo-video/skills/produce/SKILL.md	Use the `render-and-preview.sh` script for the full render → verify → preview pipeline:
+plugins/demo-video/skills/produce/SKILL.md	`capture-screenshots.sh` and `generate-voiceover.sh` (OpenAI) need `playwright@1.65.1` and `openai@7.57.0` in the project. When one is missing (or, for `capture-screenshots.sh`, when playwright reports that the Chromium browser is not installed) the script exits 3 with a `Would install:` line and installs nothing: show it to the user, and with their yes run the same command again with `--install` added. A sub-agent never adds `--install`; it reports the exit 3 back.
+plugins/demo-video/skills/produce/SKILL.md	npx --no-install remotion studio  # Opens at http://localhost:3000. Uses the project's own pinned remotion; downloads nothing.
+plugins/demo-video/skills/produce/scripts/capture-screenshots.sh	    --install) INSTALL=true; shift ;;
+plugins/demo-video/skills/produce/scripts/capture-screenshots.sh	    echo "Ask the user, then run again with --install." >&2
+plugins/demo-video/skills/produce/scripts/capture-screenshots.sh	    echo "Error: npm install playwright failed in $PWD" >&2
+plugins/demo-video/skills/produce/scripts/capture-screenshots.sh	    echo "Error: the playwright package still cannot be loaded from $PWD after npm install" >&2
+plugins/demo-video/skills/produce/scripts/capture-screenshots.sh	    echo "Would install: $PLAYWRIGHT_PKG (npm, in $PWD) and its Chromium browser" >&2
+plugins/demo-video/skills/produce/scripts/capture-screenshots.sh	  --install                Install playwright@1.65.1 and its Chromium if either is
+plugins/demo-video/skills/produce/scripts/capture-screenshots.sh	  echo "Ask the user, then run again with --install." >&2
+plugins/demo-video/skills/produce/scripts/capture-screenshots.sh	  if ! NPM_OUT=$(npm install --no-save --ignore-scripts --no-audit --no-fund "$PLAYWRIGHT_PKG" 2>&1); then
+plugins/demo-video/skills/produce/scripts/capture-screenshots.sh	# Load playwright from the current directory. Install it there only with --install.
+plugins/demo-video/skills/produce/scripts/capture-screenshots.sh	# followed by an ASCII box that says to run "npx playwright install". (Checked in the
+plugins/demo-video/skills/produce/scripts/capture-screenshots.sh	BROWSER_CMD="npx --no-install playwright install chromium"
+plugins/demo-video/skills/produce/scripts/capture-screenshots.sh	with --install it is installed there with npm if it is missing.
+plugins/demo-video/skills/produce/scripts/fetch-music.sh	  if ! RESULT="$(curl -q -fsS --globoff --proto =https --max-redirs 0 \
+plugins/demo-video/skills/produce/scripts/fetch-music.sh	# "location" would make curl follow redirects itself. --globoff sends { } [ ] in a hop URL
+plugins/demo-video/skills/produce/scripts/fetch-music.sh	# -q must be the first argument: curl reads ~/.curlrc unless it is, and a config line such as
+plugins/demo-video/skills/produce/scripts/fetch-music.sh	# A redirect URL comes from the server, not the model, and only ever goes to curl as one argument
+plugins/demo-video/skills/produce/scripts/fetch-music.sh	# Follow redirects by hand: --max-redirs 0 makes curl stop at the first answer, and each redirect
+plugins/demo-video/skills/produce/scripts/fetch-music.sh	command -v curl >/dev/null 2>&1 || die "curl is required"
+plugins/demo-video/skills/produce/scripts/generate-voiceover.sh	        echo "Ask the user, then run again with --install." >&2
+plugins/demo-video/skills/produce/scripts/generate-voiceover.sh	        echo "Error: npm install openai failed in $PWD" >&2
+plugins/demo-video/skills/produce/scripts/generate-voiceover.sh	        echo "Error: the openai package still cannot be loaded from $PWD after npm install" >&2
+plugins/demo-video/skills/produce/scripts/generate-voiceover.sh	        echo "Would install: $OPENAI_PKG (npm, in $PWD)" >&2
+plugins/demo-video/skills/produce/scripts/generate-voiceover.sh	      echo "Error: ffmpeg required for macOS TTS. Install with: brew install ffmpeg" >&2
+plugins/demo-video/skills/produce/scripts/generate-voiceover.sh	      if ! NPM_OUT=$(npm install --no-save --ignore-scripts --no-audit --no-fund "$OPENAI_PKG" 2>&1); then
+plugins/demo-video/skills/produce/scripts/generate-voiceover.sh	    # Load the openai package from the current directory. Install it there only with --install.
+plugins/demo-video/skills/produce/scripts/generate-voiceover.sh	    --install) INSTALL=true; shift ;;
+plugins/demo-video/skills/produce/scripts/generate-voiceover.sh	    --instructions) INSTRUCTIONS="$2"; shift 2 ;;
+plugins/demo-video/skills/produce/scripts/generate-voiceover.sh	    --provider|--voice|--model|--instructions|--speed)
+plugins/demo-video/skills/produce/scripts/generate-voiceover.sh	  --install                  Install openai@7.57.0 with npm if it is missing (ask first)
+plugins/demo-video/skills/produce/scripts/generate-voiceover.sh	  --instructions <text>      Voice style instructions for OpenAI TTS
+plugins/demo-video/skills/produce/scripts/generate-voiceover.sh	# --instructions or in a path cannot break or change the program. It runs with
+plugins/demo-video/skills/produce/scripts/generate-voiceover.sh	user, then run again with --install to install openai@7.57.0 there.
+plugins/demo-video/skills/produce/scripts/render-and-preview.sh	    echo "Run npm install in the project directory first." >&2
+plugins/demo-video/skills/produce/scripts/render-and-preview.sh	# reported as missing, not as lint errors, and npx never downloads anything.
+plugins/demo-video/skills/produce/scripts/render-and-preview.sh	npx --no-install remotion render "$COMP_ID" "$OUTPUT" $QUALITY
+plugins/demo-video/skills/produce/scripts/render-and-preview.sh	project directory, after npm install.
+plugins/demo-video/skills/produce/scripts/scaffold-project.sh	      echo "Error: these dependencies in $PROJECT_DIR/package.json float (they are not an exact x.y.z version), so npm install would fetch whatever is newest. Nothing was installed:" >&2
+plugins/demo-video/skills/produce/scripts/scaffold-project.sh	      echo "Set each to an exact version in package.json, then run again with --install." >&2
+plugins/demo-video/skills/produce/scripts/scaffold-project.sh	    --install) INSTALL=true; shift ;;
+plugins/demo-video/skills/produce/scripts/scaffold-project.sh	    --name) PROJECT_NAME="$2"; shift 2 ;;
+plugins/demo-video/skills/produce/scripts/scaffold-project.sh	    --name|--aspect)
+plugins/demo-video/skills/produce/scripts/scaffold-project.sh	    echo "Ask the user, then run again with --install."
+plugins/demo-video/skills/produce/scripts/scaffold-project.sh	    echo "Ask the user, then run again with --install."
+plugins/demo-video/skills/produce/scripts/scaffold-project.sh	    echo "Error: npm install failed in $PROJECT_DIR" >&2
+plugins/demo-video/skills/produce/scripts/scaffold-project.sh	    echo "Note: these dependencies float (they are not an exact x.y.z version), so --install would refuse them until each is set to an exact version:"
+plugins/demo-video/skills/produce/scripts/scaffold-project.sh	    echo "Would install: nothing. --install refuses this project."
+plugins/demo-video/skills/produce/scripts/scaffold-project.sh	    echo "Would install: the npm packages in $PROJECT_DIR/package.json (npm install)"
+plugins/demo-video/skills/produce/scripts/scaffold-project.sh	    echo "Would install: the npm packages in $PROJECT_DIR/package.json (npm install)"
+plugins/demo-video/skills/produce/scripts/scaffold-project.sh	  $(basename "$0") /tmp/quick-demo --name "My Product Demo"
+plugins/demo-video/skills/produce/scripts/scaffold-project.sh	  --install             Also run npm install (ask the user first). Without it the
+plugins/demo-video/skills/produce/scripts/scaffold-project.sh	  --name <name>         Project name (default: derived from directory name)
+plugins/demo-video/skills/produce/scripts/scaffold-project.sh	  NPM_OUT=$(npm install --no-audit --no-fund 2>&1) || {
+plugins/demo-video/skills/produce/scripts/scaffold-project.sh	  echo "Ask the user, then run again with --install."
+plugins/demo-video/skills/produce/scripts/scaffold-project.sh	  echo "Use --install or --skip-install, not both" >&2
+plugins/demo-video/skills/produce/scripts/scaffold-project.sh	  echo "Would install: the npm packages pinned in $PROJECT_DIR/package.json (npm install)"
+plugins/demo-video/skills/produce/scripts/scaffold-project.sh	# An existing project keeps its files. With --install the install still runs, so a rerun
+plugins/demo-video/skills/produce/scripts/scaffold-project.sh	# Without --install: say what would be installed and how to install it after a yes.
+plugins/demo-video/skills/produce/scripts/scaffold-project.sh	# after a failed install finishes it. npm install is quick when nothing changed.
+plugins/demo-video/skills/produce/scripts/scaffold-project.sh	# npm install, in the current directory. A failed install fails the script.
+plugins/demo-video/skills/produce/scripts/scaffold-project.sh	WORKSPACES_MSG="this project uses npm workspaces; its member manifests are not checked. Pin them and run npm install yourself."
+plugins/demo-video/skills/produce/scripts/scaffold-project.sh	echo "  npm run dev          # Start Remotion studio"
+plugins/demo-video/skills/produce/scripts/task-manifest.sh	  {"subject":"Generate voiceover audio","activeForm":"Generating TTS audio per scene","description":"Run generate-voiceover.sh with selected provider/voice"},
+plugins/demo-video/skills/produce/scripts/task-manifest.sh	  {"subject":"Generate voiceover audio","activeForm":"Generating TTS audio per scene","description":"Run generate-voiceover.sh with selected provider/voice. Save per-scene MP3 files to public/audio/."},
+plugins/demo-video/skills/record/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/install-deps.sh"
+plugins/demo-video/skills/record/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/record.sh"
+plugins/demo-video/skills/record/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/record.sh" --raw-only -o ~/Desktop
+plugins/demo-video/skills/record/SKILL.md	Never add `--install` on your own. The pinned packages need Python 3.12 or newer.
+plugins/demo-video/skills/record/SKILL.md	When `install-deps.sh` exits 3, it prints a `Would install:` list (Homebrew ffmpeg and exact
+plugins/demo-video/skills/record/SKILL.md	pip versions). Show the user that list. Ask the user, then run again with `--install` only after they say yes.
+plugins/demo-video/skills/record/SKILL.md	| `install-deps.sh` | Check ffmpeg, pyobjc, opencv, numpy; with `--install`, install pinned versions |
+plugins/demo-video/skills/record/SKILL.md	| `record.sh` | Record screen + cursor + window bounds (MKV → MP4) |
+plugins/demo-video/skills/record/SKILL.md	| ffmpeg | `install-deps.sh` (Homebrew, asks first) | Screen capture + video encoding |
+plugins/demo-video/skills/record/SKILL.md	| numpy | `install-deps.sh` (`==2.5.4`, asks first) | Array operations |
+plugins/demo-video/skills/record/SKILL.md	| opencv-python | `install-deps.sh` (`==4.14.0.94`, asks first) | Frame extraction + processing |
+plugins/demo-video/skills/record/SKILL.md	| pyobjc-framework-Quartz | `install-deps.sh` (`==13.0`, asks first) | Cursor + window tracking |
+plugins/demo-video/skills/record/scripts/apply-zoom-script.py	        print("Missing: opencv-python numpy. Run install-deps.sh (it installs pinned versions after a yes)", file=sys.stderr)
+plugins/demo-video/skills/record/scripts/extract-frames.py	        print("Missing: opencv-python. Run install-deps.sh (it installs pinned versions after a yes)", file=sys.stderr)
+plugins/demo-video/skills/record/scripts/install-deps.sh	            echo "  Error: python3 -m pip install failed (see above)." >&2
+plugins/demo-video/skills/record/scripts/install-deps.sh	        brew install ffmpeg
+plugins/demo-video/skills/record/scripts/install-deps.sh	      python3 -m venv ~/.venvs/demo-video
+plugins/demo-video/skills/record/scripts/install-deps.sh	    $NEED_FFMPEG && echo "  brew install ffmpeg"
+plugins/demo-video/skills/record/scripts/install-deps.sh	    $NEED_PIP && echo "  python3 -m pip install --only-binary :all: $PIP_PINS"
+plugins/demo-video/skills/record/scripts/install-deps.sh	    --install) INSTALL=true ;;
+plugins/demo-video/skills/record/scripts/install-deps.sh	    echo "  Error: Python 3 not found. Install Python $MIN_PYTHON or newer (for example: brew install python@3.13)." >&2
+plugins/demo-video/skills/record/scripts/install-deps.sh	    echo "  python3 here is $(command -v python3). Check that pip installed into it." >&2
+plugins/demo-video/skills/record/scripts/install-deps.sh	    echo "Ask the user, then run again with --install."
+plugins/demo-video/skills/record/scripts/install-deps.sh	    if command -v brew &>/dev/null; then
+plugins/demo-video/skills/record/scripts/install-deps.sh	    if out=$(python3 -m pip install --only-binary :all: -c "$CONSTRAINTS_FILE" $PIP_PINS 2>&1); then
+plugins/demo-video/skills/record/scripts/install-deps.sh	    install-deps.sh [--install] [-h|--help]
+plugins/demo-video/skills/record/scripts/install-deps.sh	  so pip will not install into it (PEP 668). Use a virtual environment, then run
+plugins/demo-video/skills/record/scripts/install-deps.sh	# Exact versions, installed together in one pip call with numpy and the pyobjc
+plugins/demo-video/skills/record/scripts/install-deps.sh	# One pip call for the whole pinned set, with the full constraints file, so every package in the
+plugins/demo-video/skills/record/scripts/install-deps.sh	# say how to get past that instead of showing pip's long error alone.
+plugins/demo-video/skills/record/scripts/install-deps.sh	# set ends at its exact pin and pip pins the dependencies it has to install too.
+plugins/demo-video/skills/record/scripts/install-deps.sh	Check, and with --install install, the dependencies for demo-video:record:
+plugins/demo-video/skills/record/scripts/install-deps.sh	With --install it installs ffmpeg with Homebrew and the Python packages at these
+plugins/demo-video/skills/record/scripts/install-deps.sh	Without --install it only checks. When something is missing it prints what it
+plugins/demo-video/skills/record/scripts/install-deps.sh	echo "  $SCRIPT_DIR/record.sh --help"
+plugins/demo-video/skills/record/scripts/install-deps.sh	echo "  $SCRIPT_DIR/record.sh"
+plugins/demo-video/skills/record/scripts/install-deps.sh	exact versions with \`python3 -m pip install --only-binary :all:\` (wheels only, so
+plugins/demo-video/skills/record/scripts/install-deps.sh	missing and --install was not given.
+plugins/demo-video/skills/record/scripts/install-deps.sh	then run again with --install.
+plugins/demo-video/skills/record/scripts/mix-audio.py	        fail(f"{cmd[0]} is not installed (brew install ffmpeg)")
+plugins/demo-video/skills/record/scripts/mix-audio.py	    fail("ffmpeg is not installed (brew install ffmpeg)")
+plugins/demo-video/skills/record/scripts/preview-timeline.py	        print("Missing: opencv-python. Run install-deps.sh (it installs pinned versions after a yes)", file=sys.stderr)
+plugins/demo-video/skills/record/scripts/preview-timeline.py	    class PreviewHandler(http.server.SimpleHTTPRequestHandler):
+plugins/demo-video/skills/record/scripts/preview-timeline.py	    server = http.server.HTTPServer(("127.0.0.1", port), None)
+plugins/demo-video/skills/record/scripts/preview-timeline.py	import http.server
+plugins/demo-video/skills/record/scripts/record.sh	        -n|--name) OUTPUT_NAME="$2"; shift 2 ;;
+plugins/demo-video/skills/record/scripts/record.sh	        -o|--output|-n|--name|-d|--duration|-f|--fps|--zoom-max|--zoom-min|--resolution|--zoom-mode|--dwell|--move)
+plugins/demo-video/skills/record/scripts/record.sh	        echo "  $SCRIPT_DIR/install-deps.sh" >&2
+plugins/demo-video/skills/record/scripts/record.sh	    -n, --name NAME        Output filename stem (default: timestamped)
+plugins/demo-video/skills/record/scripts/record.sh	    Run install-deps.sh from the same directory as this script.
+plugins/demo-video/skills/record/scripts/record.sh	    echo "    (here: $SCRIPT_DIR/install-deps.sh)"
+plugins/demo-video/skills/record/scripts/record.sh	    echo "  $SCRIPT_DIR/install-deps.sh" >&2
+plugins/demo-video/skills/record/scripts/record.sh	    echo "  $SCRIPT_DIR/install-deps.sh" >&2
+plugins/demo-video/skills/record/scripts/record.sh	    record.sh                                  # Record until Ctrl+C
+plugins/demo-video/skills/record/scripts/record.sh	    record.sh --raw-only                       # Just record, skip zoom
+plugins/demo-video/skills/record/scripts/record.sh	    record.sh --zoom-max 4.0 --fps 60         # Higher zoom, 60fps
+plugins/demo-video/skills/record/scripts/record.sh	    record.sh --zoom-mode velocity --dwell 100 --move 500   # Speed-based zoom
+plugins/demo-video/skills/record/scripts/record.sh	    record.sh -d 60 -o ~/Videos               # Record 60 seconds
+plugins/demo-video/skills/record/scripts/record.sh	    record.sh [OPTIONS]
+plugins/demo-video/skills/record/scripts/record.sh	check_dep ffmpeg "brew install ffmpeg"
+plugins/demo-video/skills/record/scripts/render-timeline.py	    print("Missing: opencv-python numpy. Run install-deps.sh (it installs pinned versions after a yes)", file=sys.stderr)
+plugins/demo-video/skills/record/scripts/smart-zoom.py	        print("Missing dependencies: opencv-python numpy. Run install-deps.sh (it installs pinned versions after a yes)", file=sys.stderr)
