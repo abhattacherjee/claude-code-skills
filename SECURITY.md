@@ -17,6 +17,8 @@ This repository holds Claude Code plugins and skills. Their scripts and hooks ru
 - the CI workflows in `.github/workflows/`
 - secrets or personal data in the repository or its history
 
+Maintainers: review contributor PRs as [CONTRIBUTING.md](CONTRIBUTING.md#reviewing-a-contributors-pull-request-maintainers) describes, so the PR's own hooks don't run on your machine.
+
 ## Supported versions
 
 Only the latest release on `main` gets security fixes.
