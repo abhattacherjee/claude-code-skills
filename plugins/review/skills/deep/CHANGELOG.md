@@ -4,6 +4,12 @@ All notable changes to the **deep** skill (was `deep-review`) are documented her
 
 ## [Unreleased]
 
+## [1.6.2] - 2026-11-28
+
+### Changed
+
+- The direct Gemini fallback in `references/untrusted-input.md` is one `gemini-launch.sh` line, so it gets the same minimal environment, hooks-off settings and pinned policy as `gemini-review.sh` (#363). A doc test pins the line.
+
 ## [1.6.1] - 2026-11-28
 
 ### Security
