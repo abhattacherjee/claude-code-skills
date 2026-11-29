@@ -418,6 +418,15 @@ for f in "$SKILLS"/figma/scripts/extract-design-tokens.sh "$SKILLS"/figma/SKILL.
   fi
 done
 
+echo "figma serves mockups without installing anything (#371)"
+lacks "figma does not run npx http-server (an unpinned download)" "$SKILLS/figma/SKILL.md" 'npx http-server'
+has "figma serves with python3 on loopback only" "$SKILLS/figma/SKILL.md" 'python3 -m http.server 8080 --bind 127.0.0.1 --directory'
+if grep -nE '(npx|npm (install|i)|pip3? install) ' "$SKILLS/figma/SKILL.md" | grep -v '@[0-9]' >/dev/null; then
+  bad "figma SKILL.md has no unpinned npx, npm or pip install" "$(grep -nE '(npx|npm (install|i)|pip3? install) ' "$SKILLS/figma/SKILL.md" | head -3)"
+else
+  ok "figma SKILL.md has no unpinned npx, npm or pip install"
+fi
+
 echo
 echo "passed: $PASS  failed: $FAIL"
 [[ "$FAIL" -eq 0 ]]
