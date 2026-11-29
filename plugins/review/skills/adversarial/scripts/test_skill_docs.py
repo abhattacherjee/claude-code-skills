@@ -1804,11 +1804,12 @@ class TrustGateDocTests(unittest.TestCase):
 
     def test_phase_0a_runs_the_check_in_both_modes(self):
         n = norm(section(self.p0a, "\n1. ", "\n2. "))
-        lookup = n.index("gh pr view <PR> --json baseRefName --jq .baseRefName")
-        fetch = n.index('git fetch origin "+refs/heads/$BASE:refs/remotes/origin/$BASE"')
-        self.assertLess(lookup, fetch)
-        self.assertLess(fetch, n.index('"<SCRIPTS_DIR>/pr_trust.py" author --pr <PR>'))
+        self.assertIn('"<SCRIPTS_DIR>/pr_trust.py" author --pr <PR>`. It fetches the PR\'s base itself', n)
+        self.assertIn("never from `origin`: when `origin` is a fork", n)
+        self.assertIn("With `REASON=base-fetch-failed` there is no `BASE_REF=` line: stop and report it.", n)
         self.assertIn('"<SCRIPTS_DIR>/pr_trust.py" author --local --base <BASE>', n)
+        # #384: no doc step fetches the PR base from origin any more.
+        self.assertNotIn("refs/remotes/origin/$BASE", self.p0a)
         self.assertTrue((HERE / "pr_trust.py").is_file())
 
     def test_any_exit_but_zero_is_run_code_no(self):
@@ -1828,7 +1829,10 @@ class TrustGateDocTests(unittest.TestCase):
 
     def test_instructions_come_from_the_base_ref(self):
         n = norm(self.p0a)
-        self.assertIn('"<SCRIPTS_DIR>/pr_trust.py" instructions --base origin/<BASE> --out "<RUN_DIR>/base-instructions"', n)
+        self.assertIn('"<SCRIPTS_DIR>/pr_trust.py" instructions --base <BASE_REF> --scope <SCOPE> '
+                      '--out "<RUN_DIR>/base-instructions"', n)
+        self.assertIn("in PR mode `<BASE_REF>` is the `BASE_REF=` line and `<SCOPE>` is `committed`", n)
+        self.assertIn("`<SCOPE>` is `worktree`, or `untracked` when Phase 0 passed `--include-untracked`", n)
         self.assertIn("`CHANGED_INSTRUCTION=` list", n)
         self.assertIn("never a local branch name", n)
         self.assertIn("Claude Code reads the checked-out `CLAUDE.md` when it starts", n)

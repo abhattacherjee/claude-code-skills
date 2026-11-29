@@ -6,15 +6,17 @@ Someone else's PR is someone else's code. Running its tests, build, preflight or
 that code with your credentials. So Phase 0a decides first whether this change is yours, and run none of it
 until it is, or until the user says yes.
 
-1. In PR mode, fetch the PR's base before checking authorship. Run
-   `BASE="$(gh pr view <PR> --json baseRefName --jq .baseRefName)" && git fetch origin "+refs/heads/$BASE:refs/remotes/origin/$BASE"`.
-   The explicit destination gives the author check an up-to-date `origin/<BASE>` even in a
-   single-branch clone. In local mode, fetch the Phase 0 base into its `origin/<BASE>` ref when
-   the repo has an origin remote. If a required lookup or fetch fails, stop and report it.
-   Then run the author check as its own command.
+1. Run the author check as its own command.
 
-   - PR mode: `python3 "<SCRIPTS_DIR>/pr_trust.py" author --pr <PR>`
-   - Local mode: `python3 "<SCRIPTS_DIR>/pr_trust.py" author --local --base <BASE>`
+   - PR mode: `python3 "<SCRIPTS_DIR>/pr_trust.py" author --pr <PR>`. It fetches the PR's base
+     itself, from the repository the PR targets (as GitHub reports it), never from `origin`:
+     when `origin` is a fork, its branch is not the PR's target. The base lands in
+     `refs/review/pr-<PR>/base`, and the script prints `BASE_REPO=`, `BASE_REF=` and `BASE_SHA=`
+     before the trust lines. With `REASON=base-fetch-failed` there is no `BASE_REF=` line: stop and
+     report it.
+   - Local mode: first fetch the Phase 0 base into its `origin/<BASE>` ref when the repo has an
+     origin remote, and stop and report it if that fetch fails. Then run
+     `python3 "<SCRIPTS_DIR>/pr_trust.py" author --local --base <BASE>`.
 
    Exit 0 (`TRUST=self`) sets `RUN_CODE=yes`. **Exit 3 (`TRUST=other`), or any other exit code, sets
    `RUN_CODE=no`.** In PR mode, `TRUST=self` needs your `gh` login to be the PR author and the PR's
@@ -27,8 +29,11 @@ until it is, or until the user says yes.
    `RUN_CODE` stays `no`. A yes to run code is not a yes to push: SKILL.md Step 2.5's author check still
    asks before any commit or push.
 3. Read the project's instructions from the base, not from the change:
-   `python3 "<SCRIPTS_DIR>/pr_trust.py" instructions --base origin/<BASE> --out "<RUN_DIR>/base-instructions"`
-   uses the remote ref fetched in step 1, never a local branch name. In
+   `python3 "<SCRIPTS_DIR>/pr_trust.py" instructions --base <BASE_REF> --scope <SCOPE> --out "<RUN_DIR>/base-instructions"`
+   uses the ref fetched in step 1, never a local branch name. `--scope` must match the review diff:
+   in PR mode `<BASE_REF>` is the `BASE_REF=` line and `<SCOPE>` is `committed`; in local mode
+   `<BASE_REF>` is `origin/<BASE>` and `<SCOPE>` is `worktree`, or `untracked` when Phase 0 passed
+   `--include-untracked`. In
    local mode, when `git remote get-url origin` fails (no origin remote), pass the local base ref the
    Phase 0 diff used instead, and say in the report that the instructions came from a local ref. Give
    every reviewer `<RUN_DIR>/base-instructions` as the project's conventions (`CLAUDE.md`,

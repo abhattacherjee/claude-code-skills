@@ -35,8 +35,9 @@ if args[:2] == ["pr", "view"]:
         if os.environ.get("CLICOLOR_FORCE") or os.environ.get("GH_FORCE_TTY"):
             out = "\x1b[1;37m" + out + "\x1b[m"
         sys.stdout.write(out)
-    elif args[3:] == ["--json", "headRefOid,baseRefName", "--jq", "[.headRefOid, .baseRefName] | @tsv"]:
-        sys.stdout.write(os.environ.get("STUB_HEAD", "") + "\t" + os.environ.get("STUB_BASE", "main") + "\n")
+    elif args[3:] == ["--json", "headRefOid,baseRefName,url", "--jq", "[.headRefOid, .baseRefName, .url] | @tsv"]:
+        print(os.environ.get("STUB_HEAD", ""), os.environ.get("STUB_BASE", "main"),
+              os.environ.get("STUB_URL", "https://github.com/octo/demo/pull/7"), sep="\t")
     else:
         sys.exit(1)
 elif args[:2] == ["api", "user"]:
@@ -241,7 +242,18 @@ class PostTrustTests(Base):
 class AuthorPrTests(Base):
     def setUp(self):
         super().setUp()
-        self.git("update-ref", "refs/remotes/origin/main", self.head())
+        self.genv["GIT_ALLOW_PROTOCOL"] = "file"
+        self.git("branch", "-M", "main")
+        self.write("CLAUDE.md", "upstream instructions\n")
+        self.commit("upstream base")
+        self.base_sha = self.head()
+        self.base_ref = "refs/review/pr-7/base"
+        self.upstream = os.path.join(self.tmp, "upstream.git")
+        self.git("clone", "-q", "--bare", ".", self.upstream)
+        # Git preserves the .git suffix of the canonical fetch URL.
+        self.https_rewrite = "url.%s.insteadOf" % self.upstream.removesuffix(".git")
+        self.git("config", self.https_rewrite, "https://github.com/octo/demo")
+        self.git("checkout", "-qb", "feature/pr")
         self.write("change", "first\n")
         self.commit("first PR commit")
         self.first = self.head()
@@ -265,6 +277,9 @@ class AuthorPrTests(Base):
     def test_02_different_login(self):
         p = self.pr(STUB_PR_LOGIN="mallory")
         self.assertOther(p, "author-differs")
+        self.assertEqual(p.stdout.splitlines()[:5], [
+            "BASE_REPO=octo/demo", "BASE_REF=" + self.base_ref, "BASE_SHA=" + self.base_sha,
+            "PR_AUTHOR=mallory", "GH_USER=alice"])
 
     def test_03_case_only_difference(self):
         self.assertResult(self.pr(STUB_PR_LOGIN="Alice"), 0, "TRUST=self")
@@ -332,9 +347,10 @@ class AuthorPrTests(Base):
     def test_07e_both_heads_empty_after_successful_lookup(self):
         git = os.path.join(self.bin, "git")
         with open(git, "w") as f:
-            f.write("#!/bin/sh\n[ \"$*\" = 'rev-parse HEAD' ] || exit 1\nprintf '\\n'\n")
+            f.write("#!/bin/sh\nif [ \"$*\" = 'rev-parse HEAD' ]; then exit 0; fi\n"
+                    "exec \"$STUB_REAL_GIT\" \"$@\"\n")
         os.chmod(git, 0o755)
-        self.assertOther(self.pr(STUB_HEAD=""), "head-mismatch")
+        self.assertOther(self.pr(STUB_HEAD="", STUB_REAL_GIT=shutil.which("git")), "head-mismatch")
 
     def test_07f_only_each_commits_git_author_must_match(self):
         head_row = (self.head(), ["alice"])
@@ -405,9 +421,77 @@ class AuthorPrTests(Base):
             with self.subTest(rows=rows):
                 self.assertOther(self.pr(STUB_COMMITS_7=commits_json(*rows)), "commit-range-mismatch")
 
-    def test_missing_origin_base_is_untrusted_even_if_a_local_branch_matches(self):
-        self.git("branch", "origin/other", self.first + "^")
-        self.assertOther(self.pr(STUB_BASE="other"), "commit-range-mismatch")
+    def assertBaseFetchFailed(self, p):
+        self.assertOther(p, "base-fetch-failed")
+        self.assertFalse(any(line.startswith("BASE_") for line in p.stdout.splitlines()), p.stdout)
+
+    def test_missing_upstream_branch_even_if_a_local_branch_matches(self):
+        self.git("branch", "other", self.base_sha)
+        self.assertBaseFetchFailed(self.pr(STUB_BASE="other"))
+
+    def test_fork_origin_does_not_supply_the_base_or_its_instructions(self):
+        fork = os.path.join(self.tmp, "fork")
+        self.git("clone", "-q", ".", fork)
+        # Using the fork's merge base would drop the first PR commit.
+        self.git("-C", fork, "checkout", "-qB", "main", self.first)
+        with open(os.path.join(fork, "CLAUDE.md"), "w") as f:
+            f.write("fork instructions\n")
+        self.git("-C", fork, "-c", "user.name=Fork", "-c", "user.email=fork@example.com",
+                 "commit", "-qam", "fork rules")
+        self.git("remote", "add", "origin", fork)
+        self.git("fetch", "-q", "origin", "main:refs/remotes/origin/main")
+        self.assertNotEqual(self.git("rev-parse", "refs/remotes/origin/main").stdout.strip(), self.base_sha)
+
+        p = self.pr()
+        self.assertResult(p, 0, "TRUST=self")
+        self.assertEqual(p.stdout.splitlines()[:3], [
+            "BASE_REPO=octo/demo", "BASE_REF=" + self.base_ref, "BASE_SHA=" + self.base_sha])
+        out = os.path.join(self.tmp, "instructions")
+        p = self.tool("instructions", "--base", self.base_ref, "--out", out, "--scope", "committed")
+        self.assertResult(p, 0, "BASE_INSTRUCTION=CLAUDE.md")
+        with open(os.path.join(out, "CLAUDE.md")) as f:
+            self.assertEqual(f.read(), "upstream instructions\n")
+
+    def test_matching_remote_is_used_as_configured(self):
+        self.git("config", "--unset", self.https_rewrite)
+        self.git("config", "url.%s.insteadOf" % os.path.join(self.tmp, "missing"),
+                 "https://github.com/octo/demo.git")
+        for url in ("git@github.com:octo/demo.git", "GitHub.com:Octo/Demo",
+                    "ssh://git@GITHUB.COM:2222/OCTO/demo.git/", "ssh://github.com/octo/demo",
+                    "https://GitHub.com/OCTO/demo/"):
+            with self.subTest(url=url):
+                self.git("config", "remote.upstream.url", url)
+                self.git("config", "url.%s.insteadOf" % self.upstream, url)
+                self.assertResult(self.pr(), 0, "TRUST=self")
+
+    def test_similar_remote_name_is_not_a_match(self):
+        self.git("remote", "add", "origin", "https://github.com/octo/demo-fork")
+        self.assertResult(self.pr(), 0, "TRUST=self")
+
+    def test_failed_fetch_removes_stale_base(self):
+        self.git("update-ref", self.base_ref, self.head())
+        self.git("config", "url.%s.insteadOf" % os.path.join(self.tmp, "missing"),
+                 "https://github.com/octo/missing.git")
+        self.assertBaseFetchFailed(self.pr(STUB_URL="https://github.com/octo/missing/pull/7"))
+        self.assertEqual(self.git("for-each-ref", self.base_ref).stdout, "")
+
+    def test_refresh_replaces_only_the_review_ref(self):
+        self.git("branch", "saved", self.first)
+        self.git("symbolic-ref", self.base_ref, "refs/heads/saved")
+        self.assertResult(self.pr(), 0, "TRUST=self")
+        self.assertEqual(self.git("rev-parse", "refs/heads/saved").stdout.strip(), self.first)
+        self.assertEqual(self.git("rev-parse", self.base_ref).stdout.strip(), self.base_sha)
+
+    def test_invalid_pr_metadata(self):
+        for url in ("https://github.com/-x/demo/pull/7", "https://github.com/octo/demo/pull/8",
+                    "https://github.com/octo/demo/extra/pull/7", "https://github.com/octo/demo.git/pull/7",
+                    "https://github.com/octo/demo..repo/pull/7", "http://github.com/octo/demo/pull/7"):
+            with self.subTest(url=url):
+                self.assertBaseFetchFailed(self.pr(STUB_URL=url))
+        for base in ("-x", "a..b", "main\tother", "main\nother"):
+            with self.subTest(base=base):
+                self.assertBaseFetchFailed(self.pr(STUB_BASE=base))
+        self.assertBaseFetchFailed(self.pr(STUB_HEAD="head\nTRUST=self"))
 
     def test_08_pr_not_digits(self):
         for bad in ("abc", "7;ls", "-1", "", "²", "1 2"):
@@ -629,9 +713,74 @@ class InstructionsTests(Base):
         self.commit("head")
         self.out = os.path.join(self.tmp, "out")
 
-    def ins(self, ref=None, out=None):
+    def ins(self, ref=None, out=None, scope="worktree", cwd=None):
         return self.tool("instructions", "--base", ref or self.base_sha,
-                         "--out", out or self.out)
+                         "--out", out or self.out, "--scope", scope, cwd=cwd)
+
+    def test_scope_is_required_and_must_be_known(self):
+        for args in ([], ["--scope", "unknown"]):
+            with self.subTest(args=args):
+                p = self.tool("instructions", "--base", self.base_sha, "--out", self.out, *args)
+                self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+                self.assertIn("--scope", p.stderr)
+                self.assertFalse(os.path.exists(self.out))
+
+    def prepare_scope_changes(self):
+        self.git("branch", "-M", "main")
+        self.git("checkout", "-qb", "feature/scope")
+        self.write("docs/GEMINI.md", "committed\n")
+        self.commit("committed instructions")
+        self.write("CLAUDE.md", "staged\n")
+        self.git("add", "CLAUDE.md")
+        self.write("sub/AGENTS.md", "unstaged\n")
+        self.write(".claude/rules/new.md", "untracked\n")
+        self.write(".gitignore", ".claude/rules/ignored.md\n")
+        self.write(".claude/rules/ignored.md", "ignored\n")
+
+    def changed_instructions(self, scope):
+        p = self.ins(ref="main", out=os.path.join(self.tmp, scope), scope=scope,
+                     cwd=os.path.join(self.repo, "sub"))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        return {line.removeprefix("CHANGED_INSTRUCTION=") for line in p.stdout.splitlines()
+                if line.startswith("CHANGED_INSTRUCTION=")}
+
+    def test_changed_instructions_by_scope(self):
+        self.prepare_scope_changes()
+        self.write(".claude/rules/credentials.md", "untracked\n")
+        committed = {"docs/GEMINI.md"}
+        worktree = committed | {"CLAUDE.md", "sub/AGENTS.md"}
+        untracked = worktree | {".claude/rules/new.md", ".claude/rules/credentials.md"}
+        for scope, expected in (("committed", committed), ("worktree", worktree), ("untracked", untracked)):
+            with self.subTest(scope=scope):
+                self.assertEqual(self.changed_instructions(scope), expected)
+
+    def test_untracked_scope_matches_detect_mode_file_list(self):
+        self.prepare_scope_changes()
+        script = os.path.join(HERE, "detect-mode.sh")
+        # detect-mode uses absolute /tmp templates. Keep its artifacts in this fixture.
+        mktemp = shutil.which("mktemp")
+        if mktemp is None:
+            self.skipTest("detect-mode.sh requires mktemp")
+        shim = os.path.join(self.bin, "mktemp")
+        with open(shim, "w") as f:
+            f.write('#!/bin/sh\nexec "$REAL_MKTEMP" "$TMPDIR/${1##*/}"\n')
+        os.chmod(shim, 0o755)
+        env = dict(self.genv, PATH=self.bin + os.pathsep + os.environ["PATH"],
+                   TMPDIR=self.tmp, REAL_MKTEMP=mktemp)
+        try:
+            p = run(["bash", script, "--base", "main", "--include-untracked"], self.repo, env, check=False)
+        except OSError as exc:
+            self.skipTest("cannot run detect-mode.sh in the fixture: %s" % exc)
+        if p.returncode in (126, 127) or (p.returncode and any(
+                msg in p.stderr for msg in ("Operation not permitted", "Permission denied"))):
+            self.skipTest("detect-mode.sh exited %d in the fixture: %s" % (p.returncode, p.stderr.strip()))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        values = dict(line.split("=", 1) for line in p.stdout.splitlines())
+        self.assertEqual(values["MODE"], "local")
+        is_instruction = runpy.run_path(SCRIPT)["is_instruction"]
+        with open(values["FILES_FILE"]) as f:
+            paths = {path for path in f.read().splitlines() if is_instruction(path)}
+        self.assertEqual(self.changed_instructions("untracked"), paths)
 
     def test_14_base_and_changed(self):
         p = self.ins()
@@ -651,7 +800,7 @@ class InstructionsTests(Base):
         self.assertFalse(os.path.exists(os.path.join(self.out, ".claude", "rules", "x.md")))
 
     def test_14b_instructions_from_subdirectory(self):
-        p = self.tool("instructions", "--base", self.base_sha, "--out", self.out,
+        p = self.tool("instructions", "--base", self.base_sha, "--out", self.out, "--scope", "worktree",
                       cwd=os.path.join(self.repo, "sub"))
         self.assertResult(p, 0, "BASE_INSTRUCTION=CLAUDE.md")
         with open(os.path.join(self.out, "CLAUDE.md")) as f:
@@ -695,7 +844,7 @@ class InstructionsTests(Base):
 
     def test_15c_option_like_base_with_equals(self):
         target = os.path.join(self.tmp, "x")
-        p = self.tool("instructions", "--base=--output=" + target, "--out", self.out)
+        p = self.tool("instructions", "--base=--output=" + target, "--out", self.out, "--scope", "worktree")
         self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
         self.assertFalse(os.path.exists(target))
         self.assertIn("--base must not start with '-'", p.stderr)
@@ -729,7 +878,7 @@ class InstructionsTests(Base):
         stderr = io.StringIO()
         with mock.patch.dict(os.environ, self.genv), mock.patch.object(os, "listdir", list_then_link), \
                 contextlib.redirect_stderr(stderr):
-            rc = instructions(self.base_sha, self.out)
+            rc = instructions(self.base_sha, self.out, "worktree")
         self.assertEqual(rc, 2, stderr.getvalue())
         return stderr.getvalue()
 
