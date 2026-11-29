@@ -34,7 +34,7 @@ output, or an empty file list means `full`. If `ADVERSARY` is `claude-only` ther
 reviewer, so the answer is `full` whatever the script says.
 
 - `full`: go to T1.
-- `light` (only lockfiles or docs changed; manifests such as `package.json` can carry scripts, so
+- `light` (only lockfiles or docs changed; manifests such as `package.json` can carry scripts, so <!-- gate: run-code -->
   they are `full`): first wait for CI. With a PR,
   poll `gh pr checks <PR>` until nothing is pending. Any failing check: stop and tell the user. With
   no PR, and only with `RUN_CODE=yes` (SKILL.md Phase 0a), run `./scripts/commit-preflight.sh` (or
@@ -134,11 +134,11 @@ hand: Step 2.5, the re-check and any replay scoring read it.
 
 ### T4 Fix
 
-Only with `RUN_CODE=yes` (SKILL.md Phase 0a). In report-only mode, skip T4 and T5: no implementer
+Only with `RUN_CODE=yes` (SKILL.md Phase 0a). In report-only mode, skip T4 and T5: no implementer <!-- gate: run-code -->
 is dispatched. Write the report with the survivors unfixed; its first line is
 `Not signed off: report only (<PR_AUTHOR>'s change, no code run)`.
 
-One fix wave for all survivors (`RUN_CODE=yes` only), as Step 2.5 says: check cites first, then one
+One fix wave for all survivors (`RUN_CODE=yes` only), as Step 2.5 says: check cites first, then one <!-- gate: run-code -->
 implementer sub-agent on `model: "sonnet"`. Never give the fixes to the adversary's model (Codex, or Gemini on the
 fallback path), even through a code-change tool such as `cx`: its re-check in T5 is the sign-off,
 and it must not sign off its own fixes. With Codex as the adversary, the dispatch carries the

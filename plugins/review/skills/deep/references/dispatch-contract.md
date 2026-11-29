@@ -1,6 +1,6 @@
 # Dispatch contract — results on disk, silence is a gap
 
-Review agents often finish their work and never deliver it: they go idle with no reply, and
+Review agents often finish their work and never deliver it: they go idle with no reply, and <!-- gate: describes: delivery mechanics -->
 chasing them rarely helps (#121). In one round 6 of 9 agents delivered nothing. What fixed it was
 the delivery mechanism, not the prompt: each agent writes its results to a file the orchestrator
 named, and the orchestrator reads that file. Every dispatch in `review:deep` and
@@ -13,13 +13,14 @@ named, and the orchestrator reads that file. Every dispatch in `review:deep` and
 - Collect results from disk
 - Silence, the chase cap, and NO REPORT
 - When an agent says it is waiting on a background job
-- Implementer dispatches when Codex is the adversary
+- Implementer dispatches when Codex is the adversary <!-- gate: describes: a contents entry -->
 
 ## The block every dispatch starts with
 
 Put this at the top of every dispatch. Replace `<RESULTS_FILE>` with an absolute path under
 `<RUN_DIR>` from the table below, and `<SHAPE>` with that row's shape.
 
+<!-- gate: describes: the block pasted into every dispatch -->
 ```
 DELIVERY CONTRACT — READ FIRST. Agents doing this job have finished their
 analysis and never delivered it. Your deliverable is a file, not your reply.
@@ -63,14 +64,14 @@ Gemini fallback writes `r2-gemini-prompt.txt`; `review:adversarial` also writes
 | Dispatch | Results file | Shape |
 |---|---|---|
 | Phase 1 reviewer, round `N`, dimension `D` | `p1-r<N>-<D>.json` | `{"dimension":"<D>","status":"CONVERGED\|FINDINGS","findings":[{"severity":"critical\|important\|suggestion","path","line","issue","fix"}]}` |
-| Phase 1 implementer, round `N` | `p1-r<N>-fix.md` | each numbered fix: what changed, the commands run and their exit codes |
+| Phase 1 implementer, round `N` | `p1-r<N>-fix.md` | each numbered fix: what changed, the commands run and their exit codes <!-- gate: describes: a results file name --> |
 | R1 `review:bug-hunter` | `r1-bug-hunter.json` | `{"findings":[...]}`, the agent's own format |
 | R1 `review:convention-reviewer` | `r1-convention.json` | `{"findings":[...]}`, the agent's own format |
 | Tiered T1 test-quality `review:bug-hunter` | `r1-tests.json` | `{"findings":[...]}`, the agent's own format |
 | R2 `review:cross-examiner` | `r2-claude-verdicts.json` | `{"verdicts":[{"id","claude_verdict":"confirm\|refute","reason"}]}` |
 | R3 Claude agent that concedes or defends | `r3-claude-counters.json` | `{"counters":[{"id","position":"concede\|defend","reason"}]}` |
 | Step 2.6 re-check cross-examiner, re-check round `K` | `r2-claude-verdicts-recheck-<K>.json` | as R2; never reuse `r2-claude-verdicts.json` |
-| Phase 2 implementer, fix pass `n` | `p2-fix-<n>.md` | as the Phase 1 implementer |
+| Phase 2 implementer, fix pass `n` | `p2-fix-<n>.md` | as the Phase 1 implementer <!-- gate: describes: a results file name --> |
 
 A Markdown results file has one `## Fix <i>` heading per numbered fix, and its first line is
 `PARTIAL` until the work is done.
@@ -120,7 +121,7 @@ Then merge, aggregate or synthesize from the files, as the step says.
      run, and say in the R2 digest that Claude's verdicts are missing. The adversary's findings
      stay unconfirmed. R2, PARTIAL: keep the delivered verdicts; the findings it did not reach
      stay unjudged. Never replace a partial file with an empty one.
-   - Implementer: verify against ground truth (`./delegated-verification.md`) before you trust
+   - Implementer: verify against ground truth (`./delegated-verification.md`) before you trust <!-- gate: describes: how to check a claim -->
      any fix.
 4. **List every NO REPORT and PARTIAL in the final report:** phase, round, dimension, and what
    was tried (chases, retry, ran it yourself).
@@ -134,7 +135,7 @@ when its own background job ends.
 
 ## Implementer dispatches when Codex is the adversary
 
-When `ADVERSARY=codex`, Codex re-checks the fixes as the run's sign-off, so Codex must not write
+When `ADVERSARY=codex`, Codex re-checks the fixes as the run's sign-off, so Codex must not write <!-- gate: describes: who may write the fixes -->
 them. cc-token-router's delegate refusal sends code-change dispatches to `cx`, which is Codex. Put
 this line, on its own line right after the contract block, in every implementer dispatch and every
 SendMessage to an implementer in that run (Phase 1 step 3, Step 2.5, tiered T4). An implementer

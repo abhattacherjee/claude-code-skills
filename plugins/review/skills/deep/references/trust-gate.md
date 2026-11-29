@@ -2,7 +2,7 @@
 
 Read at Phase 0a, before any reviewer, test or build. SKILL.md keeps the summary.
 
-Someone else's PR is someone else's code. Running its tests, build, preflight or installer runs
+Someone else's PR is someone else's code. Running its tests, build, preflight or installer runs <!-- gate: describes: why the gate exists -->
 that code with your credentials. So Phase 0a decides first whether this change is yours, and run none of it
 until it is, or until the user says yes.
 
@@ -21,7 +21,7 @@ until it is, or until the user says yes.
    head commit to be the commit you have checked out. In local mode it asks GitHub which PRs hold
    `HEAD`, and when none is found it falls back to comparing commit emails (`CHECK=email-heuristic`).
    Commit emails can be forged, so that fallback only catches the honest case: say so when it decided.
-2. With `RUN_CODE=no`, ask the user once, naming the `PR_AUTHOR` and `REASON` lines: run this
+2. With `RUN_CODE=no`, ask the user once, naming the `PR_AUTHOR` and `REASON` lines: run this <!-- gate: describes: the question to ask; runs nothing -->
    change's code (tests, build, preflight, installer, fixes), or report only. When no one can answer (a headless
    or non-interactive run), do not stop: go on report-only and say so in the report. Until they say yes,
    `RUN_CODE` stays `no`. A yes to run code is not a yes to push: SKILL.md Step 2.5's author check still
@@ -41,7 +41,7 @@ until it is, or until the user says yes.
    started outside that checkout (for example a separate worktree at the base). On someone else's
    PR, say all of this in the report.
 
-**Report-only (`RUN_CODE=no`).** Only the tiered lane runs, because its review agents have no shell
+**Report-only (`RUN_CODE=no`).** Only the tiered lane runs, because its review agents have no shell <!-- gate: describes: what report-only skips -->
 (`review:bug-hunter`, `review:convention-reviewer`, `review:cross-examiner`: Read, Grep, Glob and
 Write). Run T0's size gate, T1 to T3 and the report. Skip T0's light-path preflight, T4 and T5,
 Phase 1, Step 2.5 and Step 2.6: no implementer is dispatched and no fix is made. Run no test, build,
