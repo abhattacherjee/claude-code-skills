@@ -1,7 +1,9 @@
 """Lint for the usual spellings of gh's typed field flag (-F, --field). Not a shell parser.
 
-The real guard is the digit check each script runs before every -F. Each of those checks has
-its own behaviour test.
+The real guard is the digit check each script runs before every -F. The checks added for #378
+(sync-workflows, board-move, apply-plan, release-reconcile, apply-promotions) each have a
+behaviour test. The older checks in inspect-template, find-promotable and board-move's
+--project and issue number are not tested here.
 
 Known blind spots:
 - Values with quoted spaces, or a single-quoted "$var": the value check sees only the first word.
