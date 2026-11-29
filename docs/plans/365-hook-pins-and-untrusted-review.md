@@ -11,9 +11,10 @@ Issue: abhattacherjee/claude-code-skills#365. Base: `develop`. One PR.
   - `validate-branch-name.py` 903b28bc…: 1.5.0, 1.5.1 → pin 1.5.0
   - `require-preflight.py` c32291d9…: 1.3.2 only. #345's fleet-sync refused to update it alone because 1.5.0 moves the token path and `commit-preflight.sh` must change with it. Pin 1.3.2. Not upgraded here (its own plan).
   - `scripts/pre-commit.sh` ef219ff2…: 1.5.0, 1.5.1 → pin 1.5.0
-- `harden-repo` is a private repo and the repo has 0 Actions secrets, so CI cannot fetch the upstream templates. The upstream comparison is local only.
-- Live, with control arms (scratchpad `hooktest.sh`, `hooktest2.sh`): a repo `PreToolUse` hook ran under plain `claude -p` and did not run under `--safe-mode` or `--settings '{"disableAllHooks":true}'`.
-- Codex: this repo has no `[projects]` trust entry and none of the 44 `trusted_hash` entries in `~/.codex/config.toml` is for it, so Codex loads no project hooks here today. Vault note 2026-11-08: Codex trusts each hook by hash, so an edited hook needs re-trust (history, not reproduced). `codex --disable hooks` silenced the user-level hooks in a live run; there was no positive control for project hooks, so its effect on `.codex/hooks.json` is a hypothesis.
+- CI cannot reach the upstream repo-hardener templates, so the upstream comparison is local only (`--upstream`, against the local plugin cache).
+- Live, with control arms: a repo `PreToolUse` hook ran under plain `claude -p` and did not run under `--safe-mode` or `--settings '{"disableAllHooks":true}'`. Only `--safe-mode` is documented.
+- Codex runs a repo's `.codex/hooks.json` only after the project and each hook are trusted. `codex --disable hooks` silenced every hook in a live run, but there was no positive control for a trusted project's hooks, so its effect on `.codex/hooks.json` is a hypothesis.
+- repo-hardener's fleet-sync does not write `scripts/hook-pins.json`, so a fleet-sync PR fails the CI fail step until someone runs `check-hook-pins.py --update --upstream` on it. Task 1 adds `--update` for this.
 - User ruling: when a PR changes a pinned file, CI warns and stays green; the local review script is the gate.
 
 ## Pins file: `scripts/hook-pins.json`
@@ -42,6 +43,8 @@ Arguments:
 - `--pins FILE` (default `DIR/scripts/hook-pins.json`) or `--pins-rev REV` (read `REV:scripts/hook-pins.json` with `git cat-file blob`). Mutually exclusive.
 - `--rev REV`: read every file from the git object store at `REV` (`git ls-tree -r -z REV -- <watch…>` for the tracked list and modes, `git cat-file blob <oid>` for bytes). No checkout, nothing executed. Without `--rev`, read the working tree and take the tracked list from `git ls-files -z -s -- <watch…>`.
 - `--upstream [DIR]` (default `~/.claude/plugins/cache/harden-repo/repo-hardener`): for each `repo-hardener` pin, also hash `DIR/<version>/<template>`. Missing file prints `not verified: <path> (repo-hardener <version> not cached)` and does not fail. A different hash fails.
+- `--update`: rewrite each pin's `sha256` from the working tree; for a `repo-hardener` pin, set `version` to the highest cached release whose template matches, and fail without writing when none matches. Never adds or removes entries.
+- Git hardening: every REV is resolved with `git rev-parse --verify --end-of-options` first, and every git call runs with `GIT_LITERAL_PATHSPECS=1`. Every printed path is escaped, so a filename with a newline cannot forge a verdict line.
 - `--changed-from REV`: report-only. Print `changed: <path>` for every pinned or watched path whose bytes differ between `REV` and the files being checked (also the pins file itself); exit status unaffected.
 
 Checks (each problem printed as one line `FAIL <path>: <reason>`, all printed, then exit 1):

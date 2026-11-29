@@ -14,6 +14,7 @@ Format: Monorepo-level events only. For per-skill change details, see `plugins/<
 
 ### Security
 
+- **Contributor PRs can be reviewed without running their hooks, and CI checks the hook files (#365).** New `scripts/review-untrusted-pr.sh <PR>` fetches a PR into a worktree outside the repo, checks its hook files against `develop`'s pins without running anything from the PR, and prints the `claude --safe-mode` launch line. New `scripts/hook-pins.json` pins the four `.claude/hooks/` files, `scripts/pre-commit.sh`, `.claude/settings.json` and `.codex/hooks.json` by sha256. `scripts/check-hook-pins.py` checks them, and the new `hook-pins` CI job runs it. New `.github/CODEOWNERS` covers `.claude/`, `.codex/`, `scripts/` and `.github/`. CONTRIBUTING.md now says what each of these does and doesn't enforce.
 - Publishing now stops before writing output if a plugin, skill, command or agent name in `plugin-manifest.json` is empty, is `.` or `..`, or contains `/` or a control character. The error names the manifest and field. `--skills` and `--add` names that are `.` or `..` or contain `/` or a control character are refused the same way (#94).
 - **CI: workflow actions are pinned to commit SHAs, and the workflow token is read-only (#358).** `validate-skill.yml` pins `actions/checkout` (v4.4.0) and `actions/setup-python` (v5.6.0) by SHA and sets `permissions: contents: read`. New `SECURITY.md` asks for private vulnerability reports.
 
