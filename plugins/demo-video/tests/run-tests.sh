@@ -264,9 +264,11 @@ PYEND
     run_in "$PROJ" env PYTHONPATH="$TMP/nocv" "$SKILLS/$skill/scripts/$name" --help
     check "$skill SKILL.md command runs: scripts/$name --help (no opencv)" 0
   done <<< "$names"
-  # Each SKILL.md names 5 scripts as commands. A count that drops means the extractor or the
-  # text broke, and the commands it lost would go unchecked.
-  [[ "$n" -eq 5 ]] && ok "$skill SKILL.md: found the 5 script commands to run" || bad "$skill SKILL.md: found the 5 script commands to run" "found $n"
+  # record names 5 scripts as commands, produce 6 (fetch-music.sh joined in #366). A count
+  # that drops means the extractor or the text broke, and the commands it lost would go unchecked.
+  want=5
+  [[ "$skill" == produce ]] && want=6
+  [[ "$n" -eq "$want" ]] && ok "$skill SKILL.md: found the $want script commands to run" || bad "$skill SKILL.md: found the $want script commands to run" "found $n"
 done
 
 echo "SKILL.md never shows the substituted path tokens in prose"
@@ -1289,6 +1291,104 @@ mv "$RP/node_modules" "$RP/node_modules.off"
 run_in "$RP" env "$RPENV" RP_LOG="$TMP/rp-log" "$PRO/render-and-preview.sh" --no-open
 check "no eslint in the project is reported as not installed, not as lint errors" 1 "" 'eslint is not installed in this project'
 mv "$RP/node_modules.off" "$RP/node_modules"
+
+echo "fetch-music.sh (produce)"
+# A fake curl, first on PATH, that logs its argv one per line, writes FAKE_BODY to the -o file
+# and prints "<FAKE_CODE> <FAKE_FINAL>" for -w. FAKE_CURL_RC makes it fail.
+FM="$TMP/fm proj"
+mkdir -p "$FM/public/audio" "$TMP/fm-bin"
+cat > "$TMP/fm-bin/curl" <<'SHEND'
+#!/bin/sh
+: > "$FM_LOG"
+out=""
+last=""
+for a in "$@"; do
+  printf '%s\n' "$a" >> "$FM_LOG"
+  [ "$last" = "-o" ] && out="$a"
+  last="$a"
+done
+[ -n "$out" ] && printf '%s' "${FAKE_BODY-ID3data}" > "$out"
+printf '%s %s' "${FAKE_CODE:-200}" "${FAKE_FINAL:-$last}"
+exit "${FAKE_CURL_RC:-0}"
+SHEND
+chmod +x "$TMP/fm-bin/curl"
+FMENV="PATH=$TMP/fm-bin:$TMP/stubs:$PATH"
+fm_run() { # fm_run <url-file-content (printf format)> [env...]
+  local content="$1"
+  shift
+  printf "$content" > "$FM/url.txt"
+  rm -f "$FM/public/audio/bg-music-raw.mp3"
+  : > "$TMP/fm-log"
+  run_in "$FM" env "$FMENV" FM_LOG="$TMP/fm-log" "$@" "$PRO/fetch-music.sh" --url-file url.txt --out public/audio/bg-music-raw.mp3
+}
+fm_nothing_written() {
+  if [[ -e "$FM/public/audio/bg-music-raw.mp3" ]] || ls -A "$FM/public/audio" | grep -q .; then
+    bad "$1: nothing is written" "$(ls -A "$FM/public/audio")"
+  else
+    ok "$1: nothing is written"
+  fi
+}
+
+fm_run 'https://assets.mixkit.co/music/738/738.mp3\n'
+check "an allowed https URL downloads, exit 0" 0 'Downloaded: public/audio/bg-music-raw.mp3'
+[[ "$(cat "$FM/public/audio/bg-music-raw.mp3" 2>/dev/null)" == ID3data ]] && ok "the download lands at --out" || bad "the download lands at --out" "missing or wrong"
+for flag in -L --proto =https --proto-redir =https --max-redirs --max-filesize; do
+  grep -Fxq -- "$flag" "$TMP/fm-log" && ok "curl gets $flag" || bad "curl gets $flag" "$(tr '\n' ' ' < "$TMP/fm-log")"
+done
+grep -Fxq 'https://assets.mixkit.co/music/738/738.mp3' "$TMP/fm-log" && ok "curl gets the URL as one argument" || bad "curl gets the URL as one argument" "$(cat "$TMP/fm-log")"
+fm_run 'https://cdn.pixabay.com/download/audio/2022/05/27/audio_1808fbf07a.mp3?filename=calm-112191.mp3'
+check "a pixabay CDN URL with a query and no trailing newline downloads, exit 0" 0 'Downloaded:'
+
+# Each refusal: exit 1, curl never runs, nothing written.
+while IFS='|' read -r label content; do
+  fm_run "$content"
+  check "refused: $label (exit 1)" 1 "" 'Error:'
+  [[ ! -s "$TMP/fm-log" ]] && ok "refused: $label: curl is not run" || bad "refused: $label: curl is not run" "$(cat "$TMP/fm-log")"
+  fm_nothing_written "refused: $label"
+done <<'CASES'
+http, not https|http://assets.mixkit.co/music/1/1.mp3\n
+a host off the list|https://evil.example/a.mp3\n
+an allowed host as user info|https://cdn.pixabay.com@evil.example/a.mp3\n
+an allowed host as a prefix of another|https://cdn.pixabay.com.evil.example/a.mp3\n
+an allowed host as a suffix of another|https://xcdn.pixabay.com/a.mp3\n
+another port|https://cdn.pixabay.com:8443/a.mp3\n
+an uppercase host|https://CDN.PIXABAY.COM/a.mp3\n
+a trailing dot on the host|https://cdn.pixabay.com./a.mp3\n
+a dollar sign|https://cdn.pixabay.com/$(id).mp3\n
+a backtick|https://cdn.pixabay.com/`id`.mp3\n
+a double quote|https://cdn.pixabay.com/a".mp3\n
+a single quote|https://cdn.pixabay.com/a'.mp3\n
+a space|https://cdn.pixabay.com/a b.mp3\n
+a semicolon|https://cdn.pixabay.com/a;b.mp3\n
+two lines|https://cdn.pixabay.com/a.mp3\nhttps://cdn.pixabay.com/b.mp3\n
+two trailing newlines|https://cdn.pixabay.com/a.mp3\n\n
+a carriage return|https://cdn.pixabay.com/a.mp3\r\n
+a NUL byte|https://cdn.pixabay.com/a\000b.mp3\n
+an empty file|
+CASES
+
+fm_run 'https://cdn.pixabay.com/a.mp3\n' FAKE_FINAL=https://evil.example/a.mp3
+check "a redirect that ends off the list: exit 1" 1 "" 'redirected off the allowed hosts'
+fm_nothing_written "a redirect that ends off the list"
+fm_run 'https://cdn.pixabay.com/a.mp3\n' FAKE_CODE=302
+check "an answer other than 200: exit 1" 1 "" 'answered 302'
+fm_nothing_written "an answer other than 200"
+fm_run 'https://cdn.pixabay.com/a.mp3\n' FAKE_CURL_RC=22
+check "curl failing: exit 1" 1 "" 'download failed'
+fm_nothing_written "curl failing"
+fm_run 'https://cdn.pixabay.com/a.mp3\n' FAKE_BODY=
+check "an empty download: exit 1" 1 "" 'download is empty'
+fm_nothing_written "an empty download"
+ln -s url.txt "$FM/link.txt"
+run_in "$FM" env "$FMENV" FM_LOG="$TMP/fm-log" "$PRO/fetch-music.sh" --url-file link.txt --out public/audio/x.mp3
+check "a symlinked URL file is refused" 1 "" 'symlink'
+run_in "$FM" env "$FMENV" FM_LOG="$TMP/fm-log" "$PRO/fetch-music.sh" --url-file url.txt
+check "no --out exits 2 with the usage" 2 "" 'Usage:'
+run_in "$FM" env "$FMENV" FM_LOG="$TMP/fm-log" "$PRO/fetch-music.sh" --url-file
+check "--url-file with no value exits 2" 2 "" 'Option --url-file needs a value'
+lacks "the music curator returns no shell command" "$AGENTS/product-video-music-curator.md" 'downloadCommand'
+has "the music curator returns downloadUrl" "$AGENTS/product-video-music-curator.md" '"downloadUrl"'
+has "produce SKILL.md downloads the track with fetch-music.sh" "$SKILLS/produce/SKILL.md" 'scripts/fetch-music.sh" --url-file'
 
 # ---------------------------------------------------------------------------
 echo "nothing started an install or a request"
