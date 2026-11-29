@@ -6,6 +6,8 @@
 
 **Scope:** `plugins/review/` only. Version: review 1.6.0 -> 1.7.0 (next free number if another PR lands first).
 
+**Split (measured at build time):** after Tasks 1 and 2 the authored diff was 1,171 lines against the ~1,500 cap, so the batch ships as two PRs at the plan boundary. PR A: Tasks 1 and 2 (#363, #373) with their docs, review 1.7.0. PR B: Tasks 3 and 4 (#364, #377) from `develop` after PR A merges, with the next version.
+
 **Left out on purpose (audit L6 items not in #377):** finding text printed into the orchestrator's context by `synthesize.py`/`sink.sh`, and a per-run confirmation of egress to Codex/Gemini. Both need a design decision of their own.
 
 ## Failure modes (one line per self-check class)

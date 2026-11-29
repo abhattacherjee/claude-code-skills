@@ -2,7 +2,7 @@
 name: adversarial
 description: "Runs an adversarial code review of a PR diff or working-tree diff between Claude and an opposing model (Codex when installed and logged in, else Gemini), surfacing only findings both models independently confirm (high-precision, both-confirm rule). Use when: (1) reviewing a PR or working-tree diff with adversarial rigor and you want fewer false positives, (2) you want only findings two independent AI models agree on rather than a single-model opinion, (3) replacing a lost external PR reviewer (e.g. Copilot) with a second independent model cross-examining Claude's analysis, (4) running a high-precision pre-merge review before shipping to production. Supports automatic PR mode (saves the exchange as PR threads) and local mode (terminal report + gitignored markdown file). Degrades loudly to Claude-only review when no adversary is available. Was the adversarial-review skill, now review:adversarial."
 metadata:
-  version: 1.5.0
+  version: 1.6.0
 ---
 
 # Adversarial Review
@@ -446,7 +446,7 @@ Both Claude agents (R1) and the adversary (R1 find + R2 judge) receive the **byt
 | Mode | Output |
 |---|---|
 | `pr` | Terminal report; one PR thread per finding with the verdict as a reply, and one summary review, via `pr-audit.py` (falls back to the local file when `gh` is unavailable) |
-| `local` | Terminal report + `<branch>.adversarial-review.md` (gitignored) in repo root |
+| `local` | Terminal report + `<branch>.adversarial-review.md` (gitignored) in repo root. If that path is a symlink, nothing is written there: the report stays in the run dir and `sink.sh` exits 4 |
 
 ## See Also
 
@@ -456,7 +456,9 @@ Both Claude agents (R1) and the adversary (R1 find + R2 judge) receive the **byt
 - `scripts/codex-review.sh` — Codex's R1 find and R2 judge, plus `counter` and `find --prior` re-checks for `review:deep`, through a locked-down `codex exec` (see Codex sandbox); `--self-test` reruns the isolation canary
 - `scripts/detect-mode.sh` — diff extraction and mode detection
 - `scripts/gemini-review.sh` — R1 find + R2 judge Gemini calls, with all input on stdin; `--timeout` bounds each call (default 540 s)
+- `scripts/gemini-launch.sh` — the only place that starts `gemini` for a review: checks the bundled policy and settings by SHA-256, then runs it from an empty folder outside the checkout with a minimal environment and the user's Gemini hooks off; `--check-lockdown` runs only the checks
 - `scripts/run_bounded.py` — runs `gemini` in its own process group and kills the group at the time limit (macOS has no `timeout`)
+- `scripts/safe_write.py` — writes the local report, the fallback file and `.gitignore`, and refuses to write through a symlink
 - `scripts/secret_scan.py` — the secret scan both adversary scripts run before sending; exit 4 on a hit
 - `scripts/check-cites.py` — checks each finding's `file:line` against the diff and the repo before `review:deep` hands it to an implementer
 - `scripts/synthesize.py` — survivor rule application (4-file symmetric input)

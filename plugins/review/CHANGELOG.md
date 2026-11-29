@@ -4,6 +4,14 @@ All notable changes to the **review** plugin are documented here.
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-11-28
+
+### Changed
+
+- `adversarial` 1.6.0: the Gemini adversary is started by one launcher, `gemini-launch.sh`, which `gemini-review.sh` and `review:deep`'s direct fallback both use (#363). It runs Gemini with only a short list of environment variables and with your own Gemini hooks turned off for the call. Before each call it compares the bundled policy and settings files with pinned SHA-256 values, so any edit to them stops the review instead of weakening it. A diff that changes `.gemini/` or `GEMINI.md` gets a note, because Gemini does not load those files during the review.
+- `adversarial`: the local report, the fallback audit file and `.gitignore` are never written through a symlink (#373). The report stays in the run dir, and `sink.sh` exits 4 so you know the trail is incomplete.
+- `deep` 1.6.1: the direct Gemini fallback is one `gemini-launch.sh` line.
+
 ## [1.6.0] - 2026-11-28
 
 ### Changed

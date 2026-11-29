@@ -1,7 +1,7 @@
 # review
 
 <!-- plugin-meta:start -->
-**Version:** 1.6.0 · **2** skills · **3** agents · **0** commands
+**Version:** 1.7.0 · **2** skills · **3** agents · **0** commands
 <!-- plugin-meta:end -->
 
 Two review skills in one install. `deep` converges a changeset to zero actionable issues in two phases. `adversarial` is the single-pass version: Claude and an opposing model (Codex, else Gemini) find issues independently, cross-examine each other, and only findings the other side confirms are reported.
@@ -96,7 +96,9 @@ The `gemini` binary at version 0.38.2 or later supports headless use. `gemini-re
 - `pick-adversary.sh`: picks Codex, then Gemini, then Claude-only. `--adversary` forces one.
 - `codex-review.sh`: Codex's find, judge and counter passes, and re-checks, in a locked-down `codex exec`. Exit 4 (`SECRET_SUSPECTED`) means the secret scan hit an input and nothing was sent; `--allow-secret-match` sends anyway after the user confirms. A content refusal by Codex is still exit 3, with the stderr prefix `ADVERSARY_REFUSED:` in place of `ADVERSARY_UNAVAILABLE:`; `deep` then falls back to a Gemini sweep at a re-check, in auto mode when Gemini is set up.
 - `gemini-review.sh`: `--mode find` is Gemini's independent R1 pass. `--mode judge` is its R2 cross-examination of Claude's findings. It extracts JSON from the CLI envelope and retries once on a parse failure. The diff and findings go on stdin only, in nonce-tagged blocks marked as untrusted data, with every `@` written as `\@` so the Gemini CLI does not read it as a file include. Exit 4 works as for `codex-review.sh`. Each `gemini` call has a time limit (`--timeout`, else `GEMINI_REVIEW_TIMEOUT`, else 540 s); a call past it is killed with its process group, and the script exits 3 without a retry. In find mode the script numbers the findings `G-001`, ... itself; `--id-start <n>` starts at `G-<n>`. `--prior <round.json>` (find mode only) re-checks an earlier round against a fix range and returns `prior_status` for each Gemini and Claude finding.
-- `run_bounded.py`: runs one command in its own process group with a time limit and kills the whole group when it runs over. `gemini-review.sh` runs `gemini` through it, because macOS has no `timeout` or `setsid`.
+- `gemini-launch.sh`: the only place that starts `gemini` for a review. It checks the bundled policy and settings files by SHA-256 and refuses any other bytes. Then it runs Gemini from an empty folder under `~/.cache` with only a short list of environment variables (home, path, locale, proxy, and the Gemini and Google auth variables), and with your own Gemini hooks turned off for that call. `--check-lockdown` runs only the checks.
+- `safe_write.py`: writes the local report, the fallback audit file and `.gitignore`. It refuses to write through a symlink or into anything but a regular file; the report then stays in the run dir.
+- `run_bounded.py`: runs one command in its own process group with a time limit and kills the whole group when it runs over. `gemini-launch.sh` runs `gemini` through it, because macOS has no `timeout` or `setsid`.
 - `secret_scan.py`: scans files for secret formats and secret-looking file names in diff headers. Prints `<path>:<line> <pattern-name>`, never the value. Exit 0 clean, 4 hit, 2 unreadable. Both adversary scripts run it on their inputs before any model call.
 - `check-cites.py`: checks that each finding's path is a file in the diff, inside the repo, and that its line exists. `deep` runs it before an implementer acts on the survivors. Exit codes: 0 all passed, 3 some failed, 2 unreadable input or an internal error. A cited line outside every hunk passes with a `note:` on stderr.
 - `detect-mode.sh`: resolves PR or local mode and writes the shared diff that both models read. `--base <branch>` sets the local base; `--include-untracked` adds untracked files, minus secret-looking names.

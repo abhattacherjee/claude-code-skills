@@ -4,6 +4,20 @@ All notable changes to the **adversarial** skill (was `adversarial-review`) are 
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-11-28
+
+### Added
+
+- `scripts/gemini-launch.sh`, the only place that starts `gemini` for a review (#363). It runs `run_bounded.py` from an empty folder under `~/.cache` under `env -i`, passing only `HOME`, `PATH`, locale, temp, proxy and certificate variables and the Gemini and Google auth variables. It sets `GEMINI_CLI_SYSTEM_SETTINGS_PATH` to the bundled `gemini-review-settings.json`, which turns off the user's Gemini hooks for the call (checked on Gemini CLI 0.46.0: hooks fired without it and not with it). It forwards TERM, INT and HUP to the runner, passes the runner's exit code and timeout marker through, and removes the empty folder on every exit.
+- `scripts/safe_write.py`: writes and appends with `O_NOFOLLOW`, and refuses a symlink or anything but a regular file (#373).
+- `secret_scan.py --list-files <diff>` prints the changed paths from the real diff headers.
+
+### Changed
+
+- The lockdown check compares `gemini-review-policy.toml` and `gemini-review-settings.json` with pinned SHA-256 values, in place of the field-by-field policy validator (#363). It also refuses a `system-defaults.json` next to the settings file. `gemini-review.sh --check-lockdown` runs the launcher's check.
+- `gemini-review.sh` notes a diff that changes `.gemini/` or `GEMINI.md`; Gemini runs outside the checkout and does not load them (#363).
+- `sink.sh` and `pr-audit.py` write the local report, the fallback file, `.gitignore`, `record --out` and the pacing state through `safe_write.py` (#373). A refused report path keeps the report in the run dir: `sink.sh` exits 4, and `pr-audit.py` writes the trail next to the round record and exits 1.
+
 ## [1.5.0] - 2026-11-28
 
 ### Added
