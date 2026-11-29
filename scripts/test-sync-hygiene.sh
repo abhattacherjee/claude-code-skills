@@ -1478,6 +1478,36 @@ check_refused_source LICENSE skills "symlinks" "refusing to copy a symlink"
 check_refused_source scripts skills "symlinks" "refusing to copy a symlink"
 check_refused_source hooks-entry hooks "symlinks" "refusing to copy a symlink"
 
+check_missing_sources() {
+    local mode="$1" root="$SCRATCH_DIR/missing-$1" before rc=0 kind
+    shift
+    mkdir -p "$root/output"
+    printf 'Keep this build.\n' > "$root/output/previous"
+    cat > "$root/plugin-manifest.json" <<'JSON'
+{
+    "name": "pack", "version": "1.0.0", "description": "Fixture plugin.",
+    "skills": [{"name": "entry", "source": "missing skill"}],
+    "commands": [{"name": "entry", "source": "missing command"}],
+    "agents": [{"name": "entry", "source": "missing agent"}],
+    "hooks": {"source": "missing hooks"}
+}
+JSON
+    # Exercise existing paths of the wrong type as well as absent paths.
+    mkdir "$root/missing agent"
+    touch "$root/missing hooks"
+    before=$(tree_digest "$root/output")
+    "$PREPARE_SCRIPT" --github-user fixture --output-dir "$root/output" "$@" \
+        "$root/plugin-manifest.json" >"$root/stdout" 2>"$root/stderr" || rc=$?
+    assert_eq "prepare $mode rejects missing sources" 1 "$rc"
+    for kind in skill command agent hooks; do
+        assert_line_present "prepare $mode names missing $kind source" \
+            "  ERROR: $kind source not found: $root/missing $kind" "$(cat "$root/stderr")"
+    done
+    assert_eq "prepare $mode preserves the previous build" "$before" "$(tree_digest "$root/output")"
+}
+check_missing_sources publish
+check_missing_sources preview --dry-run
+
 # Both copy helpers also protect callers that use them directly.
 copy370="$SCRATCH_DIR/copy-backstops"
 mkdir -p "$copy370/files"

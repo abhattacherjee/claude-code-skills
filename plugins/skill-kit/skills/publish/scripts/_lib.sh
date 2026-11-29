@@ -851,11 +851,10 @@ check_publish_source() {
   check_copy_links "$field" "$source" "$kind"
 }
 
-# Print each refused field with its original array index. JSON keeps paths
+# List each source field with its original array index. JSON keeps paths
 # containing whitespace intact while the shell reads the list.
-manifest_source_errors() {
-  local manifest="$1" dir="$2" records field json raw source kind bad=0
-  records=$(jq -r '
+manifest_source_records() {
+  jq -r '
     def sources($key):
       .[$key] | arrays | to_entries[] |
       (if $key == "skills" and (.value | type) == "string" then "."
@@ -864,7 +863,12 @@ manifest_source_errors() {
     (sources("skills"), sources("commands"), sources("agents"),
      (.hooks | objects | select(.source != null and .source != "") | ["hooks.source", .source]))
     | .[0] + "\t" + (.[1] | tojson)
-  ' "$manifest") || { printf 'could not read manifest sources\n'; return 1; }
+  ' "$1"
+}
+
+manifest_source_errors() {
+  local manifest="$1" dir="$2" records field json raw source kind bad=0
+  records=$(manifest_source_records "$manifest") || { printf 'could not read manifest sources\n'; return 1; }
 
   while IFS=$'\t' read -r field json; do
     [[ -n "$field" ]] || continue
@@ -882,6 +886,26 @@ manifest_source_errors() {
       *) kind=file ;;
     esac
     check_publish_source "$field" "$source" "$dir" "$kind" || bad=1
+  done <<< "$records"
+  return "$bad"
+}
+
+# prepare-plugin.sh calls this after manifest_source_errors has validated the paths.
+manifest_missing_sources() {
+  local records field json raw source kind bad=0
+  records=$(manifest_source_records "$1") || { printf 'could not read manifest sources\n'; return 1; }
+  while IFS=$'\t' read -r field json; do
+    [[ -n "$field" ]] || continue
+    raw=$(jq -r '.' <<< "$json")
+    source=$(resolve_source_path "$raw" "$2")
+    case "$field" in
+      skills*)       [[ -d "$source" ]] && continue; kind=skill ;;
+      commands*)     [[ -f "$source" ]] && continue; kind=command ;;
+      agents*)       [[ -f "$source" ]] && continue; kind=agent ;;
+      hooks.source)  [[ -d "$source" ]] && continue; kind=hooks ;;
+    esac
+    printf '%s source not found: %s\n' "$kind" "$source"
+    bad=1
   done <<< "$records"
   return "$bad"
 }

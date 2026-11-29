@@ -145,7 +145,9 @@ for _ARRAY_KEY in commands agents; do
   fi
 done
 
-if ! errors=$(manifest_name_errors "$MANIFEST_FILE") || ! errors=$(manifest_source_errors "$MANIFEST_FILE" "$MANIFEST_DIR"); then
+if ! errors=$(manifest_name_errors "$MANIFEST_FILE") ||
+   ! errors=$(manifest_source_errors "$MANIFEST_FILE" "$MANIFEST_DIR") ||
+   ! errors=$(manifest_missing_sources "$MANIFEST_FILE" "$MANIFEST_DIR"); then
   while IFS= read -r line; do printf '  ERROR: %s\n' "$line" >&2; done <<< "$errors"
   printf '         in %s\n' "$MANIFEST_SOURCE_PATH" >&2
   exit 1
