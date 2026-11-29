@@ -8,8 +8,8 @@ All notable changes to the **adversarial** skill (was `adversarial-review`) are 
 
 ### Added
 
-- `scripts/gemini-launch.sh`, the only place that starts `gemini` for a review (#363). It runs `run_bounded.py` from an empty folder under `~/.cache` under `env -i`, passing only `HOME`, `PATH`, locale, temp, proxy and certificate variables and the Gemini and Google auth variables. It sets `GEMINI_CLI_SYSTEM_SETTINGS_PATH` to the bundled `gemini-review-settings.json`, which turns off the user's Gemini hooks for the call (checked on Gemini CLI 0.46.0: hooks fired without it and not with it). It forwards TERM, INT and HUP to the runner, passes the runner's exit code and timeout marker through, and removes the empty folder on every exit.
-- `scripts/safe_write.py`: writes and appends with `O_NOFOLLOW`, and refuses a symlink or anything but a regular file (#373).
+- `scripts/gemini-launch.sh`, the only place that starts `gemini` for a review (#363). It runs `run_bounded.py` from an empty folder under `~/.cache` with every exported variable off an allowlist unset, so no value is passed as a process argument. The allowlist is `ENV_ALLOWLIST` in the script: `HOME`, `PATH`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `TMPDIR`, `TERM`, the Gemini and Google auth variables, the proxy variables (upper and lower case), `SSL_CERT_FILE` and `NODE_EXTRA_CA_CERTS`. It sets `GEMINI_CLI_SYSTEM_SETTINGS_PATH` to the bundled `gemini-review-settings.json`, which turns off the user's Gemini hooks for the call (checked on Gemini CLI 0.46.0: hooks fired without it and not with it). It forwards TERM, INT and HUP to the runner, passes the runner's exit code and timeout marker through, and removes the empty folder on every exit.
+- `scripts/safe_write.py`: writes and appends with `O_NOFOLLOW`, and refuses when the final path component is a symlink or not a regular file (#373). Parent folders are not checked.
 - `secret_scan.py --list-files <diff>` prints the changed paths from the real diff headers.
 
 ### Changed

@@ -9,7 +9,7 @@ Format: Monorepo-level events only. For per-skill change details, see `plugins/<
 
 ### Security
 
-- **review 1.7.0: one locked-down way to start Gemini, and no review files written through a symlink (#363, #373).** New `gemini-launch.sh` is the only place that starts `gemini` for a review. It runs Gemini with a minimal environment and your own Gemini hooks turned off, and stops when the bundled policy or settings bytes differ from their pinned SHA-256 values. New `safe_write.py` refuses to write the local report, the fallback audit file or `.gitignore` through a symlink. See `plugins/review/CHANGELOG.md`.
+- **review 1.7.0: one locked-down way to start Gemini, and no review file written when the file itself is a symlink (#363, #373).** New `gemini-launch.sh` is the only place that starts `gemini` for a review. It runs Gemini with a minimal environment and your own Gemini hooks turned off, and stops when the bundled policy or settings bytes differ from their pinned SHA-256 values. New `safe_write.py` refuses to write the local report, the fallback audit file or `.gitignore` when the file itself is a symlink or not a regular file (parent folders are not checked). See `plugins/review/CHANGELOG.md`.
 
 ## [4.5.0] - 2026-11-28
 

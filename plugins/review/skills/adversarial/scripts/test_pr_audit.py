@@ -275,11 +275,31 @@ class LocalTests(unittest.TestCase):
 
 
 class SinkTests(unittest.TestCase):
-    def run_local(self, h, repo, report):
+    def run_local(self, h, repo, report, record=None):
+        extra = ["--record", record] if record else []
         return subprocess.run(
             ["bash", HERE / "sink.sh", "--mode", "local", "--branch", "feature/test",
-             "--report-md", report, "--report-json", h.write({"findings": []}, "report.json")],
+             "--report-md", report, "--report-json", h.write({"findings": []}, "report.json")] + extra,
             cwd=repo, env=h.env, capture_output=True, text=True)
+
+    def test_a_refused_report_still_saves_the_audit_trail_next_to_the_record(self):
+        h = Harness(self)
+        repo = h.make_repo()
+        report = h.write("# report\n", "report.md")
+        rec = h.write(record([finding(title="Retry loop never resets the backoff")]),
+                      "round.json")
+        sentinel = h.dir / "sentinel"
+        sentinel.write_bytes(b"sentinel")
+        out = repo / "feature-test.adversarial-review.md"
+        out.symlink_to(sentinel)
+        res = self.run_local(h, repo, report, record=rec)
+        self.assertEqual(res.returncode, 4, res.stderr)
+        self.assertIn(f"WARNING: refused to write the local report to {out}", res.stderr)
+        backup = rec.with_name(out.name)
+        self.assertIn(f"saved the audit trail to {backup}", res.stderr)
+        self.assertIn("Retry loop never resets the backoff", backup.read_text())
+        self.assertEqual(sentinel.read_bytes(), b"sentinel")
+        self.assertTrue(out.is_symlink())
 
     def test_local_sink_refuses_symlinked_report(self):
         h = Harness(self)

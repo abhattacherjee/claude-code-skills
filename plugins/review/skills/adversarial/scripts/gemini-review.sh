@@ -255,11 +255,16 @@ fi
 # A diff that changes Gemini config is reviewed as text only: Gemini starts outside
 # the checkout, so it never loads those files. Say so; never refuse.
 gemini_config_paths=()
+changed_list=""
+if ! changed_list="$(python3 "$SCRIPT_DIR/secret_scan.py" --list-files "$DIFF_FILE")"; then
+  echo "gemini-review: warning: could not list the files this diff changes; the Gemini config note is skipped." >&2
+  changed_list=""
+fi
 while IFS= read -r changed_path; do
   case "$changed_path" in
     .gemini/*|*/.gemini/*|GEMINI.md|*/GEMINI.md) gemini_config_paths+=("$changed_path") ;;
   esac
-done < <(python3 "$SCRIPT_DIR/secret_scan.py" --list-files "$DIFF_FILE" 2>/dev/null || true)
+done <<< "$changed_list"
 if (( ${#gemini_config_paths[@]} > 0 )); then
   shown=""
   for changed_path in "${gemini_config_paths[@]:0:5}"; do

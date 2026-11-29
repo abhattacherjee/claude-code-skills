@@ -768,6 +768,20 @@ class UntrustedInputDocTests(unittest.TestCase):
         self.assertRegex(ref, r"124[^.]*marker[^.]*timed out")
         self.assertIn("process group", ref)
 
+    def test_the_docs_start_gemini_in_exactly_one_fenced_command(self):
+        # X-006: a second fenced command that runs `gemini -m ... -p ...` with the prompt
+        # redirected from a file passes the stdin check and the timeout check, so count
+        # every fenced command that starts Gemini: only the pinned launcher line may.
+        direct = re.compile(r"(?:^|[;&|`]|\$\()[ \t]*(?:(?:exec|command)[ \t]+)?gemini[ \t]+-(?!-version\b)")
+        starts = []
+        for name, text in (("deep", self.deep), ("untrusted-input.md", self.ref), ("adversarial", self.adv)):
+            for line in fenced_code(text).replace("\\\n", " ").splitlines():
+                with self.subTest(doc=name, line=line):
+                    self.assertIsNone(direct.search(line))
+                if "gemini-launch.sh" in line:
+                    starts.append(line.strip())
+        self.assertEqual(starts, [FALLBACK_LINE])
+
     def test_the_direct_gemini_fallback_is_the_pinned_launcher_line(self):
         step = section(self.ref, "3. Run this single Bash command", "The launcher passes")
         lines = fenced_code(step).strip().splitlines()

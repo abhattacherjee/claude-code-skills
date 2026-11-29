@@ -202,12 +202,17 @@ deliver_local() {
   cat "$REPORT_MD"
   echo "=========================================="
 
-  write_local_artifact "$repo_root" "$output_branch" "$REPORT_MD" || return $?
+  # A refused report (4) still gets its audit trail: pr-audit.py refuses the same
+  # path and saves the trail next to --record instead. Exit stays 4.
+  local wrote=0
+  write_local_artifact "$repo_root" "$output_branch" "$REPORT_MD" || wrote=$?
+  [[ "$wrote" == "0" || "$wrote" == "4" ]] || return "$wrote"
   if [[ -n "$RECORD" ]]; then
     python3 "$SCRIPT_DIR/pr-audit.py" local --record "$RECORD" \
       --out "$(local_out_file "$output_branch")" || code=$?
     [[ "$code" == "0" ]] || { audit_failed "$code"; return; }
   fi
+  return "$wrote"
 }
 
 # ---- mode: pr ----

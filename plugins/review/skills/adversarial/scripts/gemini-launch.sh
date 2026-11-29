@@ -5,8 +5,9 @@
 #
 # First checks the bundled review policy and settings by SHA-256 (exit 1 and no
 # gemini on any mismatch). Then runs gemini through run_bounded.py from an empty
-# directory outside the checkout, with a minimal environment (env -i plus an
-# allowlist), the user's Gemini hooks off, and the deny-all admin policy.
+# directory outside the checkout, with a minimal environment (every exported variable
+# off the allowlist is unset; no value goes through argv), the user's Gemini hooks
+# off, and the deny-all admin policy.
 # run_bounded.py's exit code (124 with a marker, 125 usage error, gemini's own
 # code) and the marker file pass through unchanged. TERM, INT or HUP stops the
 # runner and gemini's process group. The empty directory is removed on every exit.
@@ -119,16 +120,23 @@ if repo_top="$(git rev-parse --show-toplevel 2>/dev/null)"; then
 fi
 
 PY="$(command -v python3)" || { echo "gemini-review: python3 not found" >&2; exit 1; }
-ENV_ARGS=()
-for name in $ENV_ALLOWLIST; do
-  if [[ -n "${!name+x}" ]]; then
-    ENV_ARGS+=("$name=${!name}")
-  fi
-done
-ENV_ARGS+=("GEMINI_CLI_SYSTEM_SETTINGS_PATH=$REVIEW_SETTINGS")
-
+# Drop every exported variable and function that is not on the allowlist, inside the
+# subshell, then exec the runner. No value is passed as an argument, so an API key
+# never shows in a process listing (argv); an `env -i NAME=value` call would.
 (
-  cd "$EMPTY_DIR" && exec env -i "${ENV_ARGS[@]}" "$PY" "$SCRIPT_DIR/run_bounded.py" "$TIMEOUT" \
+  cd "$EMPTY_DIR" || exit 1
+  for name in $(compgen -e); do
+    case " $ENV_ALLOWLIST " in
+      *" $name "*) ;;
+      *) unset "$name" 2>/dev/null || true ;;
+    esac
+  done
+  for fn in $(compgen -A function); do unset -f "$fn" 2>/dev/null || true; done
+  for name in $ENV_ALLOWLIST; do
+    if [[ -n "${!name+x}" ]]; then export "$name"; fi
+  done
+  export GEMINI_CLI_SYSTEM_SETTINGS_PATH="$REVIEW_SETTINGS"
+  exec "$PY" "$SCRIPT_DIR/run_bounded.py" "$TIMEOUT" \
     "$INPUT_FILE" "$RAW_OUT" "$STDERR_OUT" "$MARKER_FILE" \
     gemini --approval-mode plan --admin-policy "$REVIEW_POLICY" \
       --allowed-mcp-server-names "review-no-mcp-${EMPTY_DIR##*.}" \

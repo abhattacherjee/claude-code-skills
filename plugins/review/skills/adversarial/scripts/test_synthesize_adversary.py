@@ -323,7 +323,7 @@ class LegacyKeyTests(unittest.TestCase):
             {"id": "G-001", "path": "src/a.py", "line": 1, "severity": "minor", "category": "bug",
              "title": "t", "rationale": "r", "origin": "gemini", "claude_verdict": None,
              OLD: "confirm", "status": None, "killed_by": None, "kill_reason": None}]}))
-        stub.write_text('#!/usr/bin/env bash\ncat "%s"\n' % canned)  # the launcher's env -i drops env vars
+        stub.write_text('#!/usr/bin/env bash\ncat "%s"\n' % canned)  # the launcher's minimal env drops env vars
         stub.chmod(0o755)
         env = run.env(PATH=str(bindir) + os.pathsep + os.environ["PATH"],
                       CANNED_GEMINI_FILE=str(canned))
@@ -392,7 +392,7 @@ class LegacyKeyPrecedenceTests(unittest.TestCase):
              "reason": "r", "confidence": 0.9},
             {"id": "C-003", "gemini_verdict": "refute", "reason": "r", "confidence": 0.9},
             {"id": "C-004", "adversary_verdict": "confirm", "reason": "r", "confidence": 0.9}]}))
-        stub.write_text('#!/usr/bin/env bash\ncat "%s"\n' % canned)  # the launcher's env -i drops env vars
+        stub.write_text('#!/usr/bin/env bash\ncat "%s"\n' % canned)  # the launcher's minimal env drops env vars
         stub.chmod(0o755)
         env = run.env(PATH=str(bindir) + os.pathsep + os.environ["PATH"],
                       CANNED_GEMINI_FILE=str(canned))
@@ -429,7 +429,7 @@ class LegacyKeyPrecedenceTests(unittest.TestCase):
             g("G-002", adversary_verdict=None, gemini_verdict="refute"),
             g("G-003", gemini_verdict="refute"),
             g("G-004", adversary_verdict="confirm")]}))
-        stub.write_text('#!/usr/bin/env bash\ncat "%s"\n' % canned)  # the launcher's env -i drops env vars
+        stub.write_text('#!/usr/bin/env bash\ncat "%s"\n' % canned)  # the launcher's minimal env drops env vars
         stub.chmod(0o755)
         env = run.env(PATH=str(bindir) + os.pathsep + os.environ["PATH"],
                       CANNED_GEMINI_FILE=str(canned))

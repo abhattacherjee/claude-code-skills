@@ -629,7 +629,7 @@ run_capture GEMINI_PRIOR_OUT GEMINI_PRIOR_EXIT \
   --findings "$FIXTURES_DIR/r1_claude_findings.json"
 assert_exit_code "--prior with judge mode -> exit 2" "2" "$GEMINI_PRIOR_EXIT"
 
-# The launcher runs gemini under env -i, so the stub gets its capture path baked in.
+# The launcher runs gemini with a minimal environment, so the stub gets its capture path baked in.
 cat >"$STUB_BIN_DIR/gemini" <<STUB
 #!/usr/bin/env bash
 cat >"$TMP_DIR/gemini-prior-prompt"
