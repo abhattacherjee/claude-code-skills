@@ -188,7 +188,7 @@ Each skill's commands run its own scripts through `${CLAUDE_SKILL_DIR}`, so they
 | `publish` | `install-plugin.sh <plugin-dir>` | Installs a plugin locally. |
 | `publish` | `prepare-skill-repo.sh <skill-dir>` | First-time publish of a skill as its own repo. |
 | `publish` | `sync-individual-repos.sh [--all] [--push]` | Syncs published individual repos. |
-| `publish` | `apply-branch-protection.sh [--all] [--dry-run] [repo-name...]` | Applies branch protection rulesets to the published repos. |
+| `publish` | `apply-branch-protection.sh [--all] [--dry-run] [--replace] [repo-name...]` | Creates the branch protection ruleset on the published repos. Compares an existing one and changes it only with `--replace`. |
 | `publish` | `validate-skill.sh <skill-dir>` | Same validator as `author`. |
 | `extract` | `claudeception-activator.sh` | Optional hook text (see above). |
 | `extract` | `validate-skill.sh <skill-dir>` | Same validator as `author`. |
