@@ -1077,6 +1077,120 @@ class LaunchGuardTests(unittest.TestCase):
                 self.assertEqual([(h[0], h[3]) for h in hits], [(rel, word)])
 
 
+class LaunchGuardRecheckTests(unittest.TestCase):
+    """X-021 to X-027: the final re-check's bypass forms, planted in a temp tree."""
+
+    PLUGIN = LaunchGuardTests.PLUGIN
+    SH = LaunchGuardTests.SH
+    MD = LaunchGuardTests.MD
+    tree = LaunchGuardTests.tree
+    hits = LaunchGuardTests.hits
+
+    def launches(self, rel, text):
+        return [(h[0], h[3]) for h in self.hits(rel, text)]
+
+    def expect_one(self, rel, text, word="gemini"):
+        self.assertEqual(self.launches(rel, text), [(rel, word)])
+
+    def test_x021_redirects_attached_to_the_command_word(self):
+        for line in ("gemini<prompt.txt", "gemini>out", "gemini 2>&1", "gemini&>out", "gemini<<<hi",
+                     "<prompt.txt gemini -p p", ">out gemini -p p", "2>&1 gemini -p p", "gemini >>log",
+                     "gemini 2>/dev/null", "gemini<<EOF\nx\nEOF", "FOO=1 >o gemini", "exec >o gemini"):
+            with self.subTest(line=line):
+                self.expect_one(self.SH, "#!/bin/bash\n" + line + "\n")
+                self.expect_one(self.MD, "```bash\n" + line + "\n```\n")
+
+    def test_x021_redirects_do_not_make_a_launch_of_other_words(self):
+        text = "\n".join(("echo hi >gemini", "cat x 2>&1 | less", "gemini --version 2>&1", "gemini --version<x",
+                          "echo >out gemini", "sort <gemini.txt")) + "\n"
+        self.assertEqual(self.launches(self.SH, text), [])
+
+    def test_x022_a_heredoc_marker_in_a_comment_or_quotes_hides_nothing(self):
+        for first in ("echo hi # <<EOF", 'echo "<<EOF"', "echo '<<EOF'", "echo \\<<EOF", "echo $(( 1 <<EOF ))",
+                      "echo hi # cat <<'EOF'"):
+            with self.subTest(first=first):
+                self.expect_one(self.SH, "#!/bin/bash\n%s\ngemini -p p\nEOF\n" % first)
+                self.expect_one(self.MD, "```bash\n%s\ngemini -p p\nEOF\n```\n" % first)
+
+    def test_x022_a_real_heredoc_still_hides_data(self):
+        self.assertEqual(self.launches(self.SH, "cat <<EOF\ngemini -p p\nEOF\n"), [])
+        self.assertEqual(self.launches(self.SH, "cat <<'EOF' > out.txt\ngemini -p p\nEOF\n"), [])
+        self.assertEqual(self.launches(self.SH, "cat <<-EOF >o\n\tgemini -p p\n\tEOF\n"), [])
+
+    def test_x023_a_heredoc_body_fed_to_a_shell_is_scanned(self):
+        for head in ("cat <<'EOF' | bash", "bash <<EOF", "sh -s <<'EOF'", "cat <<EOF | zsh", "cat <<'EOF' | sh -s",
+                     "cat <<'EOF' | sudo sh", "eval \"$(cat <<'EOF'", "bash <<-EOF", "ssh host <<'EOF'",
+                     "python3 - <<'PY'", "cat <<A <<B | bash", "xargs -0 <<'EOF'"):
+            with self.subTest(head=head):
+                end = "EOF" if "EOF" in head else ("PY" if "PY" in head else "B")
+                body = "A\ngemini -p p\n%s\n" % end if end == "B" else "gemini -p p\n%s\n" % end
+                self.expect_one(self.SH, "#!/bin/bash\n%s\n%s" % (head, body))
+                self.expect_one(self.MD, "```bash\n%s\n%s```\n" % (head, body))
+
+    def test_x023_a_heredoc_body_written_to_a_file_is_still_data(self):
+        for head in ("cat <<'EOF'", "cat > f <<'EOF'", "tee f <<EOF", "printf '%s' <<EOF", ": <<'EOF'",
+                     "cat <<EOF >>log"):
+            with self.subTest(head=head):
+                self.assertEqual(self.launches(self.SH, "%s\nthe gemini CLI\ngemini -p p\nEOF\n" % head), [])
+
+    def test_x024_options_on_wrappers(self):
+        for line in ("exec -- gemini -p p", "exec -a name gemini -p p", "command -p gemini -p p",
+                     "nohup -- gemini -p p", "time -p gemini -p p", "sudo -u u gemini -p p",
+                     "sudo -E -u root nohup -- gemini -p p", "env -i gemini -p p", "env -u X A=b gemini -p p",
+                     "exec -c -l gemini", "sudo --user=u gemini", "nice -n 5 gemini -p p", "timeout 5 gemini -p p",
+                     "timeout -k 1 5 gemini -p p", "time -f %e gemini", "command -p -- gemini", "env -- gemini"):
+            with self.subTest(line=line):
+                self.expect_one(self.SH, "#!/bin/bash\n" + line + "\n")
+                self.expect_one(self.MD, "```\n" + line + "\n```\n")
+
+    def test_x024_lookups_with_options_are_not_launches(self):
+        for line in ("command -v gemini", "command -V gemini", "command -pv gemini", "type -p gemini",
+                     "command -v -- gemini"):
+            with self.subTest(line=line):
+                self.assertEqual(self.launches(self.SH, line + "\n"), [])
+
+    def test_x025_only_a_pure_choice_list_is_not_a_launch(self):
+        for text in ("codex | gemini | claude-only", "codex|gemini|claude-only", "auto | codex | gemini",
+                     "ADVERSARY (codex | gemini | claude-only)  X", "/review:deep --adversary codex|gemini  # force",
+                     "/review:deep --adversary codex|claude|gemini", "--adversary codex|gemini"):
+            with self.subTest(text=text):
+                self.assertEqual(self.launches(self.MD, "```\n%s\n```\n" % text), [])
+        for text in ("printf '%s\\n' codex | gemini", "echo codex | gemini", "printf x codex|gemini",
+                     "codex | gemini | less", "echo hi; echo codex | gemini", "cat f codex | gemini -p p",
+                     "echo --adversary codex | gemini"):
+            with self.subTest(text=text):
+                self.expect_one(self.MD, "```\n%s\n```\n" % text)
+
+    def test_x026_fences_in_blockquotes_and_list_items(self):
+        cases = ("> ```bash\n> gemini -p p\n> ```\n",
+                 "> > ```bash\n> > gemini -p p\n> > ```\n",
+                 ">```\n>gemini -p p\n>```\n",
+                 "   > ```\n   > gemini -p p\n   > ```\n",
+                 "- ```bash\n  gemini -p p\n  ```\n",
+                 "1. ```bash\n   gemini -p p\n   ```\n",
+                 "* ~~~\n  gemini -p p\n  ~~~\n",
+                 "> - ```bash\n>   gemini -p p\n>   ```\n",
+                 "1) step\n\n   ```bash\n   gemini -p p\n   ```\n",
+                 "> ```bash\n> echo hi\n> ```\n\n```bash\ngemini -p p\n```\n")
+        for text in cases:
+            with self.subTest(text=text):
+                self.expect_one(self.MD, text)
+
+    def test_x026_a_closed_blockquote_fence_does_not_swallow_prose(self):
+        self.assertEqual(self.launches(self.MD, "> ```bash\n> echo hi\n> ```\n\ngemini -p p\n"), [])
+
+    def test_x027_a_backslash_newline_joins_without_a_space(self):
+        for text in ("gem\\\nini -p go", "gemini\\\n -p go", "exec gem\\\nini", "g\\\ne\\\nmini -p p"):
+            with self.subTest(text=text):
+                self.expect_one(self.SH, "#!/bin/bash\n" + text + "\n")
+                self.expect_one(self.MD, "```bash\n" + text + "\n```\n")
+        self.assertEqual(self.launches(self.SH, "echo a\\\\\ngemini\n"), [(self.SH, "gemini")])
+
+    def test_the_docstring_says_it_is_a_lint_not_a_parser(self):
+        self.assertIn("best-effort lint, not a shell parser", " ".join(launch_guard.__doc__.split()))
+        self.assertIn("gemini-launch.sh", launch_guard.__doc__)
+
+
 class GeminiConfigNoteTests(unittest.TestCase):
     NOTE = "gemini-review: note: this diff changes Gemini config"
 
