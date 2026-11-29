@@ -320,7 +320,7 @@ refuse_plugin_symlinks() {
 # literal, and failglob aborts the loop, so either would skip the top-level
 # scan (X-014). Nothing is removed: the person removes the file and re-runs.
 refuse_published_secrets() {
-  local dirs=("$@") d name src hits glob_restore gi_set=0 gi_val=""
+  local dirs=("$@") d name src="" hits glob_restore gi_set=0 gi_val=""
   if [[ ${#dirs[@]} -eq 0 ]]; then
     dirs=("$MONOREPO_DIR/plugins")
     if ! [[ -r "$MONOREPO_DIR" && -x "$MONOREPO_DIR" ]]; then
