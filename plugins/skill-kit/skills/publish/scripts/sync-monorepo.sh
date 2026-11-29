@@ -314,31 +314,44 @@ refuse_plugin_symlinks() {
 # whole, so a name with a newline or odd bytes is not split, and there is no
 # temp file or read loop that can fail quietly. The glob has three patterns
 # (plain, .x, ..x) because a glob skips dot names unless asked; symlinked
-# folders are skipped, as find -type d skipped them. Nothing is removed: the
-# person removes the file and re-runs.
+# folders are skipped, as find -type d skipped them. The glob settings a caller
+# can pass in (SHELLOPTS=noglob, BASHOPTS=failglob or dotglob, GLOBIGNORE) are
+# pinned for the loop and put back after it: with noglob the patterns stay
+# literal, and failglob aborts the loop, so either would skip the top-level
+# scan (X-014). Nothing is removed: the person removes the file and re-runs.
 refuse_published_secrets() {
-  local dirs=("$@") d name src hits had_nullglob=0
+  local dirs=("$@") d name src hits glob_restore gi_set=0 gi_val=""
   if [[ ${#dirs[@]} -eq 0 ]]; then
     dirs=("$MONOREPO_DIR/plugins")
     if ! [[ -r "$MONOREPO_DIR" && -x "$MONOREPO_DIR" ]]; then
       echo "Error: could not check the published copies for secret-like files" >&2
       return 1
     fi
-    shopt -q nullglob && had_nullglob=1
+    # shopt -p prints the commands that restore each setting as it is now.
+    glob_restore=$(shopt -p nullglob failglob dotglob)
+    if [[ $- == *f* ]]; then glob_restore+=$'\nset -f'; fi
+    if [[ -n "${GLOBIGNORE+x}" ]]; then gi_set=1; gi_val=$GLOBIGNORE; fi
+    unset GLOBIGNORE
+    set +f
     shopt -s nullglob
+    shopt -u failglob dotglob
     for d in "$MONOREPO_DIR"/* "$MONOREPO_DIR"/.[!.]* "$MONOREPO_DIR"/..?*; do
       [[ -d "$d" && ! -L "$d" ]] || continue
       name=${d##*/}
       [[ "$name" != .git && "$name" != plugins ]] || continue
-      if ! src=$(skill_source_dir "$name"); then
-        [[ $had_nullglob -eq 1 ]] || shopt -u nullglob
-        return 1
-      fi
+      src=$(skill_source_dir "$name") || src=$'\n'
+      [[ "$src" != $'\n' ]] || break
       [[ -n "$src" ]] || continue
       [[ "$src" -ef "$d" ]] && continue
       dirs+=("$d")
     done
-    [[ $had_nullglob -eq 1 ]] || shopt -u nullglob
+    # GLOBIGNORE first: setting it turns dotglob on, and the shopt line after
+    # puts dotglob back as it was.
+    if [[ $gi_set -eq 1 ]]; then GLOBIGNORE=$gi_val; fi
+    eval "$glob_restore"
+    if [[ "$src" == $'\n' ]]; then
+      return 1
+    fi
   fi
   if ! hits=$(published_secret_hits "$MONOREPO_DIR" "${dirs[@]}"); then
     echo "Error: could not check the published copies for secret-like files" >&2

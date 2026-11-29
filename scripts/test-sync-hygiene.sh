@@ -8480,6 +8480,21 @@ cp "$r401/skills/seed-skill/SKILL.md" "$r401/repo/.hid/SKILL.md"
 touch "$r401/repo/.hid/old.key"
 check_refused401 "a hidden top-level skill copy" .hid/old.key
 rm -rf "$r401/skills/.hid" "$r401/repo/.hid"
+# X-014: glob settings the caller passes in (an exported SHELLOPTS=noglob, or
+# BASHOPTS=failglob / dotglob) must not skip the top-level scan. A wrapper
+# exports them, so the sync script's own bash starts with them on.
+x14_sync_real="$SYNC_SCRIPT"
+mkdir -p "$r401/repo/seed-skill/references"
+touch "$r401/repo/seed-skill/references/x14.pem"
+for x14_opts in "SHELLOPTS=braceexpand:hashall:interactive-comments:noglob" "BASHOPTS=failglob" "BASHOPTS=dotglob"; do
+    x14_wrap="$SCRATCH_DIR/x14-sync-${x14_opts%%=*}-${x14_opts##*[=:]}.sh"
+    printf '#!/bin/sh\nexec env %s bash "%s" "$@"\n' "$x14_opts" "$x14_sync_real" > "$x14_wrap"
+    chmod +x "$x14_wrap"
+    SYNC_SCRIPT="$x14_wrap"
+    check_refused401 "a top-level copy under an inherited $x14_opts" seed-skill/references/x14.pem
+    SYNC_SCRIPT="$x14_sync_real"
+done
+rm -f "$r401/repo/seed-skill/references/x14.pem"
 # A top-level folder whose name starts with two dots is enumerated too: the
 # glob needs its own pattern for it.
 mkdir -p "$r401/skills/..x" "$r401/repo/..x"
