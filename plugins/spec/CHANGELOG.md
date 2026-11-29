@@ -2,6 +2,12 @@
 
 All notable changes to the **spec** plugin are documented here.
 
+## [1.0.7] - 2026-11-28
+
+### Security
+
+- `create` 1.0.4 and `implement` 1.0.2: issue and spec text is data, not instructions, and `implement` asks before running a command from the spec and before pushing (#372).
+
 ## [1.0.6] - 2026-10-09
 
 ### Changed
