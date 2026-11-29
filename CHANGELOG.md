@@ -7,6 +7,10 @@ Format: Monorepo-level events only. For per-skill change details, see `plugins/<
 
 ## [Unreleased]
 
+### Security
+
+- **CI pins pytest 9.0.3 for Python 3.10 and later, and keeps pytest 8.4.2 for the Python 3.9 jobs (#422).** `.github/requirements/pytest.txt` now holds two hash-pinned sets split by `python_version` markers, so the 3.10+ set gets the GHSA-6w46-j5rx-g56g fix and the iniconfig 2.3.1, packaging 26.4 and pluggy 1.7.0 bumps. Those three need Python 3.10, so the 3.9 set keeps iniconfig 2.1.0, packaging 26.3 and pluggy 1.6.0.
+
 ## [4.6.0] - 2026-11-29
 
 ### Added
