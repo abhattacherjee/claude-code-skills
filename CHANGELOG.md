@@ -13,7 +13,7 @@ Format: Monorepo-level events only. For per-skill change details, see `plugins/<
 
 ### Fixed
 
-- **review:deep no longer treats your own PR as someone else's because of a `Co-Authored-By: Claude` trailer (#391).** The trust check reads each commit's git author only. review (Unreleased)
+- **review:deep no longer treats your own PR as someone else's because of a `Co-Authored-By: Claude` trailer (#391).** The trust check reads each commit's git author only. review 1.7.2
 
 ### Security
 

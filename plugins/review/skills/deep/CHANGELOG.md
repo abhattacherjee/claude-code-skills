@@ -4,6 +4,8 @@ All notable changes to the **deep** skill (was `deep-review`) are documented her
 
 ## [Unreleased]
 
+## [1.6.3] - 2026-11-28
+
 ### Fixed
 
 - The Phase 0a trust check no longer stops to ask "run code or report only?" on your own PR because its commits carry a `Co-Authored-By: Claude` trailer (#391). `references/untrusted-input.md` now says trust comes from each commit's git author only.
