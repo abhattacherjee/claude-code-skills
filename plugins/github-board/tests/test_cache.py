@@ -1,6 +1,7 @@
 """Metadata cache (#146): 7-day reuse, stale-id refetch once, --no-cache, unwritable dir."""
 import json
 import os
+import stat
 import subprocess
 import sys
 import time
@@ -20,6 +21,49 @@ def gbc():
 def test_fresh_entry_is_reused(gbc):
     assert gbc.cache_put("k", {"a": 1})
     assert gbc.cache_get("k") == {"a": 1}
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["new", "existing"])
+def test_cache_put_permissions(gbc, existing):
+    directory = gbc.cache_dir()
+    old_mask = os.umask(0o022)
+    try:
+        if existing:
+            directory.mkdir(parents=True, mode=0o755)
+        assert gbc.cache_put("k", {"a": 1})
+        assert stat.S_IMODE(directory.stat().st_mode) == (0o755 if existing else 0o700)
+        path = directory / (gbc.cache_key("k") + ".json")
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    finally:
+        os.umask(old_mask)
+
+
+def test_load_milestones_writes_private_cache(gbc, tmp_path, monkeypatch):
+    path = tmp_path / "milestones.json"
+    found = [{"title": "v1.0", "number": 1, "state": "open"}]
+    monkeypatch.setattr(gbc, "fetch_milestones", lambda repo: found)
+    old_mask = os.umask(0o022)
+    try:
+        assert gbc.load_milestones("octo/repo", str(path)) == found
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert json.loads(path.read_text()) == found
+    finally:
+        os.umask(old_mask)
+
+
+def test_cache_put_cleans_up_on_replace_failure(gbc, monkeypatch, capsys):
+    def fail_replace(src, dst):
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+    old_mask = os.umask(0o022)
+    try:
+        assert gbc.cache_put("k", 1) is False
+        assert gbc.cache_put("k", 2) is False
+        assert capsys.readouterr().err.count("metadata cache not written") == 1
+        assert not list(gbc.cache_dir().glob("*.tmp"))
+    finally:
+        os.umask(old_mask)
 
 
 def test_entry_older_than_7_days_is_a_miss(gbc):

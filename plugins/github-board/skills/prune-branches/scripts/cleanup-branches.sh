@@ -29,7 +29,7 @@ Options:
 
 Categories detected:
   1. Local branches whose upstream is gone (including verified squash merges)
-  2. Remote hotfix/* and release/* branches already merged to main
+  2. Remote hotfix/* and release/* branches whose tip is on main and matches a merged PR from this repo
   3. Merged remote temp-* and feature/temp-* branches with no open PR
   4. Superseded Dependabot PRs (older version replaced by newer)
   5. Issue-tracked Dependabot PRs (triaged into GitHub issues)
@@ -179,7 +179,7 @@ done < "$TMPDIR_CLEANUP/local"
 echo ""
 
 # ─────────────────────────────────────────────────────────
-# Category 2: Remote hotfix/release branches merged to main
+# Category 2: Remote hotfix/release tips on main with a matching same-repo merged PR
 # ─────────────────────────────────────────────────────────
 echo "--- Category 2: Finished hotfix/release branches ---"
 git for-each-ref --format='%(refname:strip=3)' refs/remotes/origin > "$TMPDIR_CLEANUP/remotes"
@@ -208,8 +208,14 @@ while IFS= read -r branch; do
   if ! has_remote_base refs/remotes/origin/main; then
     unknown_branch "$branch" "origin/main lookup failed"
   elif git merge-base --is-ancestor "$sha" refs/remotes/origin/main 2>/dev/null; then
-    echo "  STALE (merged to main): $branch"
-    DELETE_REMOTE+=("$branch|$sha")
+    if ! merged_oids=$(merged_pr_heads "$branch" 2>/dev/null); then
+      unknown_branch "$branch" "merged PR lookup failed"
+    elif grep -qxF "$sha" <<< "$merged_oids"; then
+      echo "  STALE (merged to main): $branch"
+      DELETE_REMOTE+=("$branch|$sha")
+    else
+      echo "  KEPT (on main, no merged PR at this tip): $branch"
+    fi
   elif [[ $? -ne 1 ]]; then
     unknown_branch "$branch" "ancestry lookup failed"
   fi

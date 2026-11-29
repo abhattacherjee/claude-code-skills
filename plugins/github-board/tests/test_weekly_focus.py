@@ -372,6 +372,14 @@ def test_keywords_in_code_and_comments_do_not_link(wf):
     assert wf.body_closing_keys(_pr(body, repo="app")) == {"app#9"}
 
 
+@pytest.mark.parametrize("body, expected", [
+    ("Fixes #4\n<!-- note\nCloses #5", {"app#4"}),
+    ("Fixes #4 <!-- x --> Closes #5", {"app#4", "app#5"}),
+])
+def test_body_closing_keys_around_comments(wf, body, expected):
+    assert wf.body_closing_keys(_pr(body, repo="app")) == expected
+
+
 def test_full_issue_url_links(wf):
     body = "Closes https://github.com/octo-user/other/issues/5"
     assert wf.body_closing_keys(_pr(body, repo="app")) == {"other#5"}

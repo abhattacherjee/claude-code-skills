@@ -94,13 +94,17 @@ def release_history(repo, branch):
 
 
 # Copied from plan-week's weekly-focus.py so both read PR bodies the same way;
-# test_release_focus.py checks they stay identical. Known limit: a stripped region becomes a
-# space, so "Fixes `#1` #44" marks #44. The signal is a hint, never a refusal.
+# test_release_focus.py checks they stay identical. The signal is a hint, never a refusal.
+#
+# Known limits: a stripped region becomes a space, so "Fixes `#1` #44" marks #44.
+# An unclosed <!-- hides the rest of the body. GitHub does the same when it
+# starts a line. After a mid-line unclosed <!--, GitHub still shows later text.
+# We miss a Closes #N there.
 CLOSING_RE = re.compile(
     r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[ \t]*:?[ \t]+"
     r"(?:(?:([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+))?#|"
     r"https?://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/issues/)(\d+)\b")
-NON_TEXT_RE = re.compile(r"<!--.*?-->|```.*?```|~~~.*?~~~|`[^`\n]*`", re.S)
+NON_TEXT_RE = re.compile(r"<!--.*?(?:-->|\Z)|```.*?```|~~~.*?~~~|`[^`\n]*`", re.S)
 
 
 def closing_issues(repo, prs):
