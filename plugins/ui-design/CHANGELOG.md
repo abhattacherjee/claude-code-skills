@@ -2,6 +2,12 @@
 
 All notable changes to the **ui-design** plugin are documented here.
 
+## [1.1.2] - 2026-11-28
+
+### Security
+
+- `figma` 1.0.4: Workflow B serves the mockup with `python3 -m http.server --bind 127.0.0.1` instead of `npx http-server`, which downloaded an unpinned package and listened on every interface (#371).
+
 ## [1.1.1] - 2026-11-28
 
 ### Security

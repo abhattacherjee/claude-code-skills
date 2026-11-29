@@ -2,6 +2,16 @@
 
 All notable changes to the **shield** skill (was `context-shield`) are documented here.
 
+## [1.3.0] - 2026-11-28
+
+### Added
+
+- `manage-manifest.sh mark-done --summary-file PATH` and `mark-failed --reason-file PATH` store the file's bytes exactly. They refuse both forms together, a missing, symlinked, empty or whitespace-only file, and leave the manifest unchanged. `--summary` and `--reason` still work (#366).
+
+### Security
+
+- Step 3 and the ralph-loop prompt write each distiller reply to `<OUTPUT_DIR>/reply-N.md` with the Write tool and pass the file. A summary of a hostile page can hold `$(...)` or backticks, and typed inside double quotes it would run (#366).
+
 ## [1.2.0] - 2026-11-28
 
 ### Added

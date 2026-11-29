@@ -7,6 +7,10 @@ Format: Monorepo-level events only. For per-skill change details, see `plugins/<
 
 ## [Unreleased]
 
+### Added
+
+- **Skills pass untrusted text to the shell by file, and installs are pinned and asked for (#366, #371).** review:deep works out branch names in the shell; context:shield takes `--summary-file`/`--reason-file`; demo-video's curator returns a URL that the new `fetch-music.sh` checks against an allow-list, and its narrator runs `generate-voiceover.sh`. demo-video pins every package and installs nothing without `--install`; figma serves with `python3 -m http.server` on 127.0.0.1. review 1.7.0, context 1.4.0, demo-video 1.2.0, ui-design 1.1.2.
+
 ### Security
 
 - **github-board: small hardening items (#378).** prune-branches deletes a finished hotfix or release branch only when a merged PR from this repo has its exact tip. Config and cache files are written mode 600. A PR body full of unclosed `<!--` no longer takes seconds to read. `gh api` gets ids with `-f`, and every `-F` value is checked as a number first. github-board 1.8.1.

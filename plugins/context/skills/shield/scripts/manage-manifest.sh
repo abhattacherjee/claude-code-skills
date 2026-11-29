@@ -30,14 +30,16 @@ Commands:
            carries the manifest's "task".
            Default batch size: 4.
 
-  mark-done --manifest /path/to/manifest.json --index N --summary "text"
+  mark-done --manifest /path/to/manifest.json --index N --summary "text" | --summary-file PATH
            Mark item at index N as done and store its distilled summary.
            Also clears an earlier failure, so it is the retry path.
 
-  mark-failed --manifest /path/to/manifest.json --index N --reason "text"
+  mark-failed --manifest /path/to/manifest.json --index N --reason "text" | --reason-file PATH
            Mark item at index N as failed (404, login wall, empty page) and store why.
            Failed items are not returned by next-batch; status reports BLOCKED
            once only failed items remain. Retry one with mark-done.
+
+  Use the file form for agent output.
 
   reset    --manifest /path/to/manifest.json
            Reset all items to pending (clear summaries). Useful for re-processing.
@@ -64,7 +66,7 @@ Examples:
 
   # Mark item done after agent returns
   $SCRIPT_NAME mark-done --manifest "<OUTPUT_DIR>/manifest.json" --index 0 \\
-    --summary "Travel app uses card-based layout with hero image..."
+    --summary-file "<OUTPUT_DIR>/reply-0.md"
 
   # Record a source the agent could not read
   $SCRIPT_NAME mark-failed --manifest "<OUTPUT_DIR>/manifest.json" --index 1 \\
@@ -118,6 +120,13 @@ require_manifest() {
   [[ -n "${MANIFEST:-}" ]] || die "--manifest is required"
   [[ ! -L "$MANIFEST" ]] || die "Manifest is a symlink: $MANIFEST"
   [[ -f "$MANIFEST" ]] || die "Manifest not found: $MANIFEST"
+}
+
+require_reply_file() {
+  local file="$1"
+  [[ ! -L "$file" ]] || die "Reply file is a symlink: $file"
+  [[ -f "$file" ]] || die "Reply file not found: $file"
+  LC_ALL=C grep -q '[^[:space:]]' -- "$file" || die "Reply file is empty: $file"
 }
 
 write_manifest() (
@@ -335,21 +344,31 @@ cmd_next_batch() {
 cmd_mark_done() {
   require_manifest
 
-  local index="" summary=""
+  local index="" summary="" summary_file="" has_summary=0 has_summary_file=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --index) index="${2:-}"; shift $(($# > 1 ? 2 : 1)) ;;
-      --summary) summary="${2:-}"; shift $(($# > 1 ? 2 : 1)) ;;
+      --summary) has_summary=1; summary="${2:-}"; shift $(($# > 1 ? 2 : 1)) ;;
+      --summary-file) has_summary_file=1; summary_file="${2:-}"; shift $(($# > 1 ? 2 : 1)) ;;
       *) shift ;;
     esac
   done
 
   [[ -n "$index" ]] || die "--index is required"
-  [[ -n "$summary" ]] || die "--summary is required"
+  [[ "$has_summary" == 0 || "$has_summary_file" == 0 ]] || die "Use --summary or --summary-file, not both"
+  [[ -n "$summary" || -n "$summary_file" ]] || die "--summary is required"
   require_index "$index"
 
+  local summary_args
+  if [[ -n "$summary_file" ]]; then
+    require_reply_file "$summary_file"
+    summary_args=(--rawfile summary "$summary_file")
+  else
+    summary_args=(--arg summary "$summary")
+  fi
+
   # A completed source also clears an earlier failure.
-  write_manifest "$MANIFEST" --argjson idx "$index" --arg summary "$summary" \
+  write_manifest "$MANIFEST" --argjson idx "$index" "${summary_args[@]}" \
     '.sources[$idx].status = "done" | .sources[$idx].summary = $summary | del(.sources[$idx].reason)' \
     "$MANIFEST"
 
@@ -361,20 +380,30 @@ cmd_mark_done() {
 cmd_mark_failed() {
   require_manifest
 
-  local index="" reason=""
+  local index="" reason="" reason_file="" has_reason=0 has_reason_file=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --index) index="${2:-}"; shift $(($# > 1 ? 2 : 1)) ;;
-      --reason) reason="${2:-}"; shift $(($# > 1 ? 2 : 1)) ;;
+      --reason) has_reason=1; reason="${2:-}"; shift $(($# > 1 ? 2 : 1)) ;;
+      --reason-file) has_reason_file=1; reason_file="${2:-}"; shift $(($# > 1 ? 2 : 1)) ;;
       *) shift ;;
     esac
   done
 
   [[ -n "$index" ]] || die "--index is required"
-  [[ -n "$reason" ]] || die "--reason is required"
+  [[ "$has_reason" == 0 || "$has_reason_file" == 0 ]] || die "Use --reason or --reason-file, not both"
+  [[ -n "$reason" || -n "$reason_file" ]] || die "--reason is required"
   require_index "$index"
 
-  write_manifest "$MANIFEST" --argjson idx "$index" --arg reason "$reason" \
+  local reason_args
+  if [[ -n "$reason_file" ]]; then
+    require_reply_file "$reason_file"
+    reason_args=(--rawfile reason "$reason_file")
+  else
+    reason_args=(--arg reason "$reason")
+  fi
+
+  write_manifest "$MANIFEST" --argjson idx "$index" "${reason_args[@]}" \
     '.sources[$idx].status = "failed" | .sources[$idx].summary = null | .sources[$idx].reason = $reason' \
     "$MANIFEST"
 

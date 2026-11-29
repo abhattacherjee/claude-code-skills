@@ -22,7 +22,7 @@ try:
     import cv2
 except ImportError:
     if not {"-h", "--help"} & set(sys.argv[1:]):
-        print("Missing: pip3 install opencv-python", file=sys.stderr)
+        print("Missing: opencv-python. Run install-deps.sh (it installs pinned versions after a yes)", file=sys.stderr)
         sys.exit(1)
     cv2 = None  # --help does not need it
 

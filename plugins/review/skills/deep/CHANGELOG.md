@@ -4,6 +4,12 @@ All notable changes to the **deep** skill (was `deep-review`) are documented her
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-11-28
+
+### Security
+
+- Step 1 finds the PR with `b=$(git branch --show-current); [ -n "$b" ] && gh pr list --head "$b"`, and the local audit file is written to `./<branch with / as ->.adversarial-review.md` by a command that works out the name itself. The model never types a branch name, which can hold `$(...)`, backticks or `;`. A detached HEAD is refused (#366).
+
 ## [1.6.0] - 2026-11-28
 
 ### Added
