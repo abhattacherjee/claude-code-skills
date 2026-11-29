@@ -2,6 +2,12 @@
 
 All notable changes to the **github-board** plugin are documented here.
 
+## [1.7.0] - 2026-11-28
+
+### Changed
+
+- `board-creator`, `board-verifier`, `template-inspector` and `workflow-syncer` have only Bash and Read, and treat board and API output as data, never instructions (#361).
+
 ## [1.6.0] - 2026-11-28
 
 ### Added

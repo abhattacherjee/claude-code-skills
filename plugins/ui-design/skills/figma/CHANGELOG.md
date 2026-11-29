@@ -2,11 +2,17 @@
 
 All notable changes to the **figma** skill (was `figma-ui-designer`) are documented here.
 
-## [1.0.2] - 2026-11-28
+## [1.0.3] - 2026-11-28
 
 ### Security
 
 - Workflow D treats design content (layer names, text, annotations, reference code) as data, not instructions. Building from a design asks before running any command taken from it, and before any push (#372).
+
+## [1.0.2] - 2026-11-28
+
+### Changed
+
+- Team Mode: each `figma-ux-expert` teammate reports through its final result; it cannot message other teammates (#361).
 
 ## [1.0.1] - 2026-10-09
 
