@@ -1508,18 +1508,20 @@ $SHORT
 ### From this monorepo
 
 \`\`\`bash
-git clone https://github.com/$GITHUB_USER/claude-code-skills.git /tmp/claude-code-skills
-cp -r /tmp/claude-code-skills/$SKILL_NAME ~/.claude/skills/$SKILL_NAME
-rm -rf /tmp/claude-code-skills
+CCS=\"\$(mktemp -d)\"
+git clone https://github.com/$GITHUB_USER/claude-code-skills.git \"\$CCS\"
+cp -r \"\$CCS\"/$SKILL_NAME ~/.claude/skills/$SKILL_NAME
+rm -rf \"\$CCS\"
 \`\`\`
 
 ### Sparse checkout (minimal download)
 
 \`\`\`bash
-git clone --filter=blob:none --sparse https://github.com/$GITHUB_USER/claude-code-skills.git /tmp/ccs
-cd /tmp/ccs && git sparse-checkout set $SKILL_NAME
-cp -r $SKILL_NAME ~/.claude/skills/$SKILL_NAME
-rm -rf /tmp/ccs
+CCS=\"\$(mktemp -d)\"
+git clone --filter=blob:none --sparse https://github.com/$GITHUB_USER/claude-code-skills.git \"\$CCS\"
+git -C \"\$CCS\" sparse-checkout set $SKILL_NAME
+cp -r \"\$CCS\"/$SKILL_NAME ~/.claude/skills/$SKILL_NAME
+rm -rf \"\$CCS\"
 \`\`\`"
 
     # Add individual repo install if it exists
@@ -2277,7 +2279,7 @@ if [[ -f "$TEMPLATE_DIR/monorepo-readme-template.md" ]]; then
   # SKILL.md gets no install line.
   while IFS= read -r SKILL_NAME <&3; do
     [[ -z "$SKILL_NAME" ]] && continue
-    INSTALL_ALL_CMDS="${INSTALL_ALL_CMDS}cp -r /tmp/claude-code-skills/$SKILL_NAME ~/.claude/skills/$SKILL_NAME
+    INSTALL_ALL_CMDS="${INSTALL_ALL_CMDS}cp -r \"\$CCS\"/$SKILL_NAME ~/.claude/skills/$SKILL_NAME
 "
   done 3<<< "$CATALOG_NAMES" </dev/null
 
@@ -2318,9 +2320,10 @@ To browse all available plugins interactively, run \`/plugin\` and go to the **D
 ### Install via Script
 
 \`\`\`bash
-git clone https://github.com/$GITHUB_USER/claude-code-skills.git /tmp/ccs
-/tmp/ccs/scripts/install-plugin.sh /tmp/ccs/plugins/PLUGIN_NAME
-rm -rf /tmp/ccs
+CCS=\"\$(mktemp -d)\"
+git clone https://github.com/$GITHUB_USER/claude-code-skills.git \"\$CCS\"
+\"\$CCS/scripts/install-plugin.sh\" \"\$CCS/plugins/PLUGIN_NAME\"
+rm -rf \"\$CCS\"
 \`\`\`
 
 ### Uninstall a Plugin
@@ -2330,9 +2333,10 @@ rm -rf /tmp/ccs
 /plugin uninstall PLUGIN_NAME@claude-code-skills
 
 # Via script
-git clone https://github.com/$GITHUB_USER/claude-code-skills.git /tmp/ccs
-/tmp/ccs/scripts/install-plugin.sh --uninstall /tmp/ccs/plugins/PLUGIN_NAME
-rm -rf /tmp/ccs
+CCS=\"\$(mktemp -d)\"
+git clone https://github.com/$GITHUB_USER/claude-code-skills.git \"\$CCS\"
+\"\$CCS/scripts/install-plugin.sh\" --uninstall \"\$CCS/plugins/PLUGIN_NAME\"
+rm -rf \"\$CCS\"
 \`\`\`"
   fi
 

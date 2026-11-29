@@ -48,9 +48,10 @@ To browse all available plugins interactively, run `/plugin` and go to the **Dis
 ### Install via Script
 
 ```bash
-git clone https://github.com/abhattacherjee/claude-code-skills.git /tmp/ccs
-/tmp/ccs/scripts/install-plugin.sh /tmp/ccs/plugins/PLUGIN_NAME
-rm -rf /tmp/ccs
+CCS="$(mktemp -d)"
+git clone https://github.com/abhattacherjee/claude-code-skills.git "$CCS"
+"$CCS/scripts/install-plugin.sh" "$CCS/plugins/PLUGIN_NAME"
+rm -rf "$CCS"
 ```
 
 ### Uninstall a Plugin
@@ -60,9 +61,10 @@ rm -rf /tmp/ccs
 /plugin uninstall PLUGIN_NAME@claude-code-skills
 
 # Via script
-git clone https://github.com/abhattacherjee/claude-code-skills.git /tmp/ccs
-/tmp/ccs/scripts/install-plugin.sh --uninstall /tmp/ccs/plugins/PLUGIN_NAME
-rm -rf /tmp/ccs
+CCS="$(mktemp -d)"
+git clone https://github.com/abhattacherjee/claude-code-skills.git "$CCS"
+"$CCS/scripts/install-plugin.sh" --uninstall "$CCS/plugins/PLUGIN_NAME"
+rm -rf "$CCS"
 ```
 
 ## Compatibility
