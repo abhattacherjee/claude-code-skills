@@ -677,6 +677,7 @@ abp claude-code-skills
 check "abp b: existing ruleset without --replace exits 0 and shows current vs proposed" 0 'current  required checks: required-checks \(app 15368\), validate-plugins \(app 15368\), validate-skills \(app 15368\)'
 printf '%s' "$OUT" | grep -qF 'proposed required checks: required-checks (app 15368), validate-plugins (app 15368), validate-skills (app 15368)' && printf '%s' "$OUT" | grep -q 'current  approvals:       0' \
   && printf '%s' "$OUT" | grep -q 'current  bypass:          RepositoryRole/pull_request' && printf '%s' "$OUT" | grep -q 'UNCHANGED' \
+  && printf '%s' "$OUT" | grep -q 'proposed approvals:       1$' && printf '%s' "$OUT" | grep -q 'proposed bypass:          RepositoryRole/always$' \
   && ok "abp b: output lists proposed checks, approvals and bypass modes" || bad "abp b: output lists proposed checks, approvals and bypass modes" "$OUT"
 calls_is "abp b: one GET of the ruleset" 'rulesets/42 method=GET' 1
 calls_is "abp b: no PUT" 'method=PUT' 0
