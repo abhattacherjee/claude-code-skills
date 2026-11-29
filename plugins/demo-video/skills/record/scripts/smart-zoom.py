@@ -466,7 +466,7 @@ EXAMPLES:
     out_w, out_h = map(int, args.resolution.split("x"))
     check_cursor_log(args.cursor_log)  # before opencv, so a bad log is reported either way
     if cv2 is None:
-        print("Missing dependencies: pip3 install opencv-python numpy", file=sys.stderr)
+        print("Missing dependencies: opencv-python numpy. Run install-deps.sh (it installs pinned versions after a yes)", file=sys.stderr)
         sys.exit(1)
 
     config = {

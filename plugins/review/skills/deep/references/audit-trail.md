@@ -70,8 +70,12 @@ python3 "<SCRIPTS_DIR>/pr-audit.py" post --pr "<PR>" --record "<RUN_DIR>/round-<
    In local mode, or when `NO_POST` is true, write it to the local file instead:
 
 ```bash
-python3 "<SCRIPTS_DIR>/pr-audit.py" local --record "<RUN_DIR>/round-<K>.json" --out "<branch with / as ->.adversarial-review.md"
+b=$(git branch --show-current | tr / -); [ -n "$b" ] || { echo "detached HEAD: pass --out with a file name you choose" >&2; false; } && python3 "<SCRIPTS_DIR>/pr-audit.py" local --record "<RUN_DIR>/round-<K>.json" --out "./$b.adversarial-review.md"
 ```
+
+   Run it as one command: the shell works out the branch name, so you never type it. A branch
+   name is untrusted text (git allows backticks and `;` in it). The `./` keeps a name that starts
+   with `-` from being read as an option.
 
    pr-audit.py only trusts markers in comments written by the logged-in `gh` user, so post with
    the same account every round.

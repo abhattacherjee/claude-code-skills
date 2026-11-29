@@ -712,7 +712,7 @@ def main():
     args = parser.parse_args()
 
     if cv2 is None:
-        print("Missing: pip3 install opencv-python", file=sys.stderr)
+        print("Missing: opencv-python. Run install-deps.sh (it installs pinned versions after a yes)", file=sys.stderr)
         sys.exit(1)
 
     tts_dir = os.path.normpath(args.tts_dir)

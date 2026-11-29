@@ -14,7 +14,15 @@ Arguments:
 Options:
   --name <name>         Project name (default: derived from directory name)
   --aspect <ratio>      Aspect ratio: 9:16, 16:9, or 1:1 (default: 9:16)
-  --skip-install        Skip npm install
+  --install             Also run npm install (ask the user first). Without it the
+                        files are written and nothing is installed. An existing
+                        project whose package.json has a direct dependency
+                        (dependencies, devDependencies, optionalDependencies,
+                        peerDependencies) with a version that is not an exact
+                        x.y.z is refused. Transitive packages are not checked.
+                        A project with a "workspaces" key is refused too: its member
+                        manifests are not checked.
+  --skip-install        The default; still accepted
   -h, --help            Show this help
 
 Examples:
@@ -29,7 +37,8 @@ EOF
 PROJECT_DIR=""
 PROJECT_NAME=""
 ASPECT="9:16"
-SKIP_INSTALL=false
+INSTALL=false
+SKIP_FLAG=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -42,12 +51,18 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --name) PROJECT_NAME="$2"; shift 2 ;;
     --aspect) ASPECT="$2"; shift 2 ;;
-    --skip-install) SKIP_INSTALL=true; shift ;;
+    --install) INSTALL=true; shift ;;
+    --skip-install) SKIP_FLAG=true; shift ;;
     -h|--help) usage 0 ;;
     -*) echo "Unknown option: $1" >&2; exit 2 ;;
     *) PROJECT_DIR="$1"; shift ;;
   esac
 done
+
+if $INSTALL && $SKIP_FLAG; then
+  echo "Use --install or --skip-install, not both" >&2
+  exit 2
+fi
 
 if [[ -z "$PROJECT_DIR" ]]; then
   echo "Error: project directory is required" >&2
@@ -73,10 +88,11 @@ echo "  Aspect: $ASPECT (${WIDTH}x${HEIGHT})"
 echo ""
 
 # npm install, in the current directory. A failed install fails the script.
+# package.json pins every direct dependency to an exact version.
 install_deps() {
   echo "Installing dependencies..."
   # Keep the output so a failed install is not hidden by the pipe to tail.
-  NPM_OUT=$(npm install 2>&1) || {
+  NPM_OUT=$(npm install --no-audit --no-fund 2>&1) || {
     printf '%s\n' "$NPM_OUT" | tail -n 5 >&2
     echo "Error: npm install failed in $PROJECT_DIR" >&2
     echo "Run this script again to retry the install." >&2
@@ -85,14 +101,103 @@ install_deps() {
   printf '%s\n' "$NPM_OUT" | tail -n 3
 }
 
-# An existing project keeps its files. The install still runs (unless --skip-install),
-# so a rerun after a failed install finishes it. npm install is quick when nothing changed.
+# Without --install: say what would be installed and how to install it after a yes.
+install_note() {
+  echo "Would install: the npm packages pinned in $PROJECT_DIR/package.json (npm install)"
+  echo "Ask the user, then run again with --install."
+}
+
+# floating_specs <package.json>: print "name@spec" for every direct dependency (dependencies,
+# devDependencies, optionalDependencies, peerDependencies) whose version is not an exact x.y.z
+# (latest, ^1.2.3, ~1.2.3, a range, a tag, a URL). It does not look at transitive packages, which
+# the lockfile governs. Fails when the file cannot be read or parsed, or a block is not an object,
+# so a manifest that cannot be checked is never called pinned.
+floating_specs() {
+  node -e '
+const fs = require("fs");
+let pkg;
+try { pkg = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); } catch (e) { process.exit(2); }
+if (pkg === null || typeof pkg !== "object") process.exit(2);
+for (const key of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
+  const deps = pkg[key];
+  if (deps === undefined) continue;
+  if (deps === null || typeof deps !== "object" || Array.isArray(deps)) process.exit(2);
+  for (const [name, spec] of Object.entries(deps)) {
+    if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(String(spec))) console.log(name + "@" + spec);
+  }
+}
+' -- "$1"
+}
+
+# has_workspaces <package.json>: succeeds when the manifest has a "workspaces" key. Such a root
+# installs its member packages too, and their manifests are not checked here.
+has_workspaces() {
+  node -e '
+const fs = require("fs");
+const pkg = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+process.exit(pkg !== null && typeof pkg === "object" && Object.prototype.hasOwnProperty.call(pkg, "workspaces") ? 0 : 1);
+' -- "$1"
+}
+WORKSPACES_MSG="this project uses npm workspaces; its member manifests are not checked. Pin them and run npm install yourself."
+
+# An existing project keeps its files. With --install the install still runs, so a rerun
+# after a failed install finishes it. npm install is quick when nothing changed.
 if [[ -d "$PROJECT_DIR" ]] && [[ -f "$PROJECT_DIR/remotion.config.ts" ]]; then
   echo "Remotion project already exists at $PROJECT_DIR"
   echo "Skipping scaffold — using existing project."
-  if ! $SKIP_INSTALL; then
+  # An old scaffold may hold floating versions (latest, ^x.y.z). Check before anything installs.
+  CHECK_WHY=""
+  FLOATING=""
+  if ! command -v node >/dev/null 2>&1; then
+    CHECK_WHY="node is not installed"
+  elif ! FLOATING="$(floating_specs "$PROJECT_DIR/package.json" 2>/dev/null)"; then
+    CHECK_WHY="$PROJECT_DIR/package.json could not be read as JSON"
+  fi
+  WORKSPACES=false
+  if [[ -z "$CHECK_WHY" ]] && has_workspaces "$PROJECT_DIR/package.json" 2>/dev/null; then
+    WORKSPACES=true
+  fi
+  if $INSTALL; then
+    if [[ -n "$CHECK_WHY" ]]; then
+      echo "Error: cannot check that the dependency versions are exact ($CHECK_WHY). Nothing was installed." >&2
+      exit 1
+    fi
+    if $WORKSPACES; then
+      echo "Error: $WORKSPACES_MSG Nothing was installed." >&2
+      exit 1
+    fi
+    if [[ -n "$FLOATING" ]]; then
+      echo "Error: these dependencies in $PROJECT_DIR/package.json float (they are not an exact x.y.z version), so npm install would fetch whatever is newest. Nothing was installed:" >&2
+      printf '%s\n' "$FLOATING" | sed 's/^/  /' >&2
+      echo "Set each to an exact version in package.json, then run again with --install." >&2
+      case "$FLOATING" in
+        *lucide-react@*) echo "For an old scaffold: \"lucide-react\": \"1.72.0\"" >&2 ;;
+      esac
+      exit 1
+    fi
     cd "$PROJECT_DIR"
     install_deps
+  elif [[ -n "$CHECK_WHY" ]]; then
+    echo "Would install: the npm packages in $PROJECT_DIR/package.json (npm install)"
+    echo "Note: the versions were not checked ($CHECK_WHY)."
+    echo "Ask the user, then run again with --install."
+  elif $WORKSPACES; then
+    echo "Would install: nothing. --install refuses this project."
+    echo "Note: $WORKSPACES_MSG"
+    if [[ -n "$FLOATING" ]]; then
+      echo "Note: these root dependencies also float (they are not an exact x.y.z version):"
+      printf '%s\n' "$FLOATING" | sed 's/^/  /'
+    fi
+  elif [[ -n "$FLOATING" ]]; then
+    echo "Would install: the npm packages in $PROJECT_DIR/package.json (npm install)"
+    echo "Note: these dependencies float (they are not an exact x.y.z version), so --install would refuse them until each is set to an exact version:"
+    printf '%s\n' "$FLOATING" | sed 's/^/  /'
+    case "$FLOATING" in
+      *lucide-react@*) echo "For an old scaffold: \"lucide-react\": \"1.72.0\"" ;;
+    esac
+    echo "Ask the user, then run again with --install."
+  else
+    install_note
   fi
   exit 0
 fi
@@ -124,7 +229,7 @@ cat > package.json <<PJSON
   "dependencies": {
     "@remotion/cli": "4.0.435",
     "@remotion/tailwind-v4": "4.0.435",
-    "lucide-react": "latest",
+    "lucide-react": "1.72.0",
     "react": "19.2.3",
     "react-dom": "19.2.3",
     "remotion": "4.0.435",
@@ -249,8 +354,11 @@ export const MyComposition: React.FC = () => {
 COMP
 
 # Install dependencies
-if ! $SKIP_INSTALL; then
+if $INSTALL; then
   install_deps
+else
+  echo ""
+  install_note
 fi
 
 echo ""

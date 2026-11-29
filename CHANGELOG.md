@@ -7,10 +7,14 @@ Format: Monorepo-level events only. For per-skill change details, see `plugins/<
 
 ## [Unreleased]
 
+### Added
+
+- **Skills pass untrusted text to the shell by file, and installs are pinned and asked for (#366, #371).** review:deep works out branch names in the shell; context:shield takes `--summary-file`/`--reason-file`; demo-video's curator returns a URL that the new `fetch-music.sh` checks against an allow-list, and its narrator runs `generate-voiceover.sh`. demo-video pins every package and installs nothing without `--install`; figma serves with `python3 -m http.server` on 127.0.0.1. review 1.7.0, context 1.4.0, demo-video 1.2.0, ui-design 1.1.2.
+
 ### Security
 
 - **skill-kit 1.4.0: publish refuses sources outside its allowed roots and symlinks in what it copies; `--init` needs `--public` and a clean secret scan (#370).** `prepare-plugin.sh` and `sync-monorepo.sh` stop with exit 1, before writing, on a skill, command, agent or hooks source outside the manifest dir, `$SKILLS_HOME`, `$MONOREPO_DIR`, `~/.claude/commands` and `~/.claude/agents`, and on any symlink in what they copy or under `plugins/`. `.env*`, `*.pem`, `*.key`, `__pycache__`, `*.pyc` and `node_modules` are left out. Typed skill names and GitHub users in `sync-individual-repos.sh` and `prepare-skill-repo.sh` are limited to letters, digits, `.`, `_` and `-`. `sync-monorepo.sh --init` needs `--public` and stops on a likely secret in the first commit, with no override.
-- **skill-kit 1.4.0, dev-flow 1.2.0, demo-video 1.2.0: small hardening (#379).** `install-plugin.sh` replaces or removes only skills it installed (a receipt per skill; `--force` replaces; skills installed before receipts existed are skipped on install until `--force`). `release-monorepo.sh` pushes `main` and the new tag only. `dev-flow:worktree create` installs dependencies only with the new `--install` flag. demo-video writes verifier frames under the analysis directory, the scaffold ships a `.gitignore`, and `record` tells you the whole screen is captured.
+- **skill-kit 1.4.0, dev-flow 1.2.0, demo-video 1.3.0: small hardening (#379).** `install-plugin.sh` replaces or removes only skills it installed (a receipt per skill; `--force` replaces; skills installed before receipts existed are skipped on install until `--force`). `release-monorepo.sh` pushes `main` and the new tag only. `dev-flow:worktree create` installs dependencies only with the new `--install` flag. demo-video writes verifier frames under the analysis directory, the scaffold ships a `.gitignore`, and `record` tells you the whole screen is captured.
 - **github-board: small hardening items (#378).** prune-branches deletes a finished hotfix or release branch only when a merged PR from this repo has its exact tip. Config and cache files are written mode 600. A PR body full of unclosed `<!--` no longer takes seconds to read. `gh api` gets ids with `-f`, and every `-F` value is checked as a number first. github-board 1.8.1.
 
 ## [4.5.0] - 2026-11-28

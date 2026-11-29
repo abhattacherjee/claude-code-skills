@@ -1,7 +1,7 @@
 # demo-video
 
 <!-- plugin-meta:start -->
-**Version:** 1.2.0 · **2** skills · **9** agents · **0** commands
+**Version:** 1.3.0 · **2** skills · **9** agents · **0** commands
 <!-- plugin-meta:end -->
 
 Demo videos in one install: **2** skills and **9** agents. `record` turns a macOS screen recording into a narrated demo. `produce` builds a narrated product video in code with Remotion. Version 1.0.0 | **License:** MIT
@@ -168,7 +168,7 @@ Reference specific clips by number in your feedback: *"Audio #14 doesn't match t
 /demo-video:record
 ```
 
-Then tell Claude: "process my recording into a demo video". The skill installs the dependencies and runs the scripts for you. To record, it runs `record.sh` (press Ctrl+C to stop).
+Then tell Claude: "process my recording into a demo video". The skill checks the dependencies, asks before it installs any (at pinned versions), and runs the scripts for you. To record, it runs `record.sh` (press Ctrl+C to stop).
 
 ### Scripts
 
@@ -186,16 +186,17 @@ The skill runs them through `${CLAUDE_SKILL_DIR}`, so they work from your projec
 | `render-timeline.py` | Render video from the timeline with zoom effects |
 | `mix-audio.py` | Mix TTS segments into the rendered video |
 | `smart-zoom.py` | Legacy heuristic zoom modes (focus/click/velocity) |
-| `install-deps.sh` | Install ffmpeg, pyobjc, opencv, numpy |
+| `install-deps.sh` | Check ffmpeg, pyobjc, opencv, numpy; with `--install`, install pinned versions |
 
 ### Dependencies
 
 | Dependency | Install | Purpose |
 |---|---|---|
-| ffmpeg | `brew install ffmpeg` | Screen capture + video encoding |
-| opencv-python | `pip3 install opencv-python` | Frame extraction + processing |
-| pyobjc-framework-Quartz | `pip3 install pyobjc-framework-Quartz` | Cursor + window tracking |
-| numpy | (with opencv) | Array operations |
+| python3 | 3.12 or newer | Runs the scripts; the pinned packages need it |
+| ffmpeg | `install-deps.sh` (Homebrew, asks first) | Screen capture + video encoding |
+| opencv-python | `install-deps.sh` (`==4.14.0.94`, asks first) | Frame extraction + processing |
+| pyobjc-framework-Quartz | `install-deps.sh` (`==13.0`, asks first) | Cursor + window tracking |
+| numpy | `install-deps.sh` (`==2.5.4`, asks first) | Array operations |
 | OPENAI_API_KEY | `export OPENAI_API_KEY=sk-...` | Narration through OpenAI TTS (nova recommended); `record` has no macOS voice |
 
 macOS only. Requires Screen Recording permission for Terminal. Click tracking requires Accessibility permission.

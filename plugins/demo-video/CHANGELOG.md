@@ -2,15 +2,22 @@
 
 All notable changes to the **demo-video** plugin are documented here.
 
-## [1.2.0] - 2026-11-28
+## [1.3.0] - 2026-11-28
 
 ### Security
 
-- `record` and `produce` 1.2.0 (#379):
+- `record` and `produce` 1.3.0 (#379):
   - The Zoom QA Verifier writes its frames under the analysis directory it is given, not the current directory.
   - The scaffold from `produce` writes a `.gitignore` (`node_modules/`, `out/`, `public/screenshots/`, `public/audio/`, `.env*`) and keeps any entries already there.
   - The scaffold stops with an error when `.gitignore` is a symlink, instead of writing through it.
   - `record` tells you, before recording, that the whole screen is captured and that an AI model later reads the frames.
+
+## [1.2.0] - 2026-11-28
+
+### Security
+
+- `produce` 1.2.0: the music curator returns a `downloadUrl` instead of a shell command, and the new `fetch-music.sh` downloads it only from `assets.mixkit.co`, `cdn.pixabay.com`, `freemusicarchive.org` or `files.freemusicarchive.org`. The narrator writes narration to a JSON file and runs `generate-voiceover.sh` (#366).
+- `produce` 1.2.0 and `record` 1.2.0: every package is pinned (`lucide-react` 1.72.0, `playwright` 1.65.1, `openai` 7.57.0, `pyobjc-framework-Quartz` 13.0, `opencv-python` 4.14.0.94, `numpy` 2.5.4), and nothing installs without `--install`. Without it the scripts print what they would install and exit 3 (`scaffold-project.sh` writes its files and exits 0). `record` now needs Python 3.12 or newer, and when anything Python is missing `install-deps.sh --install` installs the whole pinned set, listing each version it will change first (#371).
 
 ## [1.1.0] - 2026-11-28
 

@@ -12,13 +12,13 @@
       "name": "context",
       "source": "./plugins/context",
       "description": "Two skills for working with large content and past sessions, plus the agents they use. context:shield keeps the context window from overflowing by delegating token-heavy reads (URLs, Figma frames, wiki pages, code directories) to isolated sub-agents that return short summaries, and hands multi-batch work to ralph-loop. context:search finds past Claude Code conversations by topic, date, branch or project, shows them verbatim, and can summarize them.",
-      "version": "1.3.0"
+      "version": "1.4.0"
     },
     {
       "name": "demo-video",
       "source": "./plugins/demo-video",
       "description": "Record and produce demo videos. demo-video:record turns a macOS screen recording into a narrated demo with AI-written zoom scripts and voiceover. demo-video:produce builds a narrated product video in code with Remotion, from real app screenshots, TTS voiceover and background music. Ships the nine agents they use.",
-      "version": "1.2.0"
+      "version": "1.3.0"
     },
     {
       "name": "dev-flow",
@@ -36,7 +36,7 @@
       "name": "review",
       "source": "./plugins/review",
       "description": "Two review skills in one plugin. review:deep is a two-phase convergence harness: iterative multi-reviewer fix and re-review until a round finds nothing actionable, then a multi-round cross-examination with an opposing model (Codex, else Gemini). review:adversarial is the single-pass version: Claude and the opposing model find issues independently, cross-examine each other, and only findings the other side confirms are reported. Both save an audit trail on the PR (or a local file with no PR) and degrade loudly to Claude-only when no adversary is available.",
-      "version": "1.6.0"
+      "version": "1.7.0"
     },
     {
       "name": "skill-kit",
@@ -60,7 +60,7 @@
       "name": "ui-design",
       "source": "./plugins/ui-design",
       "description": "Interactive Figma UI design, with the UX-expert agent it uses. ui-design:figma brainstorms with you, tracks progress, builds Figma-native mockups through the Figma MCP, and extracts existing Figma designs as input for specs, plans and code. It starts the figma-ux-expert agent (ui-design:figma-ux-expert) to research real-world references before it proposes design directions.",
-      "version": "1.1.1"
+      "version": "1.1.2"
     }
   ]
 }

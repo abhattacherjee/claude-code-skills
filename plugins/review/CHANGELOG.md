@@ -4,6 +4,12 @@ All notable changes to the **review** plugin are documented here.
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-11-28
+
+### Security
+
+- `deep` 1.6.1: the `gh pr list --head` and `pr-audit.py local --out` commands work out the branch name in the shell, so the model never types it into a command. A branch name may hold `$(...)`, backticks or `;`. A detached HEAD is refused (#366).
+
 ## [1.6.0] - 2026-11-28
 
 ### Changed

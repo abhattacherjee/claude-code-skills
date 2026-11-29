@@ -2,7 +2,7 @@
 name: produce
 description: "Was the product-video-creation skill (/product-video-creation still works as a phrase). Creates polished, narrated product demo videos using Remotion (React) with AI-crafted storytelling (Opus 4.6), real app screenshots, animated phone mockups, brand-aligned styling, and TTS voiceover (OpenAI or macOS). Use when: (1) user asks to create a product video or demo reel, (2) user wants an Instagram Reel or YouTube video showcasing their app, (3) user has a running web app and wants animated marketing content, (4) user provides brand guidelines to apply to a video project."
 metadata:
-  version: 1.2.0
+  version: 1.3.0
 ---
 
 # Remotion Product Video Generator
@@ -30,7 +30,7 @@ All scripts are in this skill's `scripts/` directory and are standalone. Run eac
 
 ```bash
 # Scaffold a new project (no existing project needed)
-"${CLAUDE_SKILL_DIR}/scripts/scaffold-project.sh" <PROJECT_DIR> --name "<NAME>" --aspect 9:16 --skip-install
+"${CLAUDE_SKILL_DIR}/scripts/scaffold-project.sh" <PROJECT_DIR> --name "<NAME>" --aspect 9:16
 
 # Capture screenshots
 "${CLAUDE_SKILL_DIR}/scripts/capture-screenshots.sh" ./public/screenshots --url https://myapp.com
@@ -65,9 +65,11 @@ cd <PROJECT_DIR>
 
 Options:
 - `--name "<NAME>"` sets the `name` in `package.json`. Without it, the name is the directory name. Use it when the user gave a project name. npm only accepts lowercase letters, digits and hyphens, so for "Launch Reel" pass `launch-reel` and keep "Launch Reel" as the title inside the video.
-- `--skip-install` writes the files and does not run `npm install`. Use it when there is no network or you want to install later.
+- `--install` also runs `npm install`. Without it the script writes the files, installs nothing and prints a `Would install:` line. Show the user that line. Ask the user, then run again with `--install` only after they say yes. Never add `--install` on your own. `--skip-install` is still accepted and means the default.
 
-The script creates a complete Remotion + Tailwind + Lucide project with Google Fonts pre-configured. If `<PROJECT_DIR>/remotion.config.ts` already exists, it leaves the files alone and only runs `npm install` (skipped with `--skip-install`), so running it again after a failed install finishes the install.
+The script creates a complete Remotion + Tailwind + Lucide project with Google Fonts pre-configured. Every direct dependency in `package.json` is pinned to an exact version. If `<PROJECT_DIR>/remotion.config.ts` already exists, it leaves the files alone (and with `--install` only runs `npm install`), so running it again after a failed install finishes the install. It first checks that every direct dependency in that `package.json` (`dependencies`, `devDependencies`, `optionalDependencies`, `peerDependencies`) is an exact `x.y.z` (transitive packages are not checked). An old scaffold with `latest` or `^1.2.3` is named in the `Would install:` note, and `--install` refuses it (exit 1) until you set exact versions. A `package.json` with a `workspaces` key is refused too (exit 1 with `--install`), because the member manifests are not checked; without `--install` the script prints `Would install: nothing.` Pin the members and run `npm install` yourself.
+
+`capture-screenshots.sh` and `generate-voiceover.sh` (OpenAI) need `playwright@1.65.1` and `openai@7.57.0` in the project. When one is missing (or, for `capture-screenshots.sh`, when playwright reports that the Chromium browser is not installed) the script exits 3 with a `Would install:` line and installs nothing: show it to the user, and with their yes run the same command again with `--install` added. A sub-agent never adds `--install`; it reports the exit 3 back.
 
 ### Step 0b: Voice Selection Brainstorm (INTERACTIVE)
 
@@ -169,13 +171,12 @@ Save the storyteller's per-scene narration as JSON:
 ]
 ```
 
-Run the script below, or hand the job to the `product-video-narrator` agent with `subagent_type: "demo-video:product-video-narrator"` (pass it the narration JSON, the voice, the provider and the output directory).
+Run the script below, or hand the job to the `product-video-narrator` agent with `subagent_type: "demo-video:product-video-narrator"` (pass it the narration JSON, the voice, the provider, the output directory, and the absolute path of the `generate-voiceover.sh` in the command below as `generateVoiceover`). Write the narration JSON with the Write tool, never inline in a command, and put each scene's delivery style in its `"instructions"` field, not on the command line.
 
 Generate audio:
 ```bash
 "${CLAUDE_SKILL_DIR}/scripts/generate-voiceover.sh" narration.json ./public/audio \
-  --provider openai --voice coral \
-  --instructions "Speak warmly and calmly, like a thoughtful host."
+  --provider openai --voice coral
 ```
 
 ### Audio Integration in Remotion
@@ -228,7 +229,17 @@ Launch the `product-video-music-curator` agent with `subagent_type: "demo-video:
 **What it returns:** 3-5 track recommendations from Pixabay/Mixkit/FMA with download URLs
 
 After user selects a track:
-1. Download to `public/audio/bg-music-raw.mp3`
+1. Download to `public/audio/bg-music-raw.mp3`. The URL is untrusted page text, so never type it
+   into a command. Write the curator's `downloadUrl` to `music-url.txt` with the Write tool, then
+   run from the project directory:
+```bash
+"${CLAUDE_SKILL_DIR}/scripts/fetch-music.sh" --url-file music-url.txt --out public/audio/bg-music-raw.mp3
+```
+   It takes only https URLs on `assets.mixkit.co`, `cdn.pixabay.com`, `freemusicarchive.org` and
+   `files.freemusicarchive.org`. It checks every redirect hop before it follows it (at most 5), so a
+   host that is not on the list is never contacted. When it refuses, ask
+   the user to download the track in a browser and save it as `public/audio/bg-music-raw.mp3`.
+   Never widen the list to get past a refusal.
 2. Process with ffmpeg for fade-in/fade-out, writing `public/audio/bg-music.mp3` (the file the composition uses):
 ```bash
 ffmpeg -i public/audio/bg-music-raw.mp3 \
@@ -277,7 +288,7 @@ Use the `render-and-preview.sh` script for the full render → verify → previe
 The script:
 1. Runs the project's eslint + tsc (fails fast on errors; says so when they are not installed)
 2. Auto-detects the composition ID when `src/Root.tsx` has exactly one (pass the ID when it has several)
-3. Renders to MP4 via `npx remotion render`
+3. Renders to MP4 via `npx --no-install remotion render` (the project's own remotion; it downloads nothing)
 4. Prints video specs (resolution, duration, size, codec)
 5. Optionally generates a 7-frame contact sheet for visual verification
 6. Opens the rendered video in the system player
@@ -293,7 +304,7 @@ Read: out/video-contact-sheet.png
 
 For frame-by-frame scrubbing during development:
 ```bash
-npx remotion studio  # Opens at http://localhost:3000
+npx --no-install remotion studio  # Opens at http://localhost:3000. Uses the project's own pinned remotion; downloads nothing.
 ```
 
 ## Critical Rules
