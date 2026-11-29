@@ -218,6 +218,22 @@ assert_line_present() {
     fi
 }
 
+# assert_ccs_per_clone <description> <text>: every `git clone ... "$CCS"` line in a
+# generated README has its own CCS="$(mktemp -d)" line, so one block cannot lose the
+# assignment while another keeps it. A clone into a fixed target (no "$CCS") is not
+# counted. Needs at least one block.
+assert_ccs_per_clone() {
+    local description="$1" text="$2" ccs clone
+    ccs="$(grep -cxF 'CCS="$(mktemp -d)"' <<< "$text" || true)"
+    clone="$(grep -cE '^git clone .*"\$CCS"$' <<< "$text" || true)"
+    if [[ "$ccs" -ge 1 && "$ccs" == "$clone" ]]; then
+        echo "PASS: $description"
+    else
+        echo "FAIL: $description (CCS=\"\$(mktemp -d)\" lines: $ccs, git clone into \"\$CCS\" lines: $clone)"
+        FAIL_COUNT=$((FAIL_COUNT + 1))
+    fi
+}
+
 assert_line_absent() {
     local description="$1" needle="$2" haystack="$3"
     if grep -qxF -- "$needle" <<< "$haystack"; then
@@ -3542,11 +3558,13 @@ assert_line_absent "…nor the broken second-word-only fragment" \
 # fixed /tmp path may remain. ---
 assert_line_present "the root README carries the literal CCS=\"\$(mktemp -d)\" line, not an expanded path (#376)" \
     'CCS="$(mktemp -d)"' "$SPACE_README"
+assert_ccs_per_clone "…and every git clone block in the root README has its own CCS assignment (#376)" "$SPACE_README"
 assert_not_contains "…and the root README names no fixed /tmp/ccs" "/tmp/ccs" "$SPACE_README"
 assert_not_contains "…nor a fixed /tmp/claude-code-skills" "/tmp/claude-code-skills" "$SPACE_README"
 SPACE_SKILL_README="$(cat "$MONOREPO_SPACE_FIXTURE/my skill/README.md" 2>/dev/null || true)"
 assert_line_present "the generated per-skill README carries the literal CCS=\"\$(mktemp -d)\" line (#376)" \
     'CCS="$(mktemp -d)"' "$SPACE_SKILL_README"
+assert_ccs_per_clone "…and every git clone block in the per-skill README has its own CCS assignment (#376)" "$SPACE_SKILL_README"
 assert_not_contains "…and names no fixed /tmp path" "/tmp/" "$SPACE_SKILL_README"
 
 # --- Assertion: CHANGELOG skill inventory (site 5/5). Also independent of
@@ -5560,6 +5578,7 @@ run_prepare dblspace-plugin "$SCRATCH_DIR/scalar-dblspace.stdout" \
 SCALAR_DBLSPACE_README="$(cat "$PREPARE_OUT_DIR/dblspace-plugin/README.md" 2>/dev/null || true)"
 assert_line_present "the generated plugin README carries the literal CCS=\"\$(mktemp -d)\" line (#376)" \
     'CCS="$(mktemp -d)"' "$SCALAR_DBLSPACE_README"
+assert_ccs_per_clone "…and every git clone block in the plugin README (install and uninstall) has its own CCS assignment (#376)" "$SCALAR_DBLSPACE_README"
 assert_not_contains "…and names no fixed /tmp/ccs" "/tmp/ccs" "$SCALAR_DBLSPACE_README"
 
 SCALAR_DBLESC_RC=0

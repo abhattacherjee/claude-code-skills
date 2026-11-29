@@ -44,12 +44,15 @@ Applies a 'main-protection' GitHub ruleset to skill repos to enforce a PR-based 
 
 A repo with no 'main-protection' ruleset gets one created. A repo that already has
 one is NOT changed: the script prints the current and the proposed settings side by
-side. Pass --replace to overwrite the whole existing ruleset with the proposed one
-(approvals, bypass and checks all come from the proposal, not from the live ruleset).
+side. Pass --replace to overwrite the existing ruleset. Approvals, bypass and the
+other rules come from the proposal. The required checks are the live checks (kept
+whole, with their app binding, shown as 'name (app N)') plus any proposed check the
+live ruleset lacks. A live check is never dropped. Only the repo's own rulesets
+count; rulesets inherited from an organization are ignored.
 
 Options:
   --all                Apply to all 7 repos
-  --replace            Overwrite an existing 'main-protection' ruleset
+  --replace            Overwrite an existing 'main-protection' ruleset (keeps its live checks)
   --dry-run            Show what would be done without writing (also with --replace)
   --github-user NAME   GitHub username (default: auto-detect via gh api)
   -h, --help           Show this help
@@ -164,9 +167,24 @@ build_ruleset_json() {
   }'
 }
 
-# Summaries of a ruleset JSON (live or proposed). Contexts compare by name only:
-# live entries also carry integration_id.
-rs_contexts()  { jq -r '[.rules[]? | select(.type == "required_status_checks") | .parameters.required_status_checks[]?.context] | sort | join(", ")' <<<"$1"; }
+# Merge the live ruleset's required checks into the proposal (used by --replace).
+# The result lists every live entry as it is (context and integration_id kept), then
+# each proposed context that is not already there by name (it carries only context).
+# Approvals, bypass and the other rules stay as the proposal has them.
+merge_live_checks() {
+  local proposed="$1" existing="$2"
+  jq -n --argjson p "$proposed" --argjson e "$existing" '
+    [$e.rules[]? | select(.type == "required_status_checks") | .parameters.required_status_checks[]?] as $live
+    | [$p.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[]] as $prop
+    | ($live | map(.context)) as $names
+    | ($live + ($prop | map(select(.context as $c | $names | index($c) | not)))) as $merged
+    | $p | .rules |= map(if .type == "required_status_checks"
+                          then .parameters.required_status_checks = $merged else . end)'
+}
+
+# Summaries of a ruleset JSON (live or proposed). A check with an integration_id
+# shows as 'name (app N)'.
+rs_contexts()  { jq -r '[.rules[]? | select(.type == "required_status_checks") | .parameters.required_status_checks[]? | if .integration_id != null then "\(.context) (app \(.integration_id))" else .context end] | sort | join(", ")' <<<"$1"; }
 rs_approvals() { jq -r '[.rules[]? | select(.type == "pull_request") | .parameters.required_approving_review_count] | map(tostring) | join(", ")' <<<"$1"; }
 rs_bypass()    { jq -r '[.bypass_actors[]? | "\(.actor_type)/\(.bypass_mode)"] | sort | join(", ")' <<<"$1"; }
 
@@ -232,13 +250,14 @@ apply_to_repo() {
     return 0
   fi
 
-  # List existing rulesets. A failed call is an error, never "none".
-  if ! list=$(gh api "repos/$full_repo/rulesets?per_page=100" 2>"$GH_ERR"); then
+  # List the repo's own rulesets (includes_parents=false); the source_type filter
+  # below also drops any inherited one. A failed call is an error, never "none".
+  if ! list=$(gh api "repos/$full_repo/rulesets?per_page=100&includes_parents=false" 2>"$GH_ERR"); then
     cat "$GH_ERR" >&2
     echo "  ERROR: could not list rulesets for $full_repo" >&2
     return 1
   fi
-  if ! count=$(jq -r '[.[] | select(.name == "main-protection")] | length' <<<"$list" 2>/dev/null) \
+  if ! count=$(jq -r '[.[] | select(.name == "main-protection" and .source_type == "Repository")] | length' <<<"$list" 2>/dev/null) \
      || ! [[ "$count" =~ ^[0-9]+$ ]]; then
     echo "  ERROR: unexpected ruleset list for $full_repo: $list" >&2
     return 1
@@ -270,7 +289,7 @@ apply_to_repo() {
   fi
 
   # The ruleset exists. Show it next to the proposal; change it only with --replace.
-  rid=$(jq -r '.[] | select(.name == "main-protection") | .id' <<<"$list")
+  rid=$(jq -r '.[] | select(.name == "main-protection" and .source_type == "Repository") | .id' <<<"$list")
   if ! [[ "$rid" =~ ^[0-9]+$ ]]; then
     echo "  ERROR: unexpected ruleset id for $full_repo: $rid" >&2
     return 1
@@ -285,16 +304,22 @@ apply_to_repo() {
     return 1
   fi
 
+  # What --replace would write: the proposal with the live checks merged in.
+  if ! proposed=$(merge_live_checks "$proposed" "$existing"); then
+    echo "  ERROR: could not merge the live checks of ruleset $rid of $full_repo. Nothing written." >&2
+    return 1
+  fi
+
   echo "  EXISTS: 'main-protection' ruleset (id: $rid)"
   show_ruleset "current " "$existing"
   show_ruleset "proposed" "$proposed"
 
   if ! $REPLACE; then
-    echo "  UNCHANGED: re-run with --replace to overwrite the whole ruleset with the proposed one"
+    echo "  UNCHANGED: re-run with --replace to write the proposed ruleset (live checks kept, proposed checks added)"
   elif $DRY_RUN; then
-    echo "  WOULD REPLACE: the whole ruleset (checks, approvals, bypass, everything) would be overwritten"
+    echo "  WOULD REPLACE: the ruleset would be overwritten; approvals and bypass from the proposal, checks as listed above (live checks kept)"
   else
-    echo "  REPLACING: this overwrites the whole ruleset (checks, approvals, bypass, everything)"
+    echo "  REPLACING: this overwrites the whole ruleset; approvals and bypass come from the proposal, checks are the live ones plus the proposed ones"
     write_ruleset PUT "repos/$full_repo/rulesets/$rid" updated "$proposed" || return 1
   fi
 

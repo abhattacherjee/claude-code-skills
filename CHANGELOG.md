@@ -21,7 +21,7 @@ Format: Monorepo-level events only. For per-skill change details, see `plugins/<
 
 ### Security
 
-- **skill-kit 1.4.1: the workflow templates and `apply-branch-protection.sh` are safer, and printed install snippets use a private temp directory (#374, #376).** The templates grant `contents: read`, pin checkout by SHA and do not persist credentials. `apply-branch-protection.sh` requires the checks each layout reports, never changes an existing ruleset without `--replace`, exits non-zero when a `gh` call fails, and skips archived repos. Install and uninstall snippets clone into `mktemp -d`, not `/tmp/ccs`.
+- **skill-kit 1.4.1: the workflow templates and `apply-branch-protection.sh` are safer, and printed install snippets use a private temp directory (#374, #376).** The templates grant `contents: read`, pin checkout by SHA and do not persist credentials. `apply-branch-protection.sh` requires the checks each layout reports, never changes an existing ruleset without `--replace`, exits non-zero when a `gh` call fails, and skips archived repos. `--replace` keeps the live required checks and their app binding, adds the proposed ones, and takes approvals and bypass from the proposal. Rulesets inherited from an organization are ignored. Install and uninstall snippets clone into `mktemp -d`, not `/tmp/ccs`.
 - **github-board 1.8.2: promote-shipped keeps its temp files in a private run directory (#376).** It no longer writes fixed `/tmp/release-board-*.json` names.
 - **ui-design 1.1.3: figma Workflow C writes `tokens.html` into a `mktemp -d` directory (#376).** It no longer uses `/tmp/tokens.html`.
 - **CI installs pytest from a hash-pinned requirements file, and docs no longer carry home paths (#374, #375).**

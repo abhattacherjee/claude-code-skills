@@ -262,32 +262,112 @@ checkout_refs() {
 
 CHECKOUT_SHA=$(checkout_refs "$REPO_ROOT/.github/workflows/validate-skill.yml")
 SHA_PATTERN='[[:xdigit:]]{40}'
-USES_PATTERN='^[[:space:]]*(-[[:space:]]+)?uses:'
-PIN_PATTERN="@${SHA_PATTERN} # v[0-9]+(\.[0-9]+)*$"
+# Any line that sets a `uses` key: block style, a quoted key ("uses": or 'uses':),
+# or flow style (- {uses: x@v4} / { uses: ... }). Comment lines are skipped.
+QUOTE="[\"']"
+USES_KEY_PATTERN="(^|[-{,[:space:]])${QUOTE}?uses${QUOTE}?[[:space:]]*:"
+# The only accepted form: a plain block-style key, a full-SHA pin and a version comment.
+PINNED_USES_PATTERN="^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]+[^[:space:]@]+@${SHA_PATTERN} # v[0-9]+(\.[0-9]+)*$"
 if [[ ! "$CHECKOUT_SHA" =~ ^${SHA_PATTERN}$ ]]; then
   bad ".github/workflows/validate-skill.yml uses one full-SHA checkout pin" "found [$CHECKOUT_SHA]"
 fi
 
-for LABEL in plugins/skill-kit/skills/publish/references/workflow-{individual,monorepo}.yml; do
-  WF="$REPO_ROOT/$LABEL"
-  LINE_NUMBER=0
-  PINS_OK=true
-  while IFS= read -r LINE || [[ -n "$LINE" ]]; do
-    LINE_NUMBER=$((LINE_NUMBER + 1))
-    if [[ "$LINE" =~ $USES_PATTERN && ! "$LINE" =~ $PIN_PATTERN ]]; then
-      bad "$LABEL:$LINE_NUMBER must use a full-SHA pin and version comment" "$LINE"
-      PINS_OK=false
+# uses_scan <file>: line 1 is the number of `uses` lines, line 2 lists each one
+# that is not a plain full-SHA pin as "<line number>: <text>".
+uses_scan() {
+  local line n=0 total=0 problems=""
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    n=$((n + 1))
+    [[ "$line" =~ ^[[:space:]]*# ]] && continue
+    if [[ "$line" =~ $USES_KEY_PATTERN ]]; then
+      total=$((total + 1))
+      [[ "$line" =~ $PINNED_USES_PATTERN ]] || problems+="${problems:+; }$n: $line"
     fi
-  done < "$WF"
-  if $PINS_OK; then
+  done < "$1"
+  printf '%s\n%s\n' "$total" "$problems"
+}
+uses_total()    { uses_scan "$1" | sed -n 1p; }
+uses_problems() { uses_scan "$1" | sed -n 2p; }
+
+# checkout_scan <file>: "<checkout steps> <of those without persist-credentials: false>".
+checkout_scan() {
+  awk '
+    function flush() { if (is_checkout) { total++; if (!has_pc) missing++ } is_checkout = 0; has_pc = 0 }
+    /^  [a-z]/ { flush() }
+    /^      - / { flush() }
+    /uses:[[:space:]]*actions\/checkout@/ { is_checkout = 1 }
+    /^[[:space:]]+persist-credentials:[[:space:]]*false[[:space:]]*$/ { has_pc = 1 }
+    END { flush(); print total + 0, missing + 0 }' "$1"
+}
+
+# permissions_scan <file>: three lines: the number of top-level `permissions:` lines,
+# the top-level block (header and body, joined by |), the number of indented
+# (job-level) `permissions:` lines.
+permissions_scan() {
+  local top body jobs
+  top=$(grep -cE '^permissions:' "$1" || true)
+  body=$(awk '/^permissions:/ { inb = 1; print; next }
+              inb && /^[^[:space:]#]/ { inb = 0 }
+              inb && NF && $0 !~ /^[[:space:]]*#/ { print }' "$1" | paste -sd'|' -)
+  jobs=$(grep -cE '^[[:space:]]+permissions:' "$1" || true)
+  printf '%s\n%s\n%s\n' "$top" "$body" "$jobs"
+}
+
+# Self-test of the guards on synthetic files: each variant must be caught.
+GUARD_TMP="$TMP/guard"; mkdir -p "$GUARD_TMP"
+PIN_OK="actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
+guard_file() { printf '%s\n' "$2" > "$GUARD_TMP/$1.yml"; echo "$GUARD_TMP/$1.yml"; }
+GF=$(guard_file ok "      - uses: $PIN_OK")
+check "guard: a plain pinned uses line is accepted" "1|" "$(uses_total "$GF")|$(uses_problems "$GF")"
+for variant in \
+  "      - uses: actions/checkout@v4" \
+  "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" \
+  "      - \"uses\": actions/checkout@v4" \
+  "      - 'uses': actions/checkout@v4" \
+  "      - {uses: actions/checkout@v4}" \
+  "      - { uses: actions/checkout@v4 }" \
+  "      - {name: x, uses: actions/checkout@v4}" \
+  "      - {uses: $PIN_OK}"; do
+  GF=$(guard_file variant "$variant")
+  [[ -n "$(uses_problems "$GF")" ]] && ok "guard catches: $variant" || bad "guard catches: $variant" "not flagged"
+done
+GF=$(guard_file none "      - run: echo hi")
+check "guard: a file with no uses line counts zero (the positive control fails on it)" "0" "$(uses_total "$GF")"
+
+TEMPLATE_DIR="${TEMPLATE_DIR:-$REPO_ROOT/plugins/skill-kit/skills/publish/references}"
+for LABEL in workflow-individual.yml workflow-monorepo.yml; do
+  WF="$TEMPLATE_DIR/$LABEL"
+
+  USES_TOTAL=$(uses_total "$WF")
+  USES_PROBLEMS=$(uses_problems "$WF")
+  if [[ "$USES_TOTAL" -ge 1 ]]; then
+    ok "$LABEL has $USES_TOTAL uses line(s) to check"
+  else
+    bad "$LABEL has no uses line, so the pin guard checked nothing"
+  fi
+  if [[ -z "$USES_PROBLEMS" ]]; then
     ok "$LABEL pins every action to a full SHA with a version comment"
+  else
+    bad "$LABEL must use a full-SHA pin and version comment on every uses line" "$USES_PROBLEMS"
   fi
 
-  if awk 'previous == "permissions:" && $0 == "  contents: read" { found = 1 }
-          { previous = $0 } END { exit !found }' "$WF"; then
-    ok "$LABEL grants contents: read at the workflow level"
+  CHECKOUT_LINES=$(grep -cE 'uses:[[:space:]]*actions/checkout@' "$WF" || true)
+  read -r CO_TOTAL CO_MISSING <<<"$(checkout_scan "$WF")"
+  if [[ "$CO_TOTAL" -ge 1 && "$CO_TOTAL" == "$CHECKOUT_LINES" && "$CO_MISSING" == 0 ]]; then
+    ok "$LABEL sets persist-credentials: false on all $CO_TOTAL checkout step(s)"
   else
-    bad "$LABEL must grant contents: read at the workflow level"
+    bad "$LABEL: every actions/checkout step must set persist-credentials: false" "checkout steps=$CO_TOTAL (checkout lines=$CHECKOUT_LINES), without it=$CO_MISSING"
+  fi
+
+  {
+    read -r PERM_TOP
+    read -r PERM_BODY
+    read -r PERM_JOBS
+  } < <(permissions_scan "$WF")
+  if [[ "$PERM_TOP" == 1 && "$PERM_BODY" == "permissions:|  contents: read" && "$PERM_JOBS" == 0 ]]; then
+    ok "$LABEL grants only contents: read at the workflow level and sets no job-level permissions"
+  else
+    bad "$LABEL must grant exactly contents: read at the workflow level and no job-level permissions" "top=$PERM_TOP body=$PERM_BODY job-level=$PERM_JOBS"
   fi
 
   check "$LABEL checkout pin matches .github/workflows/validate-skill.yml" \

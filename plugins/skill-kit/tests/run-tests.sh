@@ -654,7 +654,7 @@ IND_JOBS="$(tpl_jobs "$SKILLS/publish/references/workflow-individual.yml")"
 [[ "$MONO_JOBS" == "validate-skills,validate-plugins" && "$IND_JOBS" == "validate" ]] \
   && ok "the templates' job ids are read ($MONO_JOBS | $IND_JOBS)" || bad "the templates' job ids are read" "mono='$MONO_JOBS' individual='$IND_JOBS'"
 
-LIVE_LIST='[{"id":42,"name":"main-protection"}]'
+LIVE_LIST='[{"id":42,"name":"main-protection","source_type":"Repository"}]'
 LIVE_RS='{"id":42,"name":"main-protection","bypass_actors":[{"actor_id":5,"actor_type":"RepositoryRole","bypass_mode":"pull_request"}],"rules":[{"type":"pull_request","parameters":{"required_approving_review_count":0}},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"validate-skills","integration_id":15368},{"context":"validate-plugins","integration_id":15368},{"context":"required-checks","integration_id":15368}]}}]}'
 
 # a. no ruleset: one POST, with the checks for that repo's layout
@@ -674,8 +674,8 @@ calls_is "abp a: monorepo exactly one POST" 'method=POST' 1
 # b. existing ruleset, no --replace: read-only, shows current vs proposed
 gs_reset; gs_put list.json "$LIVE_LIST"; gs_put get.json "$LIVE_RS"
 abp claude-code-skills
-check "abp b: existing ruleset without --replace exits 0 and shows current vs proposed" 0 'current  required checks: required-checks, validate-plugins, validate-skills'
-printf '%s' "$OUT" | grep -q 'proposed required checks: validate-plugins, validate-skills' && printf '%s' "$OUT" | grep -q 'current  approvals:       0' \
+check "abp b: existing ruleset without --replace exits 0 and shows current vs proposed" 0 'current  required checks: required-checks \(app 15368\), validate-plugins \(app 15368\), validate-skills \(app 15368\)'
+printf '%s' "$OUT" | grep -qF 'proposed required checks: required-checks (app 15368), validate-plugins (app 15368), validate-skills (app 15368)' && printf '%s' "$OUT" | grep -q 'current  approvals:       0' \
   && printf '%s' "$OUT" | grep -q 'current  bypass:          RepositoryRole/pull_request' && printf '%s' "$OUT" | grep -q 'UNCHANGED' \
   && ok "abp b: output lists proposed checks, approvals and bypass modes" || bad "abp b: output lists proposed checks, approvals and bypass modes" "$OUT"
 calls_is "abp b: one GET of the ruleset" 'rulesets/42 method=GET' 1
@@ -685,11 +685,27 @@ calls_is "abp b: no POST" 'method=POST' 0
 # c. existing + --replace: exactly one PUT, with the proposed checks
 gs_reset; gs_put list.json "$LIVE_LIST"; gs_put get.json "$LIVE_RS"
 abp --replace claude-code-skills
-check "abp c: --replace exits 0 and says it replaces the whole ruleset" 0 'overwrites the whole ruleset.*updated|updated'
+check "abp c: --replace exits 0 and prints the updated result line" 0 '^  main-protection \(id: 1\) — updated$'
 printf '%s' "$OUT" | grep -q 'overwrites the whole ruleset' && ok "abp c: --replace says it overwrites the whole ruleset" || bad "abp c: --replace says it overwrites the whole ruleset" "$OUT"
 calls_is "abp c: exactly one PUT" 'rulesets/42 method=PUT input=yes' 1
 calls_is "abp c: no POST" 'method=POST' 0
-[[ "$(body_checks PUT)" == "$MONO_JOBS" ]] && ok "abp c: the PUT body requires $MONO_JOBS" || bad "abp c: the PUT body requires $MONO_JOBS" "$(body_checks PUT)"
+# The live three entries are kept whole, integration_id included; approvals and bypass come from the proposal.
+LIVE_CHECKS_JSON='[{"context":"validate-skills","integration_id":15368},{"context":"validate-plugins","integration_id":15368},{"context":"required-checks","integration_id":15368}]'
+put_checks_is() {  # <label> <want JSON array>
+  local got; got="$(jq -c '[.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[]]' "$GS_LOG.body.PUT")"
+  [[ "$got" == "$(jq -c . <<<"$2")" ]] && ok "$1" || bad "$1" "got $got"
+}
+put_checks_is "abp c: the PUT body keeps the live three checks with integration_id 15368" "$LIVE_CHECKS_JSON"
+[[ "$(jq -r '.rules[] | select(.type == "pull_request") | .parameters.required_approving_review_count' "$GS_LOG.body.PUT")" == 1 \
+   && "$(jq -r '.bypass_actors[0].bypass_mode' "$GS_LOG.body.PUT")" == always ]] \
+  && ok "abp c: approvals and bypass come from the proposal" || bad "abp c: approvals and bypass come from the proposal" "$(cat "$GS_LOG.body.PUT")"
+
+# c2. the live ruleset lacks a proposed check: it is added, with no integration_id
+gs_reset; gs_put list.json "$LIVE_LIST"
+gs_put get.json '{"id":42,"name":"main-protection","bypass_actors":[],"rules":[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"validate-skills","integration_id":15368}]}}]}'
+abp --replace claude-code-skills
+check "abp c2: --replace exits 0" 0 '^  main-protection \(id: 1\) — updated$'
+put_checks_is "abp c2: the PUT keeps the live check and adds the missing one without integration_id" '[{"context":"validate-skills","integration_id":15368},{"context":"validate-plugins"}]'
 
 # d. --dry-run --replace with an existing ruleset: no write
 gs_reset; gs_put list.json "$LIVE_LIST"; gs_put get.json "$LIVE_RS"
@@ -716,8 +732,25 @@ check "abp f: a ruleset named main-protection-old is not a match, exit 0" 0 'cre
 calls_is "abp f: one POST" 'method=POST' 1
 calls_is "abp f: no PUT" 'method=PUT' 0
 
+# f2. an org-level main-protection next to the repo's own: only the repo's own counts
+gs_reset; gs_put list.json '[{"id":9,"name":"main-protection","source_type":"Organization"},{"id":42,"name":"main-protection","source_type":"Repository"}]'
+gs_put get.json "$LIVE_RS"
+abp --replace skill-x
+check "abp f2: an org ruleset plus the repo one is not a duplicate, exit 0" 0 '^  main-protection \(id: 1\) — updated$'
+calls_is "abp f2: the list asks for includes_parents=false" 'rulesets?per_page=100&includes_parents=false method=GET' 1
+calls_is "abp f2: one GET of the repo ruleset 42" 'rulesets/42 method=GET' 1
+calls_is "abp f2: one PUT of the repo ruleset 42" 'rulesets/42 method=PUT' 1
+calls_is "abp f2: nothing touches the org ruleset 9" 'rulesets/9' 0
+calls_is "abp f2: no POST" 'method=POST' 0
+# f3. only an org-level one: create the repo's own, never PUT
+gs_reset; gs_put list.json '[{"id":9,"name":"main-protection","source_type":"Organization"}]'
+abp --replace skill-x
+check "abp f3: only an org ruleset means create, exit 0" 0 'created'
+calls_is "abp f3: one POST" 'method=POST' 1
+calls_is "abp f3: no PUT" 'method=PUT' 0
+
 # g. two rulesets with the exact name: refuse
-gs_reset; gs_put list.json '[{"id":1,"name":"main-protection"},{"id":2,"name":"main-protection"}]'
+gs_reset; gs_put list.json '[{"id":1,"name":"main-protection","source_type":"Repository"},{"id":2,"name":"main-protection","source_type":"Repository"}]'
 abp --replace skill-x
 check "abp g: two rulesets named main-protection exit non-zero" nonzero "" '2 rulesets named'
 calls_is "abp g: no PUT" 'method=PUT' 0

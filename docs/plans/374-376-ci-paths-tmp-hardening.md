@@ -25,7 +25,8 @@ Delegate: claude — edits `.github/`, which `cx apply` refuses.
   it today (exceptiongroup 1.3.2, iniconfig 2.1.0, packaging 26.3, pluggy 1.6.0, pygments
   2.21.0, tomli 2.5.0, typing-extensions 4.16.0), each with `--hash=sha256:` of its
   `py3-none-any` wheel.
-- `validate-skill.yml:355` and `:393`: `python -m pip install --only-binary :all: --require-hashes -r .github/requirements/pytest.txt`.
+- `validate-skill.yml:356` and `:395`: `python -m pip install --only-binary=:all: --require-hashes -r .github/requirements/pytest.txt`.
+  The `run:` value is single-quoted, because an unquoted `:all: ` breaks YAML parsing.
 - `dependabot.yml`: add a `pip` entry for `/.github/requirements` and fix the comment that
   says the repo has no pip manifests.
 - Check: CI's github-board-tests and statusline-tests pass; locally, a 3.9-style install
@@ -70,13 +71,15 @@ Delegate: claude — a guard on a destructive path (a full-object PUT of a live 
 
 ## Task 4: Personal paths in docs (#375)
 
-Delegate: claude — four lines of text; a `cx` brief costs more than the edit.
+Delegate: claude — 15 changed lines in six files; a `cx` brief costs more than the edit.
 
-- `docs/plans/61-62-publishing-tooling-and-discovery-guards.md:178,216,236` and
-  `docs/superpowers/plans/2026-10-02-github-board-plugin.md:15,89,90,372,373`: the home
-  prefix becomes `~`.
-- `docs/superpowers/plans/2026-10-03-statusline-plugin.md:14,61`: the rule line keeps its
-  meaning without quoting the path or the private repo name.
+- `docs/plans/61-62-publishing-tooling-and-discovery-guards.md:178,216,236` (3 lines),
+  `docs/superpowers/plans/2026-10-02-github-board-plugin.md:15,89,90,372,373,1522,4263`
+  (7 lines) and one line each in `2026-10-04-context-plugin.md:92`,
+  `2026-10-04-skill-kit-plugin.md:101` and `2026-10-04-spec-plugin.md:85` (3 lines): the
+  home prefix becomes `~`.
+- `docs/superpowers/plans/2026-10-03-statusline-plugin.md:14,61` (2 lines): the rule line
+  keeps its meaning without quoting the path or the private repo name.
 - Check: `git grep -nF "$HOME" -- docs` and a grep for the private repo name print nothing.
 
 ## Task 5: Temp directories in promote-shipped and figma (#376)

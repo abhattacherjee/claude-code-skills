@@ -189,8 +189,8 @@ the looser legacy filter (rarely correct; it cannot reach the no-PR classes at a
 > reports the gap: each succeeds on its own subset.
 >
 > ```bash
-> "${CLAUDE_SKILL_DIR}/scripts/find-promotable.sh" inv.json > <run-dir>/cand-default.json                   # reaches nopr + wontfix
-> "${CLAUDE_SKILL_DIR}/scripts/find-promotable.sh" inv.json --skip-main-check > <run-dir>/cand-merged.json  # reaches merged
+> "${CLAUDE_SKILL_DIR}/scripts/find-promotable.sh" <run-dir>/inv.json > <run-dir>/cand-default.json                   # reaches nopr + wontfix
+> "${CLAUDE_SKILL_DIR}/scripts/find-promotable.sh" <run-dir>/inv.json --skip-main-check > <run-dir>/cand-merged.json  # reaches merged
 > ```
 >
 > Apply both candidate sets, then check the arithmetic: the promoted total should
