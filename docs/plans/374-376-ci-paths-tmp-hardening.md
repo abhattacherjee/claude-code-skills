@@ -8,7 +8,7 @@ One branch (`feature/374-376-ci-paths-tmp`), one PR to `develop`. All three come
 
 - #376 is widened to every fixed-`/tmp` install snippet the publish scripts print, not only
   the four named sites. `product-video-narrator.md` was already fixed in e338009.
-- #375: home paths in `docs/` plus the one `tiny-vacation-agent` mention. Other mentions of
+- #375: home paths in `docs/` plus the mentions of one private repo name (6 files). Other mentions of
   the private config repo's name stay.
 - #375 email: `user.email` is set to the GitHub noreply address in `~/.gitconfig` (the user
   chose global). Squash commits on `develop` take the GitHub account's email, so the user
@@ -77,7 +77,7 @@ Delegate: claude — four lines of text; a `cx` brief costs more than the edit.
   prefix becomes `~`.
 - `docs/superpowers/plans/2026-10-03-statusline-plugin.md:14,61`: the rule line keeps its
   meaning without quoting the path or the private repo name.
-- Check: `git grep -nF "$HOME" -- docs` and `git grep -n tiny-vacation-agent` print nothing.
+- Check: `git grep -nF "$HOME" -- docs` and a grep for the private repo name print nothing.
 
 ## Task 5: Temp directories in promote-shipped and figma (#376)
 
