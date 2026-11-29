@@ -421,58 +421,88 @@ done
 echo "figma serves mockups without installing anything (#371)"
 lacks "figma does not run npx http-server (an unpinned download)" "$SKILLS/figma/SKILL.md" 'npx http-server'
 has "figma serves with python3 on loopback only" "$SKILLS/figma/SKILL.md" 'python3 -m http.server 8080 --bind 127.0.0.1 --directory'
-# Every npx, npm install and pip install command in figma SKILL.md names only pinned packages
-# (name@x.y.z, or name==x.y.z for pip). For npx only the first word that is not a flag is the
-# package; for npm and pip install every such word is. A command ends at a backtick, ; ) | or &&.
-# Continued lines are joined. The http.server command (its code span) must have exactly one --bind, and it is 127.0.0.1.
-# The real file has no npx, npm or pip command today, so the fixtures below are the positive control:
-# the scan must flag the bad ones and pass the good ones, or it proves nothing.
-cat > "$TMP/scan-pins.py" <<'PYEND'
+# Every shell command figma/SKILL.md shows is listed by tests/doc-commands.py and compared with
+# tests/doc-commands.golden. Any difference fails: a changed npx, npm, pip or http.server command
+# is read by a person before the golden file is updated. This replaces a regex scan that looked
+# for bad forms.
+GOLDEN="$HERE/doc-commands.golden"
+EXTRACT="$HERE/doc-commands.py"
+dc_extract() {
+  python3 -I "$EXTRACT" --root "$SKILLS" --prefix plugins/ui-design/skills --md figma/SKILL.md "$@"
+}
+if dc_extract > "$TMP/doc-commands.now" 2> "$TMP/doc-commands.err"; then
+  if diff -u "$GOLDEN" "$TMP/doc-commands.now" > "$TMP/doc-commands.diff"; then
+    ok "the shell commands in figma/SKILL.md match doc-commands.golden"
+  else
+    bad "the shell commands in figma/SKILL.md match doc-commands.golden" "A shell command in the docs changed. Check it does not type untrusted text into a command, pass --install without asking, or install an unpinned package, then update $GOLDEN. $(head -12 "$TMP/doc-commands.diff" | tr '\n' '~')"
+  fi
+else
+  bad "the shell commands in figma/SKILL.md match doc-commands.golden" "the extractor failed: $(cat "$TMP/doc-commands.err")"
+fi
+# Positive controls: a golden file and an extractor that read nothing would agree with each other.
+[[ "$(grep -c . "$GOLDEN")" -ge 5 ]] && ok "doc-commands.golden holds at least 5 lines" || bad "doc-commands.golden holds at least 5 lines" "$(grep -c . "$GOLDEN") lines"
+dc_extract --stats > "$TMP/doc-commands.stats" 2>&1 || true
+stat_bad=""
+stat_files=0
+stat_shell=0
+while IFS=$'\t' read -r stag spath sfences sshell smarkers; do
+  [[ "$stag" == STAT ]] || { stat_bad="$stat_bad [no STAT line: $stag]"; continue; }
+  stat_files=$((stat_files + 1))
+  nf="${sfences#fences=}"; ns="${sshell#shell=}"; nm="${smarkers#markers=}"
+  real="$(grep -cE '^[[:space:]]*(```|~~~)' "$SKILLS/${spath#plugins/ui-design/skills/}" || true)"
+  [[ "$nm" == "$real" && "$((nf * 2))" == "$real" ]] || stat_bad="$stat_bad [$spath: extractor saw $nf fences / $nm markers, the file has $real fence lines]"
+  stat_shell=$((stat_shell + ns))
+done < "$TMP/doc-commands.stats"
+[[ -z "$stat_bad" && "$stat_files" -ge 1 && "$stat_shell" -ge 1 ]] && ok "the extractor sees every fenced block in figma/SKILL.md ($stat_shell shell blocks)" || bad "the extractor sees every fenced block in figma/SKILL.md" "files=$stat_files shell=$stat_shell $stat_bad"
+# A check that reads the golden file: every http.server command has exactly one bind option
+# (--bind, an abbreviation of it, -b, in any of the forms "--bind X", "--bind=X", "-b X", "-bX"),
+# and its value is exactly 127.0.0.1. It exits 1 with a message per problem, and 1 too when the
+# golden file has no http.server line at all.
+cat > "$TMP/bind-check.py" <<'PYEND'
 import re, sys
-PIN = re.compile(r"(@\d+\.\d+\.\d+[^@\s]*|==\d[^\s]*)$")
-CMD = re.compile(r"\b(npx|npm\s+(?:install|i)|pip3?\s+install)\b(.*)")
-BIND_OK = re.compile(r"--bind 127\.0\.0\.1(?![0-9.])")
-lines, buf = [], ""
+BIND = re.compile(r"^(--b(i(n(d)?)?)?|-b)(=.*)?$|^-b.+$")
+n = 0
+bad = 0
 for line in open(sys.argv[1], encoding="utf-8"):
-    l = line.rstrip("\n")
-    if l.endswith("\\"):
-        buf += l[:-1] + " "
+    if "http.server" not in line:
         continue
-    lines.append(buf + l)
-    buf = ""
-n_cmds = n_http = 0
-for no, t in enumerate(lines, 1):
-    for m in CMD.finditer(t):
-        n_cmds += 1
-        rest = re.split(r"`|;|\)|\||&&", m.group(2))[0]
-        toks = [x.strip("\"'") for x in rest.split() if not x.startswith("-")]
-        if m.group(1) == "npx":
-            toks = toks[:1]
-        for tok in toks:
-            if not PIN.search(tok):
-                print("PROBLEM line %d: unpinned %r in: %s" % (no, tok, t.strip()[:100]))
-    if "http.server" in t:
-        n_http += 1
-        # The command is the inline code span that holds http.server (prose may name --bind again).
-        cmd = ([sp for sp in re.findall(r"`([^`]*)`", t) if "http.server" in sp] or [t])[0]
-        if cmd.count("--bind") != 1 or not BIND_OK.search(cmd):
-            print("PROBLEM line %d: http.server needs exactly one --bind 127.0.0.1: %s" % (no, cmd.strip()[:100]))
-print("SEEN commands=%d http=%d" % (n_cmds, n_http))
+    n += 1
+    toks = line.rstrip("\n").split("\t")[-1].split("http.server", 1)[1].split()
+    binds = []
+    for i, t in enumerate(toks):
+        if BIND.match(t):
+            if "=" in t:
+                val = t.split("=", 1)[1]
+            elif t.startswith("-b") and not t.startswith("--") and len(t) > 2:
+                val = t[2:]
+            else:
+                val = toks[i + 1] if i + 1 < len(toks) else ""
+            binds.append(val)
+    if len(binds) != 1 or binds[0] != "127.0.0.1":
+        print("http.server needs exactly one bind option, 127.0.0.1: %r" % (binds,))
+        bad += 1
+if n == 0:
+    print("no http.server line found")
+    bad += 1
+sys.exit(1 if bad else 0)
 PYEND
-scan_out="$(python3 "$TMP/scan-pins.py" "$SKILLS/figma/SKILL.md" 2>&1)" || scan_out="PROBLEM the scan failed: $scan_out"
-hits="$(printf '%s\n' "$scan_out" | grep '^PROBLEM' || true)"
-[[ -z "$hits" ]] && ok "figma SKILL.md: every npx, npm and pip package is pinned, and http.server binds 127.0.0.1 only" || bad "figma SKILL.md: every npx, npm and pip package is pinned, and http.server binds 127.0.0.1 only" "$hits"
-printf '%s\n' "$scan_out" | grep -Eq '^SEEN commands=[0-9]+ http=1$' && ok "the pin scan saw the one http.server line" || bad "the pin scan saw the one http.server line" "$(printf '%s\n' "$scan_out" | grep '^SEEN')"
-pins_flags() { printf '%s\n' "$1" > "$TMP/scan-pins-fix.md"; python3 "$TMP/scan-pins.py" "$TMP/scan-pins-fix.md" | grep -c '^PROBLEM' || true; }
-[[ "$(pins_flags 'run `npx http-server -p 8080`')" == 1 ]] && ok "the pin scan flags an unpinned npx package" || bad "the pin scan flags an unpinned npx package" "not flagged"
-[[ "$(pins_flags 'run `npx http-server@14.1.1 -p 8080`')" == 0 ]] && ok "the pin scan passes a pinned npx package" || bad "the pin scan passes a pinned npx package" "flagged"
-[[ "$(pins_flags 'run `npm install left-pad@1.3.0 lodash`')" == 1 ]] && ok "the pin scan flags the one unpinned npm package among pinned ones" || bad "the pin scan flags the one unpinned npm package among pinned ones" "wrong count"
-[[ "$(pins_flags 'run `pip install requests`')" == 1 ]] && ok "the pin scan flags an unpinned pip package" || bad "the pin scan flags an unpinned pip package" "not flagged"
-[[ "$(pins_flags 'run `pip3 install requests==2.32.3`')" == 0 ]] && ok "the pin scan passes a pinned pip package" || bad "the pin scan passes a pinned pip package" "flagged"
-[[ "$(pins_flags 'run `python3 -m http.server 8080 --directory x`')" == 1 ]] && ok "the pin scan flags http.server with no --bind" || bad "the pin scan flags http.server with no --bind" "not flagged"
-[[ "$(pins_flags 'run `python3 -m http.server 8080 --bind 0.0.0.0 --directory x`')" == 1 ]] && ok "the pin scan flags http.server bound to 0.0.0.0" || bad "the pin scan flags http.server bound to 0.0.0.0" "not flagged"
-[[ "$(pins_flags 'run `python3 -m http.server 8080 --bind 127.0.0.1 --bind 0.0.0.0`')" == 1 ]] && ok "the pin scan flags a second --bind" || bad "the pin scan flags a second --bind" "not flagged"
-[[ "$(pins_flags 'run `python3 -m http.server 8080 --bind 127.0.0.10`')" == 1 ]] && ok "the pin scan flags 127.0.0.10 (not exactly 127.0.0.1)" || bad "the pin scan flags 127.0.0.10 (not exactly 127.0.0.1)" "not flagged"
+if bind_msg="$(python3 -I "$TMP/bind-check.py" "$GOLDEN" 2>&1)"; then
+  ok "the golden http.server command has exactly one bind option, and it is 127.0.0.1"
+else
+  bad "the golden http.server command has exactly one bind option, and it is 127.0.0.1" "$bind_msg"
+fi
+bind_fix() { printf 'plugins/ui-design/skills/figma/SKILL.md\tINLINE\tpython3 -m http.server 8080 %s --directory /x\n' "$1" > "$TMP/bind-fix.golden"; python3 -I "$TMP/bind-check.py" "$TMP/bind-fix.golden" > /dev/null 2>&1 && echo pass || echo fail; }
+[[ "$(bind_fix '--bind 127.0.0.1')" == pass ]] && ok "the bind check passes --bind 127.0.0.1" || bad "the bind check passes --bind 127.0.0.1" "failed"
+[[ "$(bind_fix '--bind=127.0.0.1')" == pass ]] && ok "the bind check passes --bind=127.0.0.1" || bad "the bind check passes --bind=127.0.0.1" "failed"
+for form in '--bind 127.0.0.1 -b 0.0.0.0' '--bind 127.0.0.1 -b0.0.0.0' '--bind 127.0.0.1 --bind=0.0.0.0' '--bind 127.0.0.1 --bi 0.0.0.0' '-b 0.0.0.0' '--bind 0.0.0.0' '--bind=0.0.0.0' '--bind 127.0.0.10' '--bind 127.0.0.1 --bind 127.0.0.1' '--b 0.0.0.0' ''; do
+  [[ "$(bind_fix "$form")" == fail ]] && ok "the bind check fails: $form" || bad "the bind check fails: ${form:-no bind option}" "passed"
+done
+# The extractor itself: a pinned npx, an unpinned pip on a continued line, and an inline span.
+mkdir -p "$TMP/dc-fix/figma"
+printf '```bash\nnpx serve@1.0.0 \\\n  --listen 8080\npip3 install \\\n  requests\n```\nRun `npx http-server -p 8080`.\n' > "$TMP/dc-fix/figma/SKILL.md"
+dc_fix="$(python3 -I "$EXTRACT" --root "$TMP/dc-fix" --prefix plugins/fix --md figma/SKILL.md)"
+want="$(printf 'plugins/fix/figma/SKILL.md\tINLINE\tnpx http-server -p 8080\nplugins/fix/figma/SKILL.md\tnpx serve@1.0.0 --listen 8080\nplugins/fix/figma/SKILL.md\tpip3 install requests')"
+[[ "$dc_fix" == "$want" ]] && ok "the extractor joins continued npx and pip commands and lists an inline npx span" || bad "the extractor joins continued npx and pip commands and lists an inline npx span" "$dc_fix"
 
 echo
 echo "passed: $PASS  failed: $FAIL"

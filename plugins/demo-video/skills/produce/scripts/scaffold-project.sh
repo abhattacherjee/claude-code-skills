@@ -16,8 +16,10 @@ Options:
   --aspect <ratio>      Aspect ratio: 9:16, 16:9, or 1:1 (default: 9:16)
   --install             Also run npm install (ask the user first). Without it the
                         files are written and nothing is installed. An existing
-                        project whose package.json has a version that is not an
-                        exact x.y.z is refused.
+                        project whose package.json has a direct dependency
+                        (dependencies, devDependencies, optionalDependencies,
+                        peerDependencies) with a version that is not an exact
+                        x.y.z is refused. Transitive packages are not checked.
   --skip-install        The default; still accepted
   -h, --help            Show this help
 
@@ -103,16 +105,18 @@ install_note() {
   echo "Ask the user, then run again with --install."
 }
 
-# floating_specs <package.json>: print "name@spec" for every dependency and devDependency whose
-# version is not an exact x.y.z (latest, ^1.2.3, ~1.2.3, a range, a tag, a URL). Fails when the
-# file cannot be read or parsed, so a manifest that cannot be checked is never called pinned.
+# floating_specs <package.json>: print "name@spec" for every direct dependency (dependencies,
+# devDependencies, optionalDependencies, peerDependencies) whose version is not an exact x.y.z
+# (latest, ^1.2.3, ~1.2.3, a range, a tag, a URL). It does not look at transitive packages, which
+# the lockfile governs. Fails when the file cannot be read or parsed, or a block is not an object,
+# so a manifest that cannot be checked is never called pinned.
 floating_specs() {
   node -e '
 const fs = require("fs");
 let pkg;
 try { pkg = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); } catch (e) { process.exit(2); }
 if (pkg === null || typeof pkg !== "object") process.exit(2);
-for (const key of ["dependencies", "devDependencies"]) {
+for (const key of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
   const deps = pkg[key];
   if (deps === undefined) continue;
   if (deps === null || typeof deps !== "object" || Array.isArray(deps)) process.exit(2);

@@ -92,10 +92,11 @@ mkdir -p "$OUTPUT_DIR"
 # Load playwright from the current directory. Install it there only with --install.
 PLAYWRIGHT_PKG="playwright@1.65.1"
 BROWSER_CMD="npx --no-install playwright install chromium"
-# browser_ok: the package resolves and its Chromium is on disk (the package alone is not enough:
-# the capture fails at launch when the browser is missing).
+# browser_ok: the browser really starts. It launches Chromium with the same options the capture
+# uses (headless) and closes it. A path check is not enough: a file can exist at executablePath()
+# and still fail to launch, and the package alone is not enough either.
 browser_ok() {
-  node -e 'const p = require("playwright"); const fs = require("fs"); process.exit(fs.existsSync(p.chromium.executablePath()) ? 0 : 1)' >/dev/null 2>&1
+  node -e 'require("playwright").chromium.launch({ headless: true }).then((b) => b.close()).then(() => process.exit(0), () => process.exit(1))' >/dev/null 2>&1
 }
 install_browser() {
   if ! NPX_OUT=$($BROWSER_CMD 2>&1); then

@@ -1,0 +1,167 @@
+plugins/demo-video/README.md	+---------------------------------------------------------------+
+plugins/demo-video/README.md	- Landing page with hero image and CTA
+plugins/demo-video/README.md	- Multi-step onboarding flow with user selections
+plugins/demo-video/README.md	- Processing/loading screen with progress indicators
+plugins/demo-video/README.md	- Results dashboard with personalized recommendations
+plugins/demo-video/README.md	/demo-video:produce make a 9:16 product reel for my app
+plugins/demo-video/README.md	/demo-video:record
+plugins/demo-video/README.md	/plugin install demo-video@claude-code-skills
+plugins/demo-video/README.md	/plugin marketplace add abhattacherjee/claude-code-skills
+plugins/demo-video/README.md	/plugin uninstall demo-video@claude-code-skills
+plugins/demo-video/README.md	1. [x] Record screen - Capture raw video + cursor data
+plugins/demo-video/README.md	10. [ ] Render video - Full 4K render from approved timeline
+plugins/demo-video/README.md	11. [ ] Mix audio - Place TTS at precise output timestamps
+plugins/demo-video/README.md	12. [ ] Post-production - Quality gate: PASS / NEEDS_FIXES / RESHOOT
+plugins/demo-video/README.md	2. [x] Extract frames - Pull key frames as PNGs for AI analysis
+plugins/demo-video/README.md	3. [x] Voice & context - Select TTS voice + gather product description
+plugins/demo-video/README.md	4. [x] Brainstorm narrative - Storyteller proposes 3 themes, you pick one
+plugins/demo-video/README.md	5. [x] Demo Director - AI creates zoom + voiceover scripts
+plugins/demo-video/README.md	6. [x] Verify zoom targets - QA agent corrects bounding boxes at full resolution
+plugins/demo-video/README.md	7. [x] Generate TTS - Create audio segments from voiceover script
+plugins/demo-video/README.md	8. [x] Build timeline - Construct integrated PLAY + HOLD sequence
+plugins/demo-video/README.md	9. [ ] Preview & feedback - Interactive HTML review with per-section feedback
+plugins/demo-video/README.md	A) The Journey — "Meet [Product]. Your personal guide to [domain]."
+plugins/demo-video/README.md	B) Two Minutes Flat — "Two minutes. That's all it takes."
+plugins/demo-video/README.md	Based on your recording, I identified these key moments:
+plugins/demo-video/README.md	Best for: Product Hunt, investor pitches
+plugins/demo-video/README.md	Best for: blog posts, comparison pages
+plugins/demo-video/README.md	Best for: social media, landing pages
+plugins/demo-video/README.md	C) Behind the Curtain — "Powered by AI. Built on real data."
+plugins/demo-video/README.md	Here are 3 narrative directions:
+plugins/demo-video/README.md	INLINE	--install
+plugins/demo-video/README.md	MKV + as PNGs (user) 3 themes) Zoom script + OpenAI Review Video
+plugins/demo-video/README.md	Record ──> Extract ──> Voice ──> Storyteller ──> Demo Director ──> TTS ──> Preview ──> Render
+plugins/demo-video/README.md	Tone: authoritative, detailed, trust-building
+plugins/demo-video/README.md	Tone: punchy, energetic, feature-focused
+plugins/demo-video/README.md	Tone: warm, personal, storytelling
+plugins/demo-video/README.md	Which direction resonates? You can also mix elements.
+plugins/demo-video/README.md	cursor + manifest User picks voiceover nova Iterate + Audio
+plugins/demo-video/README.md	| #9 [Play] And here it is. Your personalized 4.7s |
+plugins/demo-video/README.md	| +----------------------------------------------------------+ |
+plugins/demo-video/README.md	| ... |
+plugins/demo-video/README.md	| Carousel advances to show more days |
+plugins/demo-video/README.md	| Demo Preview — Timeline Review |
+plugins/demo-video/README.md	| Frames Select (brainstorm (AI agent) | HTML 4K
+plugins/demo-video/README.md	| HOLD — 4.7s at source t=82.5s 0:54 -> 0:59 |
+plugins/demo-video/README.md	| HOLD — 5.4s at source t=87.5s 0:59 -> 1:05 |
+plugins/demo-video/README.md	| PLAY — 1.5s (source 83.0s -> 87.5s) |
+plugins/demo-video/README.md	| Results dashboard — personalized recommendations |
+plugins/demo-video/README.md	| Total: 2:59 | Segments: 29 | Holds: 14 | TTS: 28 clips |
+plugins/demo-video/README.md	| [==========> ] progress |
+plugins/demo-video/README.md	| [Feedback for this section... ] |
+plugins/demo-video/README.md	| [Play All (Sequential)] |
+plugins/demo-video/README.md	| built just for you. |
+plugins/demo-video/README.md	| dashboard. Everything in one place, |
+plugins/demo-video/README.md	| |
+plugins/demo-video/README.md	| | [Full-width screenshot of the | |
+plugins/demo-video/README.md	| | frame frozen during this hold] | |
+plugins/demo-video/README.md	| | | |
+plugins/demo-video/agents/demo-storyteller.md	**A) [Theme Name]** — "[Tagline]"
+plugins/demo-video/agents/demo-storyteller.md	**B) [Theme Name]** — "[Tagline]"
+plugins/demo-video/agents/demo-storyteller.md	**C) [Theme Name]** — "[Tagline]"
+plugins/demo-video/agents/demo-storyteller.md	...
+plugins/demo-video/agents/demo-storyteller.md	Based on your recording, I identified these key moments:
+plugins/demo-video/agents/demo-storyteller.md	Best for: [audience]
+plugins/demo-video/agents/demo-storyteller.md	Here are 3 narrative directions:
+plugins/demo-video/agents/demo-storyteller.md	Opening: "[First line of narration]"
+plugins/demo-video/agents/demo-storyteller.md	Pacing: [description]
+plugins/demo-video/agents/demo-storyteller.md	Which direction resonates? You can also mix elements (e.g., "A's opening with C's pacing").
+plugins/demo-video/agents/demo-storyteller.md	• [List 3-5 compelling moments from the frames]
+plugins/demo-video/agents/product-video-audio-mixer.md	# 1. Concatenate voiceover with scene gaps
+plugins/demo-video/agents/product-video-audio-mixer.md	# 2. Mix with background music (music at -18dB, voiceover at 0dB)
+plugins/demo-video/agents/product-video-audio-mixer.md	# 3. Add fade-in/fade-out to music
+plugins/demo-video/agents/product-video-audio-mixer.md	ffmpeg -i "concat:01-hook.mp3|silence2s.mp3|02-intro.mp3|..." -c copy voiceover-full.mp3
+plugins/demo-video/agents/product-video-audio-mixer.md	ffmpeg -i bg-music.mp3 -af "afade=t=in:st=0:d=3,afade=t=out:st=65:d=3,volume=0.12" bg-music-processed.mp3
+plugins/demo-video/agents/product-video-audio-mixer.md	ffmpeg -i voiceover-full.mp3 -i bg-music.mp3 -filter_complex "[1:a]volume=0.12[music];[0:a][music]amix=inputs=2:duration=first[out]" -map "[out]" mixed-final.mp3
+plugins/demo-video/agents/product-video-audio-mixer.md	ffmpeg -i voiceover-full.mp3 -i bg-music.mp3 -filter_complex "[1:a]volume=0.15[music];[0:a]asplit[voice][sc];[music][sc]sidechaincompress=threshold=0.02:ratio=6:attack=200:release=1000[ducked];[voice][ducked]amix=inputs=2:duration=first[out]" -map "[out]" mixed-ducked.mp3
+plugins/demo-video/agents/product-video-narrator.md	"<generateVoiceover>" narration.json public/audio --provider macos --voice Samantha
+plugins/demo-video/agents/product-video-narrator.md	"<generateVoiceover>" narration.json public/audio --provider openai --voice coral
+plugins/demo-video/agents/product-video-narrator.md	INLINE	--install
+plugins/demo-video/agents/product-video-narrator.md	public/audio/
+plugins/demo-video/agents/product-video-narrator.md	└── 07-cta.mp3
+plugins/demo-video/agents/product-video-narrator.md	├── 01-hook.mp3
+plugins/demo-video/agents/product-video-narrator.md	├── 02-intro.mp3
+plugins/demo-video/agents/product-video-narrator.md	├── 03-showcase.mp3
+plugins/demo-video/agents/product-video-narrator.md	├── 04-vibes.mp3
+plugins/demo-video/agents/product-video-narrator.md	├── 05-howitworks.mp3
+plugins/demo-video/agents/product-video-narrator.md	├── 06-results.mp3
+plugins/demo-video/skills/produce/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/capture-screenshots.sh" ./public/screenshots --url http://localhost:5173 --shared-url https://app.example.com/shared/abc --hide-selectors ".fixed,.theme-toggle" --fullpage
+plugins/demo-video/skills/produce/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/capture-screenshots.sh" ./public/screenshots --url https://myapp.com
+plugins/demo-video/skills/produce/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/fetch-music.sh" --url-file music-url.txt --out public/audio/bg-music-raw.mp3
+plugins/demo-video/skills/produce/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/generate-voiceover.sh" --list-voices --provider macos
+plugins/demo-video/skills/produce/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/generate-voiceover.sh" --list-voices --provider openai
+plugins/demo-video/skills/produce/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/generate-voiceover.sh" narration.json ./public/audio --provider openai --voice ash
+plugins/demo-video/skills/produce/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/generate-voiceover.sh" narration.json ./public/audio --provider openai --voice coral
+plugins/demo-video/skills/produce/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/render-and-preview.sh"
+plugins/demo-video/skills/produce/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/render-and-preview.sh" --contact-sheet
+plugins/demo-video/skills/produce/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/render-and-preview.sh" --help
+plugins/demo-video/skills/produce/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/render-and-preview.sh" --no-open --contact-sheet
+plugins/demo-video/skills/produce/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/render-and-preview.sh" --output out/reel-v2.mp4
+plugins/demo-video/skills/produce/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/scaffold-project.sh" <PROJECT_DIR> --name "<NAME>" --aspect 9:16
+plugins/demo-video/skills/produce/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/task-manifest.sh" full-video
+plugins/demo-video/skills/produce/SKILL.md	# Capture screenshots
+plugins/demo-video/skills/produce/SKILL.md	# Check for OpenAI API key
+plugins/demo-video/skills/produce/SKILL.md	# Custom output path
+plugins/demo-video/skills/produce/SKILL.md	# Generate voiceover
+plugins/demo-video/skills/produce/SKILL.md	# List voices
+plugins/demo-video/skills/produce/SKILL.md	# Render and preview
+plugins/demo-video/skills/produce/SKILL.md	# Render with contact sheet for visual verification
+plugins/demo-video/skills/produce/SKILL.md	# Render without opening player (CI/headless)
+plugins/demo-video/skills/produce/SKILL.md	# Render, show specs, and open in video player
+plugins/demo-video/skills/produce/SKILL.md	# Scaffold a new project (no existing project needed)
+plugins/demo-video/skills/produce/SKILL.md	# See all options
+plugins/demo-video/skills/produce/SKILL.md	# Task manifest
+plugins/demo-video/skills/produce/SKILL.md	INLINE	--install
+plugins/demo-video/skills/produce/SKILL.md	INLINE	npm install
+plugins/demo-video/skills/produce/SKILL.md	INLINE	npx --no-install remotion render
+plugins/demo-video/skills/produce/SKILL.md	Orchestrator (this skill — coordinates all phases)
+plugins/demo-video/skills/produce/SKILL.md	Read: out/video-contact-sheet.png
+plugins/demo-video/skills/produce/SKILL.md	cd <PROJECT_DIR>
+plugins/demo-video/skills/produce/SKILL.md	export OPENAI_API_KEY=sk-... # From https://platform.openai.com/api-keys
+plugins/demo-video/skills/produce/SKILL.md	ffmpeg -i public/audio/bg-music-raw.mp3 -af "afade=t=in:st=0:d=3,afade=t=out:st=<end-3>:d=3" public/audio/bg-music.mp3
+plugins/demo-video/skills/produce/SKILL.md	if [ -n "$(printenv OPENAI_API_KEY)" ]; then echo "OpenAI TTS available"; else echo "No OpenAI key found"; fi
+plugins/demo-video/skills/produce/SKILL.md	npx --no-install remotion studio # Opens at http://localhost:3000. Uses the project's own pinned remotion; downloads nothing.
+plugins/demo-video/skills/produce/SKILL.md	└── Composition wiring (Code — timing, audio sync, aspect ratio)
+plugins/demo-video/skills/produce/SKILL.md	├── Scene components (Code generation — brand-aligned Remotion scenes)
+plugins/demo-video/skills/produce/SKILL.md	├── Screenshot capture (Playwright script — deterministic)
+plugins/demo-video/skills/produce/SKILL.md	├── product-video-narrator (Sonnet agent — generates TTS audio)
+plugins/demo-video/skills/produce/SKILL.md	├── product-video-storyteller (Opus agent — crafts narrative arc + scene scripts)
+plugins/demo-video/skills/record/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/install-deps.sh"
+plugins/demo-video/skills/record/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/record.sh"
+plugins/demo-video/skills/record/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/record.sh" --raw-only -o ~/Desktop
+plugins/demo-video/skills/record/SKILL.md	# Check dependencies (installs nothing; exit 3 lists what is missing)
+plugins/demo-video/skills/record/SKILL.md	# Edit zoom-script.json or voiceover-script.json
+plugins/demo-video/skills/record/SKILL.md	# Record (Ctrl+C to stop) — captures screen + cursor + window bounds
+plugins/demo-video/skills/record/SKILL.md	# Then tell Claude: "process my recording into a demo video"
+plugins/demo-video/skills/record/SKILL.md	- What does the product do?
+plugins/demo-video/skills/record/SKILL.md	- What's the key narrative? (e.g., "show how easy it is to create a project")
+plugins/demo-video/skills/record/SKILL.md	- Who is the target audience?
+plugins/demo-video/skills/record/SKILL.md	.jsonl hold_frames nova PLAY + HOLD NEEDS_FIXES
+plugins/demo-video/skills/record/SKILL.md	INLINE	--install
+plugins/demo-video/skills/record/SKILL.md	MKV + as PNGs (user) Writes zoom + OpenAI Renderer (AI agent)
+plugins/demo-video/skills/record/SKILL.md	OpenAI TTS (natural, human-like) — requires an OpenAI API key
+plugins/demo-video/skills/record/SKILL.md	Record ──→ Extract ──→ Voice ──→ Demo Director ──→ TTS ──→ Integrated ──→ Post-Prod
+plugins/demo-video/skills/record/SKILL.md	TeamCreate("demo-production")
+plugins/demo-video/skills/record/SKILL.md	What product/feature is this demo showing? Give me a brief description:
+plugins/demo-video/skills/record/SKILL.md	What voice style would you like for the narration?
+plugins/demo-video/skills/record/SKILL.md	Your choice:
+plugins/demo-video/skills/record/SKILL.md	a) nova — warm, engaging female (recommended for product demos)
+plugins/demo-video/skills/record/SKILL.md	b) alloy — neutral, versatile
+plugins/demo-video/skills/record/SKILL.md	c) echo — deeper male voice
+plugins/demo-video/skills/record/SKILL.md	cursor + manifest voiceover + TTS Interleaves PASS or
+plugins/demo-video/skills/record/SKILL.md	d) shimmer — soft, gentle female
+plugins/demo-video/skills/record/SKILL.md	e) onyx — authoritative male
+plugins/demo-video/skills/record/SKILL.md	f) fable — expressive, storytelling
+plugins/demo-video/skills/record/SKILL.md	python3 "${CLAUDE_SKILL_DIR}/scripts/apply-zoom-script.py" raw.mp4 zoom-script.json -o output.mp4 --resolution 3840x2160
+plugins/demo-video/skills/record/SKILL.md	python3 "${CLAUDE_SKILL_DIR}/scripts/extract-frames.py" recording-raw.mp4 cursor.jsonl -o ~/Desktop/zoom-analysis
+plugins/demo-video/skills/record/SKILL.md	python3 "${CLAUDE_SKILL_DIR}/scripts/preview-timeline.py" raw.mp4 zoom-script.json integrated-timeline.json tts/ -o preview/
+plugins/demo-video/skills/record/SKILL.md	│ Frames Select (AI agent) │ Timeline Review
+plugins/demo-video/skills/record/SKILL.md	└── Lead orchestrates phases, manages user feedback, coordinates iteration
+plugins/demo-video/skills/record/SKILL.md	├── director — creates zoom + voiceover scripts, iterates on feedback
+plugins/demo-video/skills/record/SKILL.md	├── qa-verifier — validates zoom targets, can ask director about intent
+plugins/demo-video/skills/record/SKILL.md	├── storyteller — brainstorms themes, stays available for creative reference
+plugins/demo-video/skills/record/scripts/install-deps.sh	$NEED_PIP && echo "  python3 -m pip install --only-binary :all: $MISSING_PINS"
+plugins/demo-video/skills/record/scripts/install-deps.sh	echo "  Error: python3 -m pip install failed (see above)." >&2
+plugins/demo-video/skills/record/scripts/install-deps.sh	echo "  python3 here is $(command -v python3). Check that pip installed into it." >&2
+plugins/demo-video/skills/record/scripts/install-deps.sh	exact versions with \`python3 -m pip install --only-binary :all:\` (wheels only, so
+plugins/demo-video/skills/record/scripts/install-deps.sh	if out=$(python3 -m pip install --only-binary :all: -c "$CONSTRAINTS_FILE" $MISSING_PINS 2>&1); then

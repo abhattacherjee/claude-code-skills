@@ -1,0 +1,34 @@
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" create --task "Analyze competitor UIs" "url:https://dribbble.com/shots/travel-app,label=Dribbble Travel" "figma:fileKey=xYz,nodeId=5:42,label=Current Homepage"
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" create --task "Audit error handling across service layers" --batch-size 4 "codebase:backend/src/services/**/*.ts,label=Backend Services" "codebase:backend/src/routes/**/*.ts,label=API Routes" "codebase:backend/src/middleware/**/*.ts,label=Middleware" "codebase:mcp-events-server/src/**/*.ts,label=MCP Server" "codebase:frontend/src/services/**/*.ts,label=Frontend Services"
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" create --task "Brief description of what you're looking for" --batch-size 3 "type:location,label=Name" "type:location,label=Name" ...
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" create --task "Comprehensive analysis of MCP protocol" --batch-size 3 "url:https://modelcontextprotocol.io/introduction,label=Introduction" "url:https://modelcontextprotocol.io/docs/concepts/architecture,label=Architecture" "url:https://modelcontextprotocol.io/docs/concepts/resources,label=Resources" "url:https://modelcontextprotocol.io/docs/concepts/tools,label=Tools" "url:https://modelcontextprotocol.io/docs/concepts/prompts,label=Prompts" "url:https://modelcontextprotocol.io/docs/concepts/sampling,label=Sampling" "url:https://modelcontextprotocol.io/docs/concepts/transports,label=Transports" "url:https://modelcontextprotocol.io/docs/concepts/roots,label=Roots" "url:https://modelcontextprotocol.io/docs/guides/building-servers,label=Building Servers" "url:https://modelcontextprotocol.io/docs/guides/building-clients,label=Building Clients" "url:https://modelcontextprotocol.io/specification/2025-03-26,label=Specification" "url:https://modelcontextprotocol.io/development/updates,label=Updates"
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" mark-done --manifest "<OUTPUT_DIR>/manifest.json" --index N --summary-file "<OUTPUT_DIR>/reply-N.md"
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" mark-failed --manifest "<OUTPUT_DIR>/manifest.json" --index 1 --reason "404 not found"
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" mark-failed --manifest "<OUTPUT_DIR>/manifest.json" --index N --reason-file "<OUTPUT_DIR>/reply-N.md"
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" next-batch --manifest "<OUTPUT_DIR>/manifest.json"
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" status --manifest "<OUTPUT_DIR>/manifest.json"
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" summaries --manifest "<OUTPUT_DIR>/manifest.json"
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/visualize.sh" complete --task "Analyze designs" # Phase: done
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/visualize.sh" dispatch --batch 1 --labels "Home,Search,Results,Detail" # Phase: agents leave
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/visualize.sh" full-demo
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/visualize.sh" manifest --task "Analyze designs" --count 8 # Phase: manifest created
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/visualize.sh" ralph-iter --iteration 1 --remaining 4 # Phase: ralph boundary
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/visualize.sh" return --batch 1 --labels "Home,Search,Results,Detail" # Phase: agents return
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/visualize.sh" synthesize --done 8 --total 8 # Phase: combining
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/visualize.sh" working --labels "Home,Search,Results,Detail" # Phase: agents working
+plugins/context/skills/shield/SKILL.md	# 12 sources / batch 3 = 4 batches → auto-detects ralph mode
+plugins/context/skills/shield/SKILL.md	# Collect all summaries
+plugins/context/skills/shield/SKILL.md	# Create manifest from sources
+plugins/context/skills/shield/SKILL.md	# Example: MCP documentation (12 pages, auto-ralph)
+plugins/context/skills/shield/SKILL.md	# Get next batch (each item carries the manifest's task)
+plugins/context/skills/shield/SKILL.md	# Record a source the agent could not read
+plugins/context/skills/shield/SKILL.md	# Replace <OUTPUT_DIR> below with the directory from the "Output:" line.
+plugins/context/skills/shield/SKILL.md	# Result: ~100:1 compression, each iteration uses fresh context
+plugins/context/skills/shield/SKILL.md	# Visualize workflow (full animated demo)
+plugins/context/skills/shield/SKILL.md	/ralph-loop Process one batch per iteration from shield manifest OUTPUT_DIR/manifest.json then exit. Scripts at ${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh. Each iteration: check status, if COMPLETE or BLOCKED then collect summaries and synthesize and name any failed sources and output promise DONE, otherwise get next-batch, for each figma item one at a time first read it yourself with the Figma MCP tool get_design_context, and if Claude Code saved the result to a file pass that path as its location, otherwise save the result once to OUTPUT_DIR/figma-INDEX.md and pass that path as its location since sub-agents cannot call MCP tools, spawn 3 parallel agents of subagent type context:content-distiller with sonnet model, passing each item as the prompt, write each agent reply to OUTPUT_DIR/reply-INDEX.md with the Write tool. When a reply starts with FAILED: save only the text after the prefix and use mark-failed with --reason-file. For all other replies use mark-done with --summary-file. Then exit so ralph gives a fresh context for the next batch. --completion-promise DONE --max-iterations MAX
+plugins/context/skills/shield/SKILL.md	BATCH_SIZE = batch size from manifest
+plugins/context/skills/shield/SKILL.md	TOTAL_BATCHES = ceil(TOTAL_SOURCES / BATCH_SIZE)
+plugins/context/skills/shield/SKILL.md	TOTAL_SOURCES = number of sources in manifest
+plugins/context/skills/shield/SKILL.md	if TOTAL_BATCHES <= 2: → DIRECT MODE (process in current session)
+plugins/context/skills/shield/SKILL.md	if TOTAL_BATCHES > 2: → RALPH MODE (delegate to ralph-loop)
+plugins/context/skills/shield/SKILL.md	type:key1=value1,key2=value2,label=Human Name

@@ -464,11 +464,28 @@ check "only Quartz missing, --install: the stub installs nothing, so exit 1 nami
 grep -Eq '^pip -m pip install --only-binary :all: -c [^ ]+ pyobjc-framework-Quartz==13\.0$' "$TMP/deps-log" \
   && ok "only Quartz missing: the pip call names only pyobjc-framework-Quartz==13.0, with a constraints file" \
   || bad "only Quartz missing: the pip call names only pyobjc-framework-Quartz==13.0, with a constraints file" "$(cat "$TMP/deps-log")"
-[[ "$(wc -l < "$TMP/constraints-seen" | tr -d ' ')" == 5 ]] && ok "only Quartz missing: the constraints file still holds all five pins" || bad "only Quartz missing: the constraints file still holds all five pins" "$(cat "$TMP/constraints-seen")"
+# The constraints file holds only the missing packages (plus the pyobjc pair when Quartz is
+# missing), so pip never pins, and so never replaces, a package that is already installed.
+[[ "$(cat "$TMP/constraints-seen" 2>/dev/null)" == "$(printf '%s\n' pyobjc-core==13.0 pyobjc-framework-Cocoa==13.0 pyobjc-framework-Quartz==13.0)" ]] \
+  && ok "only Quartz missing: the constraints file holds exactly the three pyobjc pins" || bad "only Quartz missing: the constraints file holds exactly the three pyobjc pins" "$(cat "$TMP/constraints-seen" 2>/dev/null)"
 : > "$TMP/deps-log"
-run_in "$PROJ" env PATH="$TMP/deps-bin:$TMP/stubs:$PATH" PYTHONPATH="$TMP/nmiss" DEPS_LOG="$TMP/deps-log" FAKE_PIP=ok "$REC/install-deps.sh" --install
+rm -f "$TMP/constraints-seen"
+run_in "$PROJ" env PATH="$TMP/deps-bin:$TMP/stubs:$PATH" PYTHONPATH="$TMP/nmiss" DEPS_LOG="$TMP/deps-log" DEPS_CONSTRAINTS_SEEN="$TMP/constraints-seen" FAKE_PIP=ok "$REC/install-deps.sh" --install
 grep -Eq '^pip -m pip install --only-binary :all: -c [^ ]+ numpy==2\.5\.4$' "$TMP/deps-log" \
   && ok "only numpy missing: the pip call names only numpy==2.5.4" || bad "only numpy missing: the pip call names only numpy==2.5.4" "$(cat "$TMP/deps-log")"
+[[ "$(cat "$TMP/constraints-seen" 2>/dev/null)" == numpy==2.5.4 ]] && ok "only numpy missing: the constraints file holds exactly numpy==2.5.4" || bad "only numpy missing: the constraints file holds exactly numpy==2.5.4" "$(cat "$TMP/constraints-seen" 2>/dev/null)"
+# Only cv2 missing: exactly the opencv line, no numpy line.
+mkdir -p "$TMP/cmiss"
+cp "$TMP/allmods/Quartz.py" "$TMP/allmods/numpy.py" "$TMP/cmiss/"
+printf 'raise ImportError("blocked by run-tests.sh")\n' > "$TMP/cmiss/cv2.py"
+: > "$TMP/deps-log"
+rm -f "$TMP/constraints-seen"
+run_in "$PROJ" env PATH="$TMP/deps-bin:$TMP/stubs:$PATH" PYTHONPATH="$TMP/cmiss" DEPS_LOG="$TMP/deps-log" DEPS_CONSTRAINTS_SEEN="$TMP/constraints-seen" FAKE_PIP=ok "$REC/install-deps.sh" --install
+[[ "$(cat "$TMP/constraints-seen" 2>/dev/null)" == opencv-python==4.14.0.94 ]] && ok "only cv2 missing: the constraints file holds exactly opencv-python==4.14.0.94 (no numpy line)" || bad "only cv2 missing: the constraints file holds exactly opencv-python==4.14.0.94 (no numpy line)" "$(cat "$TMP/constraints-seen" 2>/dev/null)"
+grep -Eq '^pip -m pip install --only-binary :all: -c [^ ]+ opencv-python==4\.14\.0\.94$' "$TMP/deps-log" \
+  && ok "only cv2 missing: the pip call names only opencv-python==4.14.0.94" || bad "only cv2 missing: the pip call names only opencv-python==4.14.0.94" "$(cat "$TMP/deps-log")"
+help_out="$("$REC/install-deps.sh" --help 2>&1 | tr '\n' ' ' | sed 's/  */ /g')"
+case "$help_out" in *"pip may still upgrade an installed package if a missing one needs a newer version; it tells you when it does."*) ok "install-deps help says pip may upgrade an installed package, and says so" ;; *) bad "install-deps help says pip may upgrade an installed package" "$help_out" ;; esac
 # ffmpeg missing, every module importable: only the brew line; --install calls brew and no pip.
 # The PATH has no ffmpeg (a fake python3, and a brew that logs to its own file).
 mkdir -p "$TMP/noff-bin"
@@ -1164,6 +1181,21 @@ case "$OUT" in *"react@19.2.3"*) bad "the note lists only what floats" "$OUT" ;;
 sed 's/"typescript": "5.9.3"/"typescript": "^5.9.3"/' "$TMP/work/no-flag/package.json" > "$OLD/package.json"
 run_in "$PROJ" env PATH="$TMP/npm-ok:$PATH" "$PRO/scaffold-project.sh" "$OLD" --install
 check "a ^ range in devDependencies floats: --install exit 1" 1 "" 'typescript@\^5\.9\.3'
+# A floating version in optionalDependencies or peerDependencies counts too (direct dependencies).
+for blk in optionalDependencies:lucide-react:latest peerDependencies:react:^19.2.3; do
+  IFS=: read -r bkey bname bspec <<EOF_BLK
+$blk
+EOF_BLK
+  node -e 'const fs=require("fs");const p=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));p[process.argv[2]]={[process.argv[3]]:process.argv[4]};fs.writeFileSync(process.argv[5],JSON.stringify(p,null,2));' -- "$TMP/work/no-flag/package.json" "$bkey" "$bname" "$bspec" "$OLD/package.json"
+  rm -f "$TMP/npm-ok-log"
+  run_in "$PROJ" env PATH="$TMP/npm-ok:$PATH" "$PRO/scaffold-project.sh" "$OLD" --install
+  check "a floating $bname@$bspec in $bkey and --install: exit 1, naming it" 1 "" "$bname@"
+  [[ ! -e "$TMP/npm-ok-log" ]] && ok "a floating $bkey entry: npm is never called" || bad "a floating $bkey entry: npm is never called" "$(cat "$TMP/npm-ok-log")"
+done
+# A block that is not an object cannot be checked: refused, like unreadable JSON.
+node -e 'const fs=require("fs");const p=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));p.peerDependencies="react";fs.writeFileSync(process.argv[2],JSON.stringify(p,null,2));' -- "$TMP/work/no-flag/package.json" "$OLD/package.json"
+run_in "$PROJ" env PATH="$TMP/npm-ok:$PATH" "$PRO/scaffold-project.sh" "$OLD" --install
+check "a peerDependencies block that is not an object and --install: exit 1" 1 "" 'cannot check that the dependency versions are exact'
 # A manifest that cannot be read is never called pinned: --install refuses it.
 printf '{ not json' > "$OLD/package.json"
 run_in "$PROJ" env PATH="$TMP/npm-ok:$PATH" "$PRO/scaffold-project.sh" "$OLD" --install
@@ -1405,13 +1437,19 @@ const page = {
   evaluate: async (fn, arg) => { if (arg !== undefined) log("hide " + arg); return { scrollHeight: 1, clientHeight: 1 }; },
   screenshot: async (o) => { fs.writeFileSync(o.path, "png"); log("shot " + o.path); },
 };
-// The browser is "installed" when FAKE_PW_BROWSER names a file that exists (default: this file).
+// launch() resolves unless FAKE_PW_LAUNCH=reject, or FAKE_PW_BROWSER names a file that does not
+// exist (the browser is "installed" when that file exists). executablePath() always names a file
+// that exists, so a path check alone would call the browser present.
 exports.chromium = {
-  executablePath: () => process.env.FAKE_PW_BROWSER || __filename,
-  launch: async () => ({
+  executablePath: () => __filename,
+  launch: async () => {
+    if (process.env.FAKE_PW_LAUNCH === "reject") throw new Error("browser failed to launch");
+    if (process.env.FAKE_PW_BROWSER && !fs.existsSync(process.env.FAKE_PW_BROWSER)) throw new Error("browser is not installed");
+    return {
     newContext: async (o) => { log("ctx " + JSON.stringify(o)); return { newPage: async () => page }; },
     close: async () => log("close"),
-  }),
+    };
+  },
 };
 JSEND
   : > "$TMP/pw-log"
@@ -1449,6 +1487,15 @@ JSEND
   run_in "$CS" env PATH="$CSPATH" NI_LOG="$TMP/ni-log" FAKE_PW_LOG="$TMP/pw-log" "$PRO/capture-screenshots.sh" shots3 --install
   check "capture --install: the browser is there already: exit 0" 0 'Done! Screenshots saved'
   [[ ! -s "$TMP/ni-log" ]] && ok "capture --install: a browser that is there is not reinstalled" || bad "capture --install: a browser that is there is not reinstalled" "$(cat "$TMP/ni-log")"
+  # executablePath() names a file that exists, but launch() rejects: that is a missing browser.
+  : > "$TMP/ni-log"
+  : > "$TMP/pw-log"
+  run_in "$CS" env PATH="$CSPATH" NI_LOG="$TMP/ni-log" FAKE_PW_LOG="$TMP/pw-log" FAKE_PW_LAUNCH=reject "$PRO/capture-screenshots.sh" shots4
+  check "capture: the browser path exists but launch fails, no --install: exit 3" 3 "" 'Would install: the Chromium browser for playwright'
+  [[ ! -s "$TMP/ni-log" && ! -s "$TMP/pw-log" ]] && ok "capture: a browser that will not launch, no --install: no npx, no capture" || bad "capture: a browser that will not launch, no --install: no npx, no capture" "$(cat "$TMP/ni-log" "$TMP/pw-log")"
+  run_in "$CS" env PATH="$CSPATH" NI_LOG="$TMP/ni-log" FAKE_PW_LOG="$TMP/pw-log" FAKE_PW_LAUNCH=reject "$PRO/capture-screenshots.sh" shots4 --install
+  check "capture --install: the browser path exists but launch still fails after the install: exit 1" 1 "" 'still missing after the install'
+  [[ "$(cat "$TMP/ni-log")" == "npx --no-install playwright install chromium" ]] && ok "capture --install: a browser that will not launch gets one install attempt" || bad "capture --install: a browser that will not launch gets one install attempt" "$(cat "$TMP/ni-log")"
 else
   skip "capture-screenshots.sh capture program: node is not installed"
 fi
@@ -1471,7 +1518,9 @@ RP="$TMP/rp proj"
 mkdir -p "$RP/src" "$RP/node_modules/.bin" "$TMP/rp-bin"
 printf '#!/bin/sh\necho "eslint ran"\nexit "${FAKE_ESLINT_RC:-0}"\n' > "$RP/node_modules/.bin/eslint"
 printf '#!/bin/sh\nexit "${FAKE_TSC_RC:-0}"\n' > "$RP/node_modules/.bin/tsc"
-printf '#!/bin/sh\necho "npx $*" >> "$RP_LOG"\n[ "$1" = remotion ] && [ "$2" = render ] && : > "$4"\nexit 0\n' > "$TMP/rp-bin/npx"
+printf '#!/bin/sh\nexit 0\n' > "$RP/node_modules/.bin/remotion"
+chmod +x "$RP/node_modules/.bin/remotion"
+printf '#!/bin/sh\necho "npx $*" >> "$RP_LOG"\n[ "$1" = --no-install ] && [ "$2" = remotion ] && [ "$3" = render ] && : > "$5"\nexit 0\n' > "$TMP/rp-bin/npx"
 printf '#!/bin/sh\nexit 0\n' > "$TMP/rp-bin/ffprobe"
 printf '#!/bin/sh\necho "ffmpeg: boom" >&2\nexit "${FAKE_FFMPEG_RC:-0}"\n' > "$TMP/rp-bin/ffmpeg"
 chmod +x "$RP/node_modules/.bin/eslint" "$RP/node_modules/.bin/tsc" "$TMP/rp-bin/npx" "$TMP/rp-bin/ffprobe" "$TMP/rp-bin/ffmpeg"
@@ -1483,11 +1532,17 @@ printf '<Composition id="Main" />\n' > "$RP/src/Root.tsx"
 : > "$TMP/rp-log"
 run_in "$RP" env "$RPENV" RP_LOG="$TMP/rp-log" "$PRO/render-and-preview.sh" --no-open
 check "one composition is auto-detected and rendered, exit 0" 0 'Auto-detected composition: Main'
-grep -Fq 'npx remotion render Main out/video.mp4' "$TMP/rp-log" && ok "the render runs for the detected id" || bad "the render runs for the detected id" "$(cat "$TMP/rp-log")"
+grep -Fxq 'npx --no-install remotion render Main out/video.mp4' "$TMP/rp-log" && ok "the render runs the project's remotion with npx --no-install" || bad "the render runs the project's remotion with npx --no-install" "$(cat "$TMP/rp-log")"
+mv "$RP/node_modules/.bin/remotion" "$TMP/rp-remotion.off"
+: > "$TMP/rp-log"
+run_in "$RP" env "$RPENV" RP_LOG="$TMP/rp-log" "$PRO/render-and-preview.sh" --no-open
+check "no remotion in node_modules/.bin: exit 1, names it" 1 "" 'remotion is not installed in this project'
+[[ ! -s "$TMP/rp-log" ]] && ok "no remotion in node_modules/.bin: npx is never called" || bad "no remotion in node_modules/.bin: npx is never called" "$(cat "$TMP/rp-log")"
+mv "$TMP/rp-remotion.off" "$RP/node_modules/.bin/remotion"
 : > "$TMP/rp-log"
 run_in "$RP" env "$RPENV" RP_LOG="$TMP/rp-log" "$PRO/render-and-preview.sh" --no-open --output -dash.mp4
 check "--output -dash.mp4 is not read as an option by dirname, exit 0" 0 'Rendering Main'
-grep -Fq 'npx remotion render Main ./-dash.mp4' "$TMP/rp-log" && ok "--output -dash.mp4 reaches the render as ./-dash.mp4" || bad "--output -dash.mp4 reaches the render as ./-dash.mp4" "$(cat "$TMP/rp-log")"
+grep -Fq 'npx --no-install remotion render Main ./-dash.mp4' "$TMP/rp-log" && ok "--output -dash.mp4 reaches the render as ./-dash.mp4" || bad "--output -dash.mp4 reaches the render as ./-dash.mp4" "$(cat "$TMP/rp-log")"
 run_in "$RP" env "$RPENV" RP_LOG="$TMP/rp-log" FAKE_ESLINT_RC=1 "$PRO/render-and-preview.sh" --no-open
 check "eslint exit 1 is reported as lint errors" 1 "" 'ESLint errors found'
 run_in "$RP" env "$RPENV" RP_LOG="$TMP/rp-log" FAKE_ESLINT_RC=2 "$PRO/render-and-preview.sh" --no-open
@@ -1566,9 +1621,12 @@ fm_run 'https://assets.mixkit.co/music/738/738.mp3\n'
 check "an allowed https URL downloads, exit 0" 0 'Downloaded: public/audio/bg-music-raw.mp3'
 [[ "$(cat "$FM/public/audio/bg-music-raw.mp3" 2>/dev/null)" == ID3data ]] && ok "the download lands at --out" || bad "the download lands at --out" "missing or wrong"
 # The values, not just the flags: an adjacent pair, so "--proto" cannot pass on a different value.
-for pair in '--proto|=https' '--max-redirs|0' '--max-filesize|52428800' '-w|%{http_code} %{redirect_url}'; do
+for pair in '--proto|=https' '--max-redirs|0' '--max-filesize|52428800' '--connect-timeout|20' '--max-time|300' '-w|%{http_code} %{redirect_url}'; do
   fm_adjacent "${pair%%|*}" "${pair#*|}" && ok "curl gets ${pair%%|*} ${pair#*|}" || bad "curl gets ${pair%%|*} ${pair#*|}" "$(tr '\n' ' ' < "$TMP/fm-log")"
 done
+# -q first: curl reads ~/.curlrc unless -q is its first argument (line 1 of the log is "--call--").
+[[ "$(sed -n 2p "$TMP/fm-log")" == -q ]] && ok "curl's first argument is -q (no ~/.curlrc)" || bad "curl's first argument is -q (no ~/.curlrc)" "$(tr '\n' ' ' < "$TMP/fm-log")"
+grep -Fxq -- --globoff "$TMP/fm-log" && ok "curl gets --globoff" || bad "curl gets --globoff" "$(tr '\n' ' ' < "$TMP/fm-log")"
 grep -Eq -- '^-[a-zA-Z]*f[a-zA-Z]*$' "$TMP/fm-log" && ok "curl gets -f (an HTTP error fails the call)" || bad "curl gets -f" "$(tr '\n' ' ' < "$TMP/fm-log")"
 for flag in -L --location --proto-redir; do
   grep -Fxq -- "$flag" "$TMP/fm-log" && bad "curl does not get $flag (the script follows redirects itself)" "found $flag" || ok "curl does not get $flag (the script follows redirects itself)"
@@ -1646,7 +1704,22 @@ fm_chain '302 https://cdn.pixabay.com/dl/a,b.mp3?sig=a,b;c=d&e=f%2B' '200 '
 fm_run 'https://assets.mixkit.co/a.mp3\n' FAKE_CHAIN="$TMP/fm-chain"
 check "a redirect to an allowed host with a comma and ; in the path and query: downloads" 0 'Downloaded:'
 grep -Fxq 'https://cdn.pixabay.com/dl/a,b.mp3?sig=a,b;c=d&e=f%2B' "$TMP/fm-urls" && ok "that redirect URL reaches curl as one argument, unchanged" || bad "that redirect URL reaches curl as one argument, unchanged" "$(cat "$TMP/fm-urls")"
-[[ ! -e "$FM/c=d&e=f%2B" ]] && ok "a ; in a redirect URL is not run as a command" || bad "a ; in a redirect URL is not run as a command" "stray file"
+# A redirect URL that holds shell syntax ($(>PWNED) has no space, so it passes the hop check) must
+# arrive as one argument, byte for byte, and must never run. A script that put the hop URL into
+# eval would create PWNED.
+rm -f "$FM/PWNED" "$TMP/PWNED"
+fm_chain '302 https://cdn.pixabay.com/dl/$(>PWNED)`>PWNED`a.mp3' '200 '
+fm_run 'https://assets.mixkit.co/a.mp3\n' FAKE_CHAIN="$TMP/fm-chain"
+check "a redirect URL holding \$( ) and backticks (no space): downloads" 0 'Downloaded:'
+grep -Fxq 'https://cdn.pixabay.com/dl/$(>PWNED)`>PWNED`a.mp3' "$TMP/fm-urls" && ok "that redirect URL reaches curl byte for byte" || bad "that redirect URL reaches curl byte for byte" "$(cat "$TMP/fm-urls")"
+[[ ! -e "$FM/PWNED" && ! -e "$PWD/PWNED" ]] && ok "shell syntax in a redirect URL is never run (no PWNED file)" || bad "shell syntax in a redirect URL is never run (no PWNED file)" "PWNED exists"
+# { } and [ ] in a hop URL are sent literally, as one request (curl would otherwise expand them).
+fm_chain '302 https://cdn.pixabay.com/dl/{a,b}/[1-2].mp3' '200 '
+fm_run 'https://assets.mixkit.co/a.mp3\n' FAKE_CHAIN="$TMP/fm-chain"
+check "a redirect URL with {a,b} and [1-2]: downloads" 0 'Downloaded:'
+[[ "$(grep -c . "$TMP/fm-urls")" == 2 ]] && ok "a redirect URL with {a,b} and [1-2]: exactly one more request" || bad "a redirect URL with {a,b} and [1-2]: exactly one more request" "$(cat "$TMP/fm-urls")"
+grep -Fxq 'https://cdn.pixabay.com/dl/{a,b}/[1-2].mp3' "$TMP/fm-urls" && ok "a redirect URL with {a,b} and [1-2]: logged byte for byte" || bad "a redirect URL with {a,b} and [1-2]: logged byte for byte" "$(cat "$TMP/fm-urls")"
+grep -Fxq -- --globoff "$TMP/fm-log" && ok "a redirect URL with {a,b} and [1-2]: --globoff is in argv" || bad "a redirect URL with {a,b} and [1-2]: --globoff is in argv" "$(tr '\n' ' ' < "$TMP/fm-log")"
 fm_chain '302 https://cdn.pixabay.com/a b.mp3' '200 '
 fm_run 'https://assets.mixkit.co/a.mp3\n' FAKE_CHAIN="$TMP/fm-chain"
 check "a redirect URL with a space: exit 1" 1 "" 'a redirect leads off the allowed hosts'
@@ -1677,151 +1750,64 @@ check "no --out exits 2 with the usage" 2 "" 'Usage:'
 run_in "$FM" env "$FMENV" FM_LOG="$TMP/fm-log" "$PRO/fetch-music.sh" --url-file
 check "--url-file with no value exits 2" 2 "" 'Option --url-file needs a value'
 echo "installs are asked for, not assumed (#371)"
-# No SKILL.md, agent or README shows a command with --install; the docs tell the model to run
-# without it, show the list and ask. figma lives in ui-design and is checked there.
-# The scan joins backslash-continued lines first (a flag on the second line of a command is still
-# part of that command). In a fenced block every joined line is a command: a .sh and --install on
-# it fails. Outside a fence a joined line fails when .sh is followed by a space and later
-# --install, or when one inline code span holds both. SEEN lines are positive controls: a scan
-# that saw no real command would pass on anything.
-cat > "$TMP/scan-install.py" <<'PYEND'
-import re, sys
-
-def joined(path):
-    out, buf, start, fence = [], "", 0, False
-    for no, line in enumerate(open(path, encoding="utf-8"), 1):
-        l = line.rstrip("\n")
-        if re.match(r"\s*(`{3,}|~{3,})", l):
-            fence = not fence
-            continue
-        if l.endswith("\\"):
-            if not buf:
-                start = no
-            buf += l[:-1] + " "
-            continue
-        out.append((start if buf else no, buf + l, fence))
-        buf = ""
-    return out
-
-seen_capture = seen_voice = 0
-for path in sys.argv[1:]:
-    for no, t, fence in joined(path):
-        if "scripts/capture-screenshots.sh" in t:
-            seen_capture += 1
-        if fence and "generate-voiceover.sh" in t:
-            seen_voice += 1
-        bad = False
-        if fence:
-            bad = ".sh" in t and "--install" in t
-        else:
-            bad = bool(re.search(r'\.sh"? [^`]*--install', t)) or any(".sh" in sp and "--install" in sp for sp in re.findall(r"`([^`]*)`", t))
-        if bad:
-            print("PROBLEM %s:%d: %s" % (path, no, t.strip()[:120]))
-print("SEEN capture=%d voice=%d" % (seen_capture, seen_voice))
-PYEND
-scan_files=("$SKILLS"/*/SKILL.md "$AGENTS"/*.md "$ROOT/README.md")
-scan_out="$(python3 "$TMP/scan-install.py" "${scan_files[@]}" 2>&1)" || scan_out="PROBLEM the scan failed: $scan_out"
-hits="$(printf '%s\n' "$scan_out" | grep '^PROBLEM' || true)"
-[[ -z "$hits" ]] && ok "no doc example runs an installer with --install (continued lines joined)" || bad "no doc example runs an installer with --install (continued lines joined)" "$hits"
-printf '%s\n' "$scan_out" | grep -Eq '^SEEN capture=[1-9][0-9]* voice=[1-9][0-9]*$' \
-  && ok "the --install scan saw capture-screenshots.sh and generate-voiceover.sh commands (positive control)" \
-  || bad "the --install scan saw capture-screenshots.sh and generate-voiceover.sh commands (positive control)" "$(printf '%s\n' "$scan_out" | grep '^SEEN')"
-# The scan must catch a flag on a continuation line, and an inline span, and let prose through.
-printf '```bash\n"${CLAUDE_SKILL_DIR}/scripts/capture-screenshots.sh" out \\\n  --url x --install\n```\n' > "$TMP/scan-fix1.md"
-printf 'Run `scripts/x.sh out --install` now.\n' > "$TMP/scan-fix2.md"
-printf '`a.sh` and `b.sh` need a package; run again with `--install` added.\n' > "$TMP/scan-fix3.md"
-python3 "$TMP/scan-install.py" "$TMP/scan-fix1.md" | grep -q '^PROBLEM' && ok "the --install scan flags --install on a continued line" || bad "the --install scan flags --install on a continued line" "not flagged"
-python3 "$TMP/scan-install.py" "$TMP/scan-fix2.md" | grep -q '^PROBLEM' && ok "the --install scan flags an inline command with --install" || bad "the --install scan flags an inline command with --install" "not flagged"
-python3 "$TMP/scan-install.py" "$TMP/scan-fix3.md" | grep -q '^PROBLEM' && bad "the --install scan lets prose that names --install through" "flagged" || ok "the --install scan lets prose that names --install through"
+# Every shell command the docs show, and every pip install line in the scripts, is listed by
+# tests/doc-commands.py and compared with tests/doc-commands.golden. Any difference fails. This
+# replaces the regex scans that looked for bad forms (each fix left a gap next to it): a changed
+# command is now read by a person before the golden file is updated.
+GOLDEN="$HERE/doc-commands.golden"
+EXTRACT="$HERE/doc-commands.py"
+dc_extract() {
+  python3 -I "$EXTRACT" --root "$ROOT" --prefix plugins/demo-video --md 'skills/*/SKILL.md' --md README.md --md 'agents/*.md' \
+    --src 'skills/**/*.sh' --src 'skills/**/*.py' "$@"
+}
+if dc_extract > "$TMP/doc-commands.now" 2> "$TMP/doc-commands.err"; then
+  if diff -u "$GOLDEN" "$TMP/doc-commands.now" > "$TMP/doc-commands.diff"; then
+    ok "the shell commands in the docs and scripts match doc-commands.golden"
+  else
+    bad "the shell commands in the docs and scripts match doc-commands.golden" "A shell command in the docs changed. Check it does not type untrusted text into a command, pass --install without asking, or install an unpinned package, then update $GOLDEN. $(head -12 "$TMP/doc-commands.diff" | tr '\n' '~')"
+  fi
+else
+  bad "the shell commands in the docs and scripts match doc-commands.golden" "the extractor failed: $(cat "$TMP/doc-commands.err")"
+fi
+# Positive controls: a golden file and an extractor that read nothing would agree with each other.
+[[ "$(grep -c . "$GOLDEN")" -ge 5 ]] && ok "doc-commands.golden holds at least 5 lines" || bad "doc-commands.golden holds at least 5 lines" "$(grep -c . "$GOLDEN") lines"
+dc_extract --stats > "$TMP/doc-commands.stats" 2>&1 || true
+stat_bad=""
+stat_files=0
+stat_shell=0
+while IFS=$'\t' read -r stag spath sfences sshell smarkers; do
+  [[ "$stag" == STAT ]] || { stat_bad="$stat_bad [no STAT line: $stag]"; continue; }
+  stat_files=$((stat_files + 1))
+  nf="${sfences#fences=}"; ns="${sshell#shell=}"; nm="${smarkers#markers=}"
+  real="$(grep -cE '^[[:space:]]*(```|~~~)' "$ROOT/${spath#plugins/demo-video/}" || true)"
+  [[ "$nm" == "$real" && "$((nf * 2))" == "$real" ]] || stat_bad="$stat_bad [$spath: extractor saw $nf fences / $nm markers, the file has $real fence lines]"
+  stat_shell=$((stat_shell + ns))
+done < "$TMP/doc-commands.stats"
+[[ -z "$stat_bad" && "$stat_files" -ge 12 && "$stat_shell" -ge 1 ]] && ok "the extractor sees every fenced block in all $stat_files scanned files ($stat_shell shell blocks)" || bad "the extractor sees every fenced block in every scanned file" "files=$stat_files shell=$stat_shell $stat_bad"
+TAB="$(printf '\t')"
+[[ "$(grep -c "${TAB}INLINE${TAB}" "$GOLDEN")" -ge 1 && "$(grep -cE "\.(sh|py)${TAB}.*pip3? install" "$GOLDEN")" -ge 3 ]] && ok "the golden file holds inline spans and the pip install lines of the scripts (positive control)" || bad "the golden file holds inline spans and the pip install lines of the scripts (positive control)" "missing"
+# Fixed-string checks on the golden file, in case an update misses one.
+# A fenced command (two fields) in a .md file never has --install, never types text into say, and
+# never puts text after --instructions (a <placeholder> is fine).
+bad_lines="$(awk -F'\t' -v q="'" 'NF == 2 && $1 ~ /\.md$/ && ($2 ~ /(^| )--install( |$)/ || $2 ~ ("(^|[^A-Za-z])say +[-\"" q "]") || $2 ~ /--instructions +[^< ]/) { print }' "$GOLDEN")"
+[[ -z "$bad_lines" ]] && ok "no fenced command in the golden file has --install, say with text, or --instructions with text" || bad "no fenced command in the golden file has --install, say with text, or --instructions with text" "$bad_lines"
+grep -Fq -- '--summary "' "$GOLDEN" && bad "no golden line has --summary \"" "found" || ok "no golden line has --summary \""
+grep -F -- '--reason "' "$GOLDEN" | grep -Fv -- '--reason "404 not found"' | grep -q . && bad "no golden line has --reason \"" "found" || ok "no golden line has --reason \""
+# The extractor itself: a flag on a continued line, an inline span and a pip line are all listed.
+mkdir -p "$TMP/dc-fix/skills/x" "$TMP/dc-fix/skills/y"
+printf '```bash\n"${CLAUDE_SKILL_DIR}/scripts/a.sh" out \\\n  --url x \\\n  --install\n```\nRun `scripts/b.sh --install` now. Also `npx   serve`.\n' > "$TMP/dc-fix/skills/x/SKILL.md"
+printf 'pip3 install requests\n' > "$TMP/dc-fix/skills/y/install.sh"
+dc_fix="$(python3 -I "$EXTRACT" --root "$TMP/dc-fix" --prefix plugins/fix --md 'skills/*/SKILL.md' --src 'skills/**/*.sh')"
+want="$(printf 'plugins/fix/skills/x/SKILL.md\t"${CLAUDE_SKILL_DIR}/scripts/a.sh" out --url x --install\nplugins/fix/skills/x/SKILL.md\tINLINE\tnpx serve\nplugins/fix/skills/x/SKILL.md\tINLINE\tscripts/b.sh --install\nplugins/fix/skills/y/install.sh\tpip3 install requests')"
+[[ "$dc_fix" == "$want" ]] && ok "the extractor lists a continued command joined, inline spans and a script pip line" || bad "the extractor lists a continued command joined, inline spans and a script pip line" "$dc_fix"
 for f in "$SKILLS/record/SKILL.md" "$SKILLS/produce/SKILL.md"; do
   has "$(basename "$(dirname "$f")") SKILL.md says to ask the user before --install" "$f" 'Ask the user, then run again with `--install` only after they say yes'
   has "$(basename "$(dirname "$f")") SKILL.md forbids adding --install unasked" "$f" 'Never add `--install` on your own'
 done
-# Every `pip install` / `pip3 install` anywhere in the plugin's .sh, .py and .md files (not
-# tests/, not a CHANGELOG, which names old commands) must give every package an exact pin (==)
-# or expand a pinned list. The expansions allowed are the install-deps.sh variables PIP_PINS,
-# MISSING_PINS and CONSTRAINTS_FILE. Flags are skipped. A command ends at a backtick, 2>&1, ; or ).
-# The one exception is an error message that says "pip install failed (see above)", not a command.
-cat > "$TMP/scan-pip.py" <<'PYEND'
-import os, re, sys
-ALLOWED_VARS = ("$PIP_PINS", "$MISSING_PINS", "$CONSTRAINTS_FILE")
-EXCEPTIONS = ("pip install failed (see above)",)
-n_cmds = 0
-for base in sys.argv[1:]:
-    for d, dirs, files in os.walk(base):
-        for f in files:
-            if f == "CHANGELOG.md" or not f.endswith((".sh", ".py", ".md")):
-                continue
-            path = os.path.join(d, f)
-            for no, line in enumerate(open(path, encoding="utf-8", errors="replace"), 1):
-                m = re.search(r"pip3?\s+install\b(.*)", line)
-                if not m:
-                    continue
-                if any(e in line for e in EXCEPTIONS):
-                    continue
-                n_cmds += 1
-                rest = re.split(r"\\?`|2>&1|;|\)\s*;", m.group(1))[0]
-                for tok in rest.split():
-                    tok = tok.strip('"\'')
-                    if tok.startswith("-") or tok == ":all:" or tok in ALLOWED_VARS or "==" in tok:
-                        continue
-                    print("PROBLEM %s:%d: unpinned package %r in: %s" % (path, no, tok, line.strip()[:100]))
-print("SEEN commands=%d" % n_cmds)
-PYEND
-scan_out="$(python3 "$TMP/scan-pip.py" "$ROOT" 2>&1)" || scan_out="PROBLEM the scan failed: $scan_out"
-hits="$(printf '%s\n' "$scan_out" | grep '^PROBLEM' || true)"
-[[ -z "$hits" ]] && ok "no script or doc names an unpinned pip install" || bad "no script or doc names an unpinned pip install" "$hits"
-printf '%s\n' "$scan_out" | grep -Eq '^SEEN commands=([3-9]|[1-9][0-9]+)$' && ok "the pip scan saw the install-deps.sh pip commands (positive control)" || bad "the pip scan saw the install-deps.sh pip commands (positive control)" "$(printf '%s\n' "$scan_out" | grep '^SEEN')"
-mkdir -p "$TMP/scan-pipfix"
-printf 'pip3 install --user requests numpy==1.0\n' > "$TMP/scan-pipfix/a.md"
-python3 "$TMP/scan-pip.py" "$TMP/scan-pipfix" | grep -q 'unpinned package .requests' && ok "the pip scan flags an unpinned package next to a pinned one" || bad "the pip scan flags an unpinned package next to a pinned one" "not flagged"
-
 echo "narrator: text goes through a file, never the command line (#366)"
 lacks "the narrator does not type text into say" "$AGENTS/product-video-narrator.md" 'say -v'
 lacks "the narrator has no inline Node TTS program" "$AGENTS/product-video-narrator.md" 'import OpenAI'
 lacks "the narrator puts no --instructions on the command line" "$AGENTS/product-video-narrator.md" '--instructions'
-# Stronger than a fixed string: say with an option or a quote after it types text on a command line, and
-# --instructions with anything but a placeholder after it puts model text on one. Continued lines are
-# joined, so a value on the second line counts.
-cat > "$TMP/scan-voice.py" <<'PYEND'
-import re, sys
-SAY = re.compile(r"(^|[^a-z])say\s+(-|\"|')")
-INSTR = re.compile(r"--instructions\s+[^<\s]")
-
-def joined(path):
-    out, buf, fence = [], "", False
-    for line in open(path, encoding="utf-8"):
-        l = line.rstrip("\n")
-        if re.match(r"\s*(`{3,}|~{3,})", l):
-            fence = not fence
-            continue
-        if l.endswith("\\"):
-            buf += l[:-1] + " "
-            continue
-        out.append((buf + l, fence))
-        buf = ""
-    return out
-
-narrator, produce = sys.argv[1], sys.argv[2]
-seen_n = seen_p = 0
-for t, fence in joined(narrator):
-    if '"<generateVoiceover>"' in t:
-        seen_n += 1
-    if SAY.search(t):
-        print("PROBLEM narrator types text into say: " + t.strip()[:100])
-    if INSTR.search(t):
-        print("PROBLEM narrator puts --instructions text on a command: " + t.strip()[:100])
-for t, fence in joined(produce):
-    if "generate-voiceover.sh" in t and fence:
-        seen_p += 1
-        if INSTR.search(t):
-            print("PROBLEM produce SKILL.md command has --instructions text: " + t.strip()[:100])
-print("SEEN narrator=%d produce=%d" % (seen_n, seen_p))
-PYEND
-scan_out="$(python3 "$TMP/scan-voice.py" "$AGENTS/product-video-narrator.md" "$SKILLS/produce/SKILL.md" 2>&1)" || scan_out="PROBLEM the scan failed: $scan_out"
-hits="$(printf '%s\n' "$scan_out" | grep '^PROBLEM' || true)"
-[[ -z "$hits" ]] && ok "the narrator and the generate-voiceover.sh commands type no text into say or --instructions" || bad "the narrator and the generate-voiceover.sh commands type no text into say or --instructions" "$hits"
-printf '%s\n' "$scan_out" | grep -Eq '^SEEN narrator=[1-9][0-9]* produce=[1-9][0-9]*$' && ok "the voice scan saw the narrator and produce commands (positive control)" || bad "the voice scan saw the narrator and produce commands (positive control)" "$(printf '%s\n' "$scan_out" | grep '^SEEN')"
 has "the narrator runs the generate-voiceover.sh path it is given" "$AGENTS/product-video-narrator.md" '"<generateVoiceover>" narration.json'
 has "the narrator never passes --install" "$AGENTS/product-video-narrator.md" 'Never pass `--install` yourself'
 has "produce SKILL.md passes the narrator the generate-voiceover.sh path" "$SKILLS/produce/SKILL.md" 'as `generateVoiceover`'

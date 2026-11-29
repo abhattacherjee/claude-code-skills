@@ -29,8 +29,10 @@ With --install it installs ffmpeg with Homebrew and the Python packages at these
 exact versions with \`python3 -m pip install --only-binary :all:\` (wheels only, so
 no package build script runs), into the same python3 that runs the scripts:
     $PIP_PINS
-Only the missing ones are named in the pip call. Anything already installed is left alone. At the end it checks every import again
-and exits 1 if one still fails. macOS only.
+Only the missing ones are named in the pip call. Anything already installed is left alone:
+it is not named, and it is not pinned in the constraints file. pip may still upgrade an
+installed package if a missing one needs a newer version; it tells you when it does. At the end
+it checks every import again and exits 1 if one still fails. macOS only.
 
 Exit codes: 0 everything is installed, 1 an error, 2 usage, 3 something is
 missing and --install was not given.
@@ -78,6 +80,7 @@ else
 fi
 # Only the missing packages are installed, each at its exact pin from PIP_PINS.
 MISSING_PINS=""
+MISSING_NAMES=""
 for check in "pyobjc-framework-Quartz|from Quartz import CGEventCreate" "opencv-python|import cv2" "numpy|import numpy"; do
     name="${check%%|*}"
     if module_ok "${check#*|}"; then
@@ -85,6 +88,7 @@ for check in "pyobjc-framework-Quartz|from Quartz import CGEventCreate" "opencv-
     else
         printf '  %-26s missing\n' "$name:"
         NEED_PIP=true
+        MISSING_NAMES="$MISSING_NAMES $name "
         for pin in $PIP_PINS; do
             [[ "${pin%%==*}" == "$name" ]] && MISSING_PINS="${MISSING_PINS:+$MISSING_PINS }$pin"
         done
@@ -116,16 +120,25 @@ if $NEED_FFMPEG; then
     fi
 fi
 
-# One pip call for the missing packages: pip resolves their dependencies once, against the
-# constraints for the whole set (so a dependency pip has to install is pinned too, and a package
-# that is already installed is not replaced unless pip needs a different version).
+# One pip call for the missing packages: pip resolves their dependencies once, against constraints
+# for the missing packages only (plus the pyobjc packages Quartz needs). So a dependency pip has to
+# install is pinned too, and a package that is already installed is not pinned by us: pip leaves
+# it alone unless a missing package needs a different version, and then it says so.
 # A Python managed by Homebrew or the OS refuses (PEP 668, "externally-managed-environment");
 # say how to get past that instead of showing pip's long error alone.
 if $NEED_PIP; then
     echo "  python packages:           installing $MISSING_PINS ..."
     CONSTRAINTS_FILE="$(mktemp "${TMPDIR:-/tmp}/demo-video-constraints.XXXXXX")"
     trap 'rm -f -- "$CONSTRAINTS_FILE"' EXIT
-    printf '%s\n' "$PIP_CONSTRAINTS" > "$CONSTRAINTS_FILE"
+    : > "$CONSTRAINTS_FILE"
+    while IFS= read -r line; do
+        cname="${line%%==*}"
+        case "$cname" in
+            pyobjc-core|pyobjc-framework-Cocoa) want=false; [[ "$MISSING_NAMES" == *" pyobjc-framework-Quartz "* ]] && want=true ;;
+            *) want=false; [[ "$MISSING_NAMES" == *" $cname "* ]] && want=true ;;
+        esac
+        if $want; then printf '%s\n' "$line" >> "$CONSTRAINTS_FILE"; fi
+    done <<< "$PIP_CONSTRAINTS"
     # shellcheck disable=SC2086  # MISSING_PINS is a list of fixed words taken from PIP_PINS
     if out=$(python3 -m pip install --only-binary :all: -c "$CONSTRAINTS_FILE" $MISSING_PINS 2>&1); then
         printf '%s\n' "$out" | tail -n 1

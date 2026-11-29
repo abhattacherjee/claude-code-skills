@@ -102,11 +102,14 @@ trap 'rm -f -- "$TMP_OUT"' EXIT
 
 # Follow redirects by hand: --max-redirs 0 makes curl stop at the first answer, and each redirect
 # URL is checked here before the next request, so a host that is not allowed is never contacted.
+# -q must be the first argument: curl reads ~/.curlrc unless it is, and a config line such as
+# "location" would make curl follow redirects itself. --globoff sends { } [ ] in a hop URL
+# literally, as one request, instead of expanding them into several.
 CUR="$URL"
 HOPS=0
 while :; do
   : > "$TMP_OUT"
-  if ! RESULT="$(curl -fsS --proto =https --max-redirs 0 \
+  if ! RESULT="$(curl -q -fsS --globoff --proto =https --max-redirs 0 \
       --max-filesize "$MAX_BYTES" --connect-timeout 20 --max-time 300 \
       -w '%{http_code} %{redirect_url}' -o "$TMP_OUT" "$CUR")"; then
     die "the download failed: $CUR"

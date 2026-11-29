@@ -67,7 +67,7 @@ Options:
 - `--name "<NAME>"` sets the `name` in `package.json`. Without it, the name is the directory name. Use it when the user gave a project name. npm only accepts lowercase letters, digits and hyphens, so for "Launch Reel" pass `launch-reel` and keep "Launch Reel" as the title inside the video.
 - `--install` also runs `npm install`. Without it the script writes the files, installs nothing and prints a `Would install:` line. Show the user that line. Ask the user, then run again with `--install` only after they say yes. Never add `--install` on your own. `--skip-install` is still accepted and means the default.
 
-The script creates a complete Remotion + Tailwind + Lucide project with Google Fonts pre-configured. Every dependency in `package.json` is pinned to an exact version. If `<PROJECT_DIR>/remotion.config.ts` already exists, it leaves the files alone (and with `--install` only runs `npm install`), so running it again after a failed install finishes the install. It first checks that every version in that `package.json` is an exact `x.y.z`: an old scaffold with `latest` or `^1.2.3` is named in the `Would install:` note, and `--install` refuses it (exit 1) until you set exact versions.
+The script creates a complete Remotion + Tailwind + Lucide project with Google Fonts pre-configured. Every direct dependency in `package.json` is pinned to an exact version. If `<PROJECT_DIR>/remotion.config.ts` already exists, it leaves the files alone (and with `--install` only runs `npm install`), so running it again after a failed install finishes the install. It first checks that every direct dependency in that `package.json` (`dependencies`, `devDependencies`, `optionalDependencies`, `peerDependencies`) is an exact `x.y.z` (transitive packages are not checked). An old scaffold with `latest` or `^1.2.3` is named in the `Would install:` note, and `--install` refuses it (exit 1) until you set exact versions.
 
 `capture-screenshots.sh` and `generate-voiceover.sh` (OpenAI) need `playwright@1.65.1` and `openai@7.57.0` in the project. When one is missing the script exits 3 with a `Would install:` line and installs nothing: show it to the user, and with their yes run the same command again with `--install` added. A sub-agent never adds `--install`; it reports the exit 3 back.
 
@@ -288,7 +288,7 @@ Use the `render-and-preview.sh` script for the full render → verify → previe
 The script:
 1. Runs the project's eslint + tsc (fails fast on errors; says so when they are not installed)
 2. Auto-detects the composition ID when `src/Root.tsx` has exactly one (pass the ID when it has several)
-3. Renders to MP4 via `npx remotion render`
+3. Renders to MP4 via `npx --no-install remotion render` (the project's own remotion; it downloads nothing)
 4. Prints video specs (resolution, duration, size, codec)
 5. Optionally generates a 7-frame contact sheet for visual verification
 6. Opens the rendered video in the system player
@@ -304,7 +304,7 @@ Read: out/video-contact-sheet.png
 
 For frame-by-frame scrubbing during development:
 ```bash
-npx remotion studio  # Opens at http://localhost:3000
+npx --no-install remotion studio  # Opens at http://localhost:3000. Uses the project's own pinned remotion; downloads nothing.
 ```
 
 ## Critical Rules

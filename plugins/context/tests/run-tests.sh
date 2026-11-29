@@ -762,90 +762,54 @@ grep -Fq 'subagent_type: "context:content-distiller"' "$SKILLS/shield/SKILL.md" 
 grep -Fq 'subagent_type: "context:conversation-summarizer"' "$SKILLS/search/SKILL.md" && ok "search starts subagent_type context:conversation-summarizer" || bad "search starts subagent_type context:conversation-summarizer" "line not found in search/SKILL.md"
 grep -Eq '^Task\(' "$SKILLS/search/SKILL.md" && bad "search starts its agent with Agent(...), not the old Task(...)" "a Task( line is still there" || ok "search starts its agent with Agent(...), not the old Task(...)"
 grep -Fq 'manage-manifest.sh" mark-failed' "$SKILLS/shield/SKILL.md" && ok "shield Step 3 tells the model how to record a failed source (mark-failed)" || bad "shield Step 3 tells the model how to record a failed source (mark-failed)" "no mark-failed command in shield/SKILL.md"
-# Check the commands the Step 3 text tells the model to run, not just that some flag is named
-# somewhere: parse the fenced blocks of shield/SKILL.md, join backslash-continued lines, and check
-# each manage-manifest.sh mark-done / mark-failed command and the whole ralph-loop prompt.
-# Reply text must go by file (--summary-file, --reason-file). The one inline --reason allowed is
-# the fixed `--reason "404 not found"` example in the Quick Check usage block, outside Step 3.
-cat > "$TMP/scan-shield.py" <<'PYEND'
-import re, sys
-fence, step, blocks, cur = False, None, [], None
-for no, line in enumerate(open(sys.argv[1], encoding="utf-8"), 1):
-    l = line.rstrip("\n")
-    if re.match(r"\s*(`{3,}|~{3,})", l):
-        if fence:
-            blocks.append(cur)
-            cur = None
-        else:
-            cur = {"no": no, "step": step, "lines": []}
-        fence = not fence
-        continue
-    if fence:
-        cur["lines"].append(l)
-        continue
-    h = re.match(r"(#+)\s+(.*)", l)
-    if h:
-        m = re.match(r"Step\s+(\d+)", h.group(2))
-        step = int(m.group(1)) if m else (None if len(h.group(1)) <= 2 else step)
-if fence:
-    print("PROBLEM unclosed code fence")
-
-def join(lines):
-    out, buf = [], ""
-    for l in lines:
-        if l.endswith("\\"):
-            buf += l[:-1] + " "
-        else:
-            out.append(buf + l)
-            buf = ""
-    return out
-
-n_done = n_failed = n_failed3 = n_ralph = 0
-for b in blocks:
-    for t in join(b["lines"]):
-        kind = "done" if 'manage-manifest.sh" mark-done' in t else "failed" if 'manage-manifest.sh" mark-failed' in t else None
-        if kind == "done":
-            n_done += 1
-            if "--summary-file" not in t:
-                print("PROBLEM line %d: mark-done without --summary-file: %s" % (b["no"], t.strip()[:100]))
-        if kind == "failed":
-            n_failed += 1
-            if b["step"] == 3:
-                n_failed3 += 1
-                if "--reason-file" not in t:
-                    print("PROBLEM line %d: Step 3 mark-failed without --reason-file: %s" % (b["no"], t.strip()[:100]))
-        if kind:
-            t2 = t.replace('--reason "404 not found"', "", 1) if (kind == "failed" and b["step"] != 3) else t
-            if re.search(r'--(summary|reason)\s+["\']', t2):
-                print("PROBLEM line %d: reply text on the command line: %s" % (b["no"], t.strip()[:100]))
-    body = [x for x in b["lines"] if x.strip()]
-    if body and body[0].startswith("/ralph-loop"):
-        n_ralph += 1
-        prompt = " ".join(body)
-        if len(body) != 1:
-            print("PROBLEM line %d: the ralph-loop prompt is %d lines, not one" % (b["no"], len(body)))
-        if "--completion-promise DONE --max-iterations MAX" not in prompt:
-            print("PROBLEM line %d: the ralph-loop prompt lacks --completion-promise DONE --max-iterations MAX" % b["no"])
-        bad = sorted(set(c for c in prompt if c in "()<>`"))
-        if bad:
-            print("PROBLEM line %d: the ralph-loop prompt holds %s" % (b["no"], " ".join(bad)))
-print("SEEN done=%d failed=%d failed_step3=%d ralph=%d" % (n_done, n_failed, n_failed3, n_ralph))
-PYEND
-scan_out="$(python3 "$TMP/scan-shield.py" "$SKILLS/shield/SKILL.md" 2>&1)" || scan_out="PROBLEM the scan failed: $scan_out"
-hits="$(printf '%s\n' "$scan_out" | grep '^PROBLEM' || true)"
-[[ -z "$hits" ]] && ok "shield Step 3: mark-done uses --summary-file, mark-failed uses --reason-file, no reply text inline, one-line ralph prompt" || bad "shield Step 3: mark-done uses --summary-file, mark-failed uses --reason-file, no reply text inline, one-line ralph prompt" "$hits"
-printf '%s\n' "$scan_out" | grep -Eq '^SEEN done=[1-9][0-9]* failed=[1-9][0-9]* failed_step3=[1-9][0-9]* ralph=1$' \
-  && ok "the shield scan saw mark-done, mark-failed (also in Step 3) and one ralph-loop block (positive control)" \
-  || bad "the shield scan saw mark-done, mark-failed (also in Step 3) and one ralph-loop block (positive control)" "$(printf '%s\n' "$scan_out" | grep '^SEEN')"
-# Fixtures: the scan must flag each bad form, or it proves nothing.
-shield_flags() { printf '%s\n' "$1" > "$TMP/scan-shield-fix.md"; python3 "$TMP/scan-shield.py" "$TMP/scan-shield-fix.md" | grep -c '^PROBLEM' || true; }
-NL=$'\n'
-[[ "$(shield_flags "### Step 3: x${NL}\`\`\`bash${NL}\"x/manage-manifest.sh\" mark-done --index 1 --summary \"text\"${NL}\`\`\`")" -ge 1 ]] && ok "the shield scan flags mark-done --summary \"text\"" || bad "the shield scan flags mark-done --summary \"text\"" "not flagged"
-[[ "$(shield_flags "### Step 3: x${NL}\`\`\`bash${NL}\"x/manage-manifest.sh\" mark-failed \\${NL}  --index 1 --reason \"boom\"${NL}\`\`\`")" -ge 1 ]] && ok "the shield scan flags a Step 3 mark-failed --reason on a continued line" || bad "the shield scan flags a Step 3 mark-failed --reason on a continued line" "not flagged"
-[[ "$(shield_flags "### Step 3: x${NL}\`\`\`bash${NL}\"x/manage-manifest.sh\" mark-failed --index 1 --reason \"404 not found\"${NL}\`\`\`")" -ge 1 ]] && ok "the shield scan allows the 404 example only outside Step 3" || bad "the shield scan allows the 404 example only outside Step 3" "not flagged"
-[[ "$(shield_flags "## Quick Check${NL}\`\`\`bash${NL}\"x/manage-manifest.sh\" mark-failed --index 1 --reason \"404 not found\"${NL}\`\`\`")" == 0 ]] && ok "the shield scan lets the Quick Check 404 example through" || bad "the shield scan lets the Quick Check 404 example through" "flagged"
-[[ "$(shield_flags "\`\`\`${NL}/ralph-loop do a thing${NL}and more (here) --completion-promise DONE --max-iterations MAX${NL}\`\`\`")" -ge 2 ]] && ok "the shield scan flags a two-line ralph prompt with parentheses" || bad "the shield scan flags a two-line ralph prompt with parentheses" "not flagged"
-[[ "$(shield_flags "\`\`\`${NL}/ralph-loop do a thing --completion-promise DONE${NL}\`\`\`")" -ge 1 ]] && ok "the shield scan flags a ralph prompt without --max-iterations MAX" || bad "the shield scan flags a ralph prompt without --max-iterations MAX" "not flagged"
+# Every shell command shield/SKILL.md shows is listed by tests/doc-commands.py and compared with
+# tests/doc-commands.golden (the commands the Step 3 text tells the model to run, the mark-done and
+# mark-failed forms, and the whole ralph-loop prompt). Any difference fails. This replaces a regex
+# scan that looked for bad forms: a changed command is now read by a person before the golden file
+# is updated.
+GOLDEN="$HERE/doc-commands.golden"
+EXTRACT="$HERE/doc-commands.py"
+dc_extract() {
+  python3 -I "$EXTRACT" --root "$SKILLS" --prefix plugins/context/skills --md shield/SKILL.md "$@"
+}
+if dc_extract > "$TMP/doc-commands.now" 2> "$TMP/doc-commands.err"; then
+  if diff -u "$GOLDEN" "$TMP/doc-commands.now" > "$TMP/doc-commands.diff"; then
+    ok "the shell commands in shield/SKILL.md match doc-commands.golden"
+  else
+    bad "the shell commands in shield/SKILL.md match doc-commands.golden" "A shell command in the docs changed. Check it does not type untrusted text into a command, pass --install without asking, or install an unpinned package, then update $GOLDEN. $(head -12 "$TMP/doc-commands.diff" | tr '\n' '~')"
+  fi
+else
+  bad "the shell commands in shield/SKILL.md match doc-commands.golden" "the extractor failed: $(cat "$TMP/doc-commands.err")"
+fi
+# Positive controls: a golden file and an extractor that read nothing would agree with each other.
+[[ "$(grep -c . "$GOLDEN")" -ge 5 ]] && ok "doc-commands.golden holds at least 5 lines" || bad "doc-commands.golden holds at least 5 lines" "$(grep -c . "$GOLDEN") lines"
+dc_extract --stats > "$TMP/doc-commands.stats" 2>&1 || true
+stat_bad=""
+stat_files=0
+stat_shell=0
+while IFS=$'\t' read -r stag spath sfences sshell smarkers; do
+  [[ "$stag" == STAT ]] || { stat_bad="$stat_bad [no STAT line: $stag]"; continue; }
+  stat_files=$((stat_files + 1))
+  nf="${sfences#fences=}"; ns="${sshell#shell=}"; nm="${smarkers#markers=}"
+  real="$(grep -cE '^[[:space:]]*(```|~~~)' "$SKILLS/${spath#plugins/context/skills/}" || true)"
+  [[ "$nm" == "$real" && "$((nf * 2))" == "$real" ]] || stat_bad="$stat_bad [$spath: extractor saw $nf fences / $nm markers, the file has $real fence lines]"
+  stat_shell=$((stat_shell + ns))
+done < "$TMP/doc-commands.stats"
+[[ -z "$stat_bad" && "$stat_files" -ge 1 && "$stat_shell" -ge 1 ]] && ok "the extractor sees every fenced block in shield/SKILL.md ($stat_shell shell blocks)" || bad "the extractor sees every fenced block in shield/SKILL.md" "files=$stat_files shell=$stat_shell $stat_bad"
+# Fixed-string checks on the golden file, in case an update misses one.
+grep -F 'manage-manifest.sh" mark-done' "$GOLDEN" | grep -Fq -- '--summary-file' && ok "the golden file has a mark-done line with --summary-file" || bad "the golden file has a mark-done line with --summary-file" "none"
+grep -F 'manage-manifest.sh" mark-done' "$GOLDEN" | grep -Fv -- '--summary-file' | grep -q . && bad "every mark-done line in the golden file uses --summary-file" "$(grep -F 'manage-manifest.sh" mark-done' "$GOLDEN" | grep -Fv -- '--summary-file')" || ok "every mark-done line in the golden file uses --summary-file"
+grep -F 'manage-manifest.sh" mark-failed' "$GOLDEN" | grep -Fq -- '--reason-file' && ok "the golden file has a Step 3 mark-failed line with --reason-file" || bad "the golden file has a Step 3 mark-failed line with --reason-file" "none"
+grep -F 'manage-manifest.sh" mark-failed' "$GOLDEN" | grep -Fv -- '--reason-file' | grep -Fv -- '--reason "404 not found"' | grep -q . && bad "every mark-failed line in the golden file uses --reason-file (the named 404 example aside)" "found another" || ok "every mark-failed line in the golden file uses --reason-file (the named 404 example aside)"
+grep -Fq -- '--summary "' "$GOLDEN" && bad "no golden line has --summary \"" "found" || ok "no golden line has --summary \""
+grep -F -- '--reason "' "$GOLDEN" | grep -Fv -- '--reason "404 not found"' | grep -q . && bad "no golden line has --reason \"" "found" || ok "no golden line has --reason \""
+[[ "$(grep -c "$(printf '\t')/ralph-loop " "$GOLDEN")" == 1 ]] && ok "the golden file has exactly one ralph-loop prompt line" || bad "the golden file has exactly one ralph-loop prompt line" "$(grep -c "$(printf '\t')/ralph-loop " "$GOLDEN")"
+grep -F "$(printf '\t')/ralph-loop " "$GOLDEN" | grep -Fq -- '--completion-promise DONE --max-iterations MAX' && ok "the ralph-loop prompt ends with --completion-promise DONE --max-iterations MAX" || bad "the ralph-loop prompt ends with --completion-promise DONE --max-iterations MAX" "missing"
+# The extractor itself: a flag on a continued line is joined, and a --summary "text" stays visible.
+mkdir -p "$TMP/dc-fix/shield"
+printf '### Step 3\n```bash\n"x/manage-manifest.sh" mark-failed \\\n  --index 1 \\\n  --reason "boom"\n```\n' > "$TMP/dc-fix/shield/SKILL.md"
+dc_fix="$(python3 -I "$EXTRACT" --root "$TMP/dc-fix" --prefix plugins/fix --md shield/SKILL.md)"
+[[ "$dc_fix" == "$(printf 'plugins/fix/shield/SKILL.md\t"x/manage-manifest.sh" mark-failed --index 1 --reason "boom"')" ]] && ok "the extractor joins a continued command and keeps --reason \"boom\" visible" || bad "the extractor joins a continued command and keeps --reason \"boom\" visible" "$dc_fix"
 grep -Fq 'FAILED:' "$AGENTS/content-distiller.md" && grep -Fq 'FAILED:' "$SKILLS/shield/SKILL.md" && ok "the distiller and shield Step 3 agree on the FAILED: prefix" || bad "the distiller and shield Step 3 agree on the FAILED: prefix" "FAILED: missing from agents/content-distiller.md or shield/SKILL.md"
 grep -Fq 'subagent_type: "general-purpose"' "$SKILLS/shield/SKILL.md" && bad "shield no longer starts a general-purpose agent for the distiller" "found subagent_type general-purpose" || ok "shield no longer starts a general-purpose agent for the distiller"
 # (The README may say where the old loose copies lived, so it is not checked here.)
