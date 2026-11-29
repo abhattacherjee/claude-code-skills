@@ -7,6 +7,10 @@ Format: Monorepo-level events only. For per-skill change details, see `plugins/<
 
 ## [Unreleased]
 
+### Security
+
+- **github-board: small hardening items (#378).** prune-branches deletes a finished hotfix or release branch only when a merged PR from this repo has its exact tip. Config and cache files are written mode 600. A PR body full of unclosed `<!--` no longer takes seconds to read. `gh api` gets ids with `-f`, and every `-F` value is checked as a number first. github-board 1.8.1.
+
 ## [4.5.0] - 2026-11-28
 
 ### Added

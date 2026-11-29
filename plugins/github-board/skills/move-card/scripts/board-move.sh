@@ -254,6 +254,10 @@ milestone_step() {
     return 0
   fi
   num=${out%%$'\t'*}; title=${out#*$'\t'}
+  if ! [[ "$num" =~ ^[0-9]+$ ]]; then
+    echo "Warning: milestone not set: next-release milestone number is not numeric ($num)." >&2
+    return 0
+  fi
   if [[ "$num" == "$MS_CUR_NUM" ]]; then
     if [[ "$1" == dry ]]; then echo "[dry-run] milestone: unchanged ($title)"; else echo "milestone: unchanged ($title)"; fi
     return 0

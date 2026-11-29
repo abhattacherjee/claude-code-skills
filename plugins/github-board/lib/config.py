@@ -55,7 +55,9 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
@@ -333,6 +335,22 @@ def read_payload(from_file: Optional[str]) -> Any:
         raise ConfigError(f"the init payload is not valid JSON ({e})", "<payload>")
 
 
+def _write_private(path: Path, text: str) -> None:
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".gb-", suffix=".tmp")
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", closefd=False) as stream:
+                stream.write(text)
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+    except BaseException:
+        with suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
 def init_config(payload: Any, require: Optional[str] = None, force: bool = False) -> Path:
     """Merge payload's top-level keys into the config and write it.
 
@@ -370,11 +388,9 @@ def init_config(payload: Any, require: Optional[str] = None, force: bool = False
     # link's target and replaces the target, so the link survives. Replacing the link path
     # itself would turn it into a plain file and leave the dotfile stale.
     target = path.resolve() if path.is_symlink() else path
-    tmp = target.with_name(target.name + ".tmp")
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_text(json.dumps(merged, indent=2) + "\n")
-        os.replace(tmp, target)
+        _write_private(target, json.dumps(merged, indent=2) + "\n")
     except OSError as e:
         raise ConfigError(f"cannot write {path}: {e}", "<file>")
     return path
@@ -444,13 +460,11 @@ def cache_put(key: Any, value: Any, now: Optional[float] = None) -> bool:
         return False
     try:
         d = cache_dir()
-        d.mkdir(parents=True, exist_ok=True)
+        d.mkdir(parents=True, exist_ok=True, mode=0o700)
         f = _cache_file(key)
-        tmp = f.with_name(f"{f.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps({"key": _key_tuple(key),
-                                   "fetched_at": time.time() if now is None else now,
-                                   "value": value}))
-        os.replace(tmp, f)
+        entry = {"key": _key_tuple(key), "fetched_at": time.time() if now is None else now,
+                 "value": value}
+        _write_private(f, json.dumps(entry))
         return True
     except OSError as e:
         if not _cache_warned:
@@ -617,9 +631,7 @@ def load_milestones(repo: str, cache: Optional[str] = None) -> list:
     found = fetch_milestones(repo)
     if cache:
         try:
-            tmp = Path(f"{cache}.{os.getpid()}.tmp")
-            tmp.write_text(json.dumps(found))
-            os.replace(tmp, cache)
+            _write_private(Path(cache), json.dumps(found))
         except OSError:
             pass                 # a cache must never fail its caller
     return found
