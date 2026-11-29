@@ -2,6 +2,15 @@
 
 All notable changes to the **github-board** plugin are documented here.
 
+## [1.8.1] - 2026-11-28
+
+### Security
+
+- `prune-branches` 2.1.1: a `hotfix/*` or `release/*` branch is deleted only when its tip is in `origin/main` AND equals the head commit of a merged PR from the same repo (#378). Before, being in `origin/main` was enough, so a branch pushed from main with no commits of its own was deleted. Such a branch, a reused name, or a release merged locally with no PR is now reported as `KEPT (on main, no merged PR at this tip)`. A failed PR lookup reports `UNKNOWN`, leaves the branch alone, and exits 3.
+- `lib/config.py` writes the config file, cache entries and the milestone cache as mode 600, also when it replaces an older 644 file. A new cache directory is made mode 700; an existing directory keeps its mode. The temp file has a random name and is removed when a write fails.
+- `plan-milestones` 2.3.1 and `plan-week` 2.3.2: an unclosed `<!--` in a PR body now hides the rest of the body, and reading such a body takes linear time (a 64 KB body took 3 s before). GitHub does the same when the comment starts a line. After a mid-line unclosed `<!--`, GitHub still shows later text, so a `Closes #N` there is no longer counted. The two parsers stay identical.
+- `create-board` 3.0.3: `link-repo.sh` passes the project and repo ids with `-f`, not `-F` (`-F` type-infers and reads `@file`). `sync-workflows.sh` refuses a `--new-number` that is not a number (exit 2). `move-card` 2.1.2, `plan-milestones` and `promote-shipped` 2.1.5: a milestone or issue number is checked as digits before it goes to `gh api -F`.
+
 ## [1.8.0] - 2026-11-28
 
 ### Changed

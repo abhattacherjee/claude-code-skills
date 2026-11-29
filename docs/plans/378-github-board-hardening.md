@@ -40,8 +40,8 @@ Delegate: codex — two one-line regex edits plus tests, pytest check.
 Files: `skills/plan-milestones/scripts/release-focus.py:103`, `skills/plan-week/scripts/weekly-focus.py:691`, `tests/test_release_focus.py`, `tests/test_weekly_focus.py`.
 
 New pattern, identical in both files:
-`NON_TEXT_RE = re.compile(r"<!--.*?(?:-->|\Z)|```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)|`[^`\n]*`", re.S)`
-An unclosed `<!--`, ``` or `~~~` now hides the rest of the body (CommonMark does the same). Update the "Known limit" comment above `CLOSING_RE` in both files to say so.
+`NON_TEXT_RE = re.compile(r"<!--.*?(?:-->|\Z)|```.*?```|~~~.*?~~~|`[^`\n]*`", re.S)`
+Only the comment branch changes: fence branches are already linear (an opener equals its closer; measured). An unclosed `<!--` now hides the rest of the body. `gh api markdown` shows GitHub does the same when the comment starts a line, but not mid-line (`a <!-- b\nCloses #5` still shows `Closes #5`), so a `Closes #N` after a mid-line unclosed comment is missed. The user chose this (option A) over a helper that keeps the old results exactly. Update the "Known limit" comment above `CLOSING_RE` in both files to say so.
 
 Tests: a body of `"<!--" * 16000` (64 KB) is stripped by `NON_TEXT_RE.sub` in under 0.5 s (3.0 s before); `"Fixes #4 <!-- note\nCloses #5"` gives {4} only, in both `release-focus.closing_issues` and weekly-focus `body_closing_keys` (or whatever the weekly-focus reader is named — find it at `weekly-focus.py:767`); a closed comment still strips only its span. The identity test at `test_release_focus.py:218` must still pass.
 
