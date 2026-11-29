@@ -297,11 +297,15 @@ if [[ ${#AGENT_FILES[@]} -gt 0 ]]; then
   echo "--- agent tools ---"
   for f in "${AGENT_FILES[@]}"; do
     base="$(basename "$f")"
-    # awk prints one line: NOFM | NOTOOLS | EMPTY | STAR | TOOLS<TAB><value>
+    # awk prints one status line, with a tab-separated value for BADITEM and TOOLS.
     RESULT="$(awk '
       function trim(value) {
         sub(/^[[:space:]]+/, "", value)
         sub(/[[:space:]]+$/, "", value)
+        return value
+      }
+      function strip_properties(value) {
+        while (sub(/^(![^[:space:]]*|&[^[:space:]]+)([[:space:]]+|$)/, "", value)) {}
         return value
       }
       function strip_comment(value,    rest, offset) {
@@ -318,13 +322,21 @@ if [[ ${#AGENT_FILES[@]} -gt 0 ]]; then
         return value
       }
       function add_item(item) {
-        item = trim(item)
+        item = trim(strip_properties(trim(item)))
         if (item == "~" || item == "null") return
         if (item ~ /^".*"$/ || item ~ /^\047.*\047$/) {
           item = substr(item, 2, length(item) - 2)
         }
-        if (item == "*") star = 1
-        if (item != "") items = (items == "" ? item : items ", " item)
+        if (item == "") return
+        if (item == "*") {
+          star = 1
+        } else if (item ~ /^\*/) {
+          alias = 1
+        } else if (item !~ /^[A-Za-z][A-Za-z0-9_-]*(\([^()]*\))?$/) {
+          if (baditem == "") baditem = item
+        } else {
+          items = (items == "" ? item : items ", " item)
+        }
       }
       { sub(/\r$/, "") }
       NR == 1 { if ($0 != "---") { print "NOFM"; done = 1; exit } ; infm = 1; next }
@@ -332,8 +344,7 @@ if [[ ${#AGENT_FILES[@]} -gt 0 ]]; then
       infm {
         if (!seen && $0 ~ /^tools:/) {
           seen = 1
-          v = trim(strip_comment(substr($0, length("tools:") + 1)))
-          while (sub(/^(![^[:space:]]*|&[^[:space:]]+)[[:space:]]+/, "", v)) {}
+          v = strip_properties(trim(strip_comment(substr($0, length("tools:") + 1))))
           inlist = (v == "")
           # A folded or literal block (">-", "|") is a string, not a tool list.
           if (v ~ /^[>|]/) blockscalar = 1
@@ -361,15 +372,19 @@ if [[ ${#AGENT_FILES[@]} -gt 0 ]]; then
         if (!seen) { print "NOTOOLS"; exit }
         if (blockscalar) { print "BLOCK"; exit }
         if (star) { print "STAR"; exit }
+        if (alias) { print "ALIAS"; exit }
+        if (baditem != "") { print "BADITEM\t" baditem; exit }
         if (items == "") { print "EMPTY"; exit }
         print "TOOLS\t" items
       }' "$f")"
     case "$RESULT" in
       NOFM)    fail "agents/$base: no YAML frontmatter" ;;
       NOTOOLS) fail "agents/$base: no tools: line in frontmatter" ;;
-      EMPTY)   fail "agents/$base: tools: is empty" ;;
-      STAR)    fail "agents/$base: tools: must not be *" ;;
       BLOCK)   fail "agents/$base: tools: must be a list or comma-separated names, not a block string" ;;
+      STAR)    fail "agents/$base: tools: must not be *" ;;
+      ALIAS)   fail "agents/$base: tools: must not use an alias" ;;
+      BADITEM*) fail "agents/$base: tools: item is not a tool name: ${RESULT#BADITEM	}" ;;
+      EMPTY)   fail "agents/$base: tools: is empty" ;;
       TOOLS*)  pass "agents/$base: tools: ${RESULT#TOOLS	}" ;;
       *)       fail "agents/$base: could not read frontmatter" ;;
     esac
