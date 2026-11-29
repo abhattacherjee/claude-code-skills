@@ -584,6 +584,82 @@ section_has_prose_placeholder() {
 # File operations (DRY_RUN-aware)
 # ============================================================
 
+# Render the contribution guide shared by individual skill repositories.
+render_individual_contributing() {
+  local scope="### Improving this skill
+
+- Edit \`SKILL.md\` to improve the skill's instructions or metadata
+- Add or improve scripts in \`scripts/\`
+- Add or update reference material in \`references/\`
+- Fix bugs or improve documentation"
+  # macOS awk accepts multiline text through the environment.
+  CONTRIBUTING_SCOPE="$scope" awk -v repo="$2" -v user="$3" '
+    /\{\{CONTRIBUTING_SCOPE\}\}/ { print ENVIRON["CONTRIBUTING_SCOPE"]; next }
+    {
+      gsub(/\{\{REPO_NAME\}\}/, repo)
+      gsub(/\{\{GITHUB_USER\}\}/, user)
+      gsub(/\{\{VALIDATE_COMMAND\}\}/, "scripts/validate-skill.sh .")
+      print
+    }
+  ' "$1"
+}
+
+# Both rsync and recursive diff accept these basename patterns.
+PUBLISH_EXCLUDES=(
+  --exclude='.git' --exclude='.claude' --exclude='.DS_Store'
+  --exclude='.[eE][nN][vV]*' --exclude='*.[pP][eE][mM]' --exclude='*.[kK][eE][yY]'
+  --exclude='__pycache__' --exclude='*.pyc' --exclude='node_modules'
+)
+
+# rsync --delete keeps excluded files in a destination, so a secret an older
+# release copied would survive. --delete-excluded would also remove .git,
+# .claude and .DS_Store, and macOS openrsync ignores protect filters. So
+# purge_excluded removes the secret-like and cache names after the copy and
+# leaves .git, .claude and .DS_Store alone.
+purge_excluded() {
+  find "$1" -mindepth 1 \( -name .git -o -name .claude \) -prune -o \
+    \( -iname '.env*' -o -iname '*.pem' -o -iname '*.key' -o -name __pycache__ \
+       -o -name '*.pyc' -o -name node_modules \) -prune -exec rm -rf {} +
+}
+
+# Count regular files with the same filters as the copy.
+publish_file_count() (
+  set -o pipefail
+  rsync -r --list-only "$@" | awk '/^-/ {n++} END {print n+0}'
+)
+
+# True when a file name matches the secret-like patterns in PUBLISH_EXCLUDES
+# (.env*, *.pem, *.key), in any letter case: the default macOS volume treats
+# .ENV and .env as one file. Keep this in step with that list.
+secret_like_name() {
+  local name
+  name=$(printf '%s' "${1##*/}" | tr '[:upper:]' '[:lower:]')
+  case "$name" in
+    .env*|*.pem|*.key) return 0 ;;
+  esac
+  return 1
+}
+
+# The trailing slash lets a checked source directory have another name.
+# Skip the directories PUBLISH_EXCLUDES leaves out, since they are not copied,
+# but check every other entry, including dangling links.
+check_copy_links() {
+  local label="$1" src="$2" kind="$3" link ex prune=()
+  # Prune every excluded name (from PUBLISH_EXCLUDES): those are not copied.
+  for ex in "${PUBLISH_EXCLUDES[@]}"; do prune+=(-o -name "${ex#--exclude=}"); done
+  if [[ "$kind" == directory && -d "$src" ]]; then
+    if ! link=$(find "$src/" -mindepth 1 -type d \( -false "${prune[@]}" \) -prune -o -type l -print -quit); then
+      printf '%s: could not scan the source directory\n' "$label"
+      return 1
+    fi
+    [[ -n "$link" ]] || return 0
+  elif [[ ! -L "$src" ]]; then
+    return 0
+  fi
+  printf '%s: refusing to copy a symlink\n' "$label"
+  return 1
+}
+
 # Write content to a file (skip if exists, unless overwrite=true)
 # Usage: write_file <filepath> <content> <label> [overwrite]
 # Requires: DRY_RUN variable in calling scope
@@ -623,6 +699,7 @@ copy_file() {
   local dst="$2"
   local label="$3"
 
+  check_copy_links "Error: $label" "$src" file >&2 || return 1
   if [[ ! -f "$src" ]]; then
     return
   fi
@@ -647,7 +724,7 @@ copy_file() {
   fi
 }
 
-# Copy a directory via rsync (excluding .git, .claude, .DS_Store)
+# Copy a directory with the publish exclusions.
 # Usage: copy_dir <src> <dst> <label>
 # Requires: DRY_RUN variable in calling scope
 copy_dir() {
@@ -655,17 +732,20 @@ copy_dir() {
   local dst="$2"
   local label="$3"
 
+  check_copy_links "Error: $label" "$src" directory >&2 || return 1
   if [[ ! -d "$src" ]]; then
     return
   fi
 
   if $DRY_RUN; then
     local count
-    count=$(find "$src" -type f | wc -l | tr -d ' ')
+    count=$(publish_file_count "${PUBLISH_EXCLUDES[@]}" "$src/")
     echo "  WOULD COPY    $label ($count files)"
   else
     mkdir -p "$dst"
-    rsync -a --delete --exclude='.git' --exclude='.claude' --exclude='.DS_Store' "$src/" "$dst/"
+    rsync -a --delete "${PUBLISH_EXCLUDES[@]}" "$src/" "$dst/"
+    # Also remove excluded files an older copy left behind.
+    purge_excluded "$dst"
     echo "  SYNCED  $label"
   fi
 }
@@ -673,6 +753,40 @@ copy_dir() {
 # ============================================================
 # GitHub / path utilities
 # ============================================================
+
+# Print each staged finding as a path and pattern class. A nonzero status
+# means the scan failed. Keep these patterns in step with scripts/pre-commit.sh.
+staged_secret_hits() (
+  set -o pipefail
+  export LC_ALL=C
+  local path env_pattern='\.env(\..+)?$'
+  local key_pattern='(credentials\.json|serviceAccount\.json|\.pem$|\.key$|\.p12$|\.pfx$)'
+  export SECRET_PATTERN
+  SECRET_PATTERN="(sk-[a-zA-Z0-9_-]{20,}|AKIA[0-9A-Z]{16}|private[_]key|-----BEGIN.*PRIVATE[ ]KEY-----|ghp_[a-zA-Z0-9]{36}|gho_[a-zA-Z0-9]{36}|github_pat_[a-zA-Z0-9_]{82}|xox[bsapr]-[a-zA-Z0-9-]+|password\s*[:=]\s*['\"][^'\"]{8,})"
+
+  git diff --cached --no-renames --diff-filter=d --name-only -z -- |
+    while IFS= read -r -d '' path; do
+      if [[ "$path" =~ $env_pattern && "$path" != *.example ]]; then
+        printf '%q (environment filename)\n' "$path"
+      fi
+      if [[ "$path" =~ $key_pattern ]]; then
+        printf '%q (key or credential filename)\n' "$path"
+      fi
+    done || return 1
+
+  # Git quotes unusual paths in patch headers. Give added lines their own
+  # marker so file content is never mistaken for the next path.
+  git diff --cached --patch --no-renames --no-color --no-prefix --no-ext-diff \
+      --no-textconv --text --unified=0 --output-indicator-new='>' -- |
+    perl -ne '
+      BEGIN { $pattern = qr/$ENV{SECRET_PATTERN}/ }
+      if (/^\+\+\+ (.*?)\t?$/) { $path = $1 }
+      elsif (defined($path) && /^>/ && /$pattern/) {
+        print "$path (secret content)\n";
+        undef $path;
+      }
+    '
+)
 
 # Auto-detect GitHub username via gh CLI
 # Usage: resolve_github_user
@@ -690,7 +804,7 @@ resolve_github_user() {
 # Expand ~ to $HOME in a path
 # Usage: resolve_tilde <path>
 resolve_tilde() {
-  echo "${1/#\~/$HOME}"
+  printf '%s\n' "${1/#\~/$HOME}"
 }
 
 # Resolve a manifest-declared source path.
@@ -709,9 +823,125 @@ resolve_source_path() {
   fi
   expanded="$(resolve_tilde "$raw")"
   case "$expanded" in
-    /*) echo "$expanded" ;;
-    *)  echo "${manifest_dir%/}/$expanded" ;;
+    /*) printf '%s\n' "$expanded" ;;
+    *)  printf '%s/%s\n' "${manifest_dir%/}" "$expanded" ;;
   esac
+}
+
+# Print the physical path of an existing directory or file. Follow a file's
+# final link too, since cp reads the file it points to.
+physical_path() (
+  local path="$1" leaf parent
+  [[ -e "$path" ]] || return 1
+  unset CDPATH
+  while [[ ! -d "$path" ]]; do
+    [[ "$path" == */* ]] || path="./$path"
+    cd -P -- "${path%/*}/" || return 1
+    leaf=${path##*/}
+    if [[ ! -L "$leaf" ]]; then
+      # A worktree's .git can be a file on a case-insensitive filesystem.
+      if [[ "$leaf" == .[gG][iI][tT] && "$leaf" -ef .git ]]; then leaf=.git; fi
+      # Bash can keep the caller's spelling on case-insensitive volumes.
+      parent=$(/bin/pwd -P && printf .) || return 1
+      parent=${parent%$'\n.'}
+      printf '%s/%s\n' "${parent%/}" "$leaf"
+      return
+    fi
+    # Keep any trailing newline in the link target when reading readlink's line.
+    path=$(readlink "./$leaf" && printf .) || return 1
+    path=${path%$'\n.'}
+  done
+  cd -P -- "$path" && /bin/pwd -P
+)
+
+source_root_ok() {
+  local path="$1" manifest_dir="$2" dir root
+  [[ "$path" == /* && "$path/" != */.git/* ]] || return 1
+  for dir in "$manifest_dir" "${SKILLS_HOME:-$HOME/.claude/skills}" "${MONOREPO_DIR:-}" \
+             "$HOME/.claude/commands" "$HOME/.claude/agents"; do
+    [[ -d "$dir" ]] || continue
+    root=$(physical_path "$dir" && printf .) || continue
+    root=${root%$'\n.'}
+    [[ "$path" == "$root" || "$path" == "${root%/}/"* ]] && return 0
+  done
+  return 1
+}
+
+# Missing sources keep the reader's usual error. A dangling link is refused.
+check_publish_source() {
+  local field="$1" source="$2" manifest_dir="$3" kind="$4" physical
+  # A command or agent file is copied by name, so the secret-like names that a
+  # directory copy leaves out are refused here.
+  if [[ "$kind" == file ]] && secret_like_name "$source"; then
+    printf '%s: refusing a secret-like filename\n' "$field"
+    return 1
+  fi
+  if [[ -e "$source" ]]; then
+    if ! physical=$(physical_path "$source" && printf .) || ! source_root_ok "${physical%$'\n.'}" "$manifest_dir"; then
+      printf '%s: source is outside the allowed roots\n' "$field"
+      return 1
+    fi
+  fi
+  check_copy_links "$field" "$source" "$kind"
+}
+
+# List each source field with its original array index. JSON keeps paths
+# containing whitespace intact while the shell reads the list.
+manifest_source_records() {
+  jq -r '
+    def sources($key):
+      .[$key] | arrays | to_entries[] |
+      (if $key == "skills" and (.value | type) == "string" then "."
+       else .value | objects | .source end) as $src |
+      ["\($key)[\(.key)].source", $src];
+    (sources("skills"), sources("commands"), sources("agents"),
+     (.hooks | objects | select(.source != null and .source != "") | ["hooks.source", .source]))
+    | .[0] + "\t" + (.[1] | tojson)
+  ' "$1"
+}
+
+manifest_source_errors() {
+  local manifest="$1" dir="$2" records field json raw source kind bad=0
+  records=$(manifest_source_records "$manifest") || { printf 'could not read manifest sources\n'; return 1; }
+
+  while IFS=$'\t' read -r field json; do
+    [[ -n "$field" ]] || continue
+    # Match jq -r's spelling of a missing source in the existing readers.
+    # Bash cannot hold NUL, and their command substitutions trim final newlines.
+    if ! raw=$(jq -er 'if . == null then "null" else strings end
+        | select((explode | all(. != 0)) and (endswith("\n") | not))' <<< "$json"); then
+      printf '%s: expected a source path\n' "$field"
+      bad=1
+      continue
+    fi
+    source=$(resolve_source_path "$raw" "$dir")
+    case "$field" in
+      skills*|hooks.source) kind=directory ;;
+      *) kind=file ;;
+    esac
+    check_publish_source "$field" "$source" "$dir" "$kind" || bad=1
+  done <<< "$records"
+  return "$bad"
+}
+
+# prepare-plugin.sh calls this after manifest_source_errors has validated the paths.
+manifest_missing_sources() {
+  local records field json raw source kind bad=0
+  records=$(manifest_source_records "$1") || { printf 'could not read manifest sources\n'; return 1; }
+  while IFS=$'\t' read -r field json; do
+    [[ -n "$field" ]] || continue
+    raw=$(jq -r '.' <<< "$json")
+    source=$(resolve_source_path "$raw" "$2")
+    case "$field" in
+      skills*)       [[ -d "$source" ]] && continue; kind=skill ;;
+      commands*)     [[ -f "$source" ]] && continue; kind=command ;;
+      agents*)       [[ -f "$source" ]] && continue; kind=agent ;;
+      hooks.source)  [[ -d "$source" ]] && continue; kind=hooks ;;
+    esac
+    printf '%s source not found: %s\n' "$kind" "$source"
+    bad=1
+  done <<< "$records"
+  return "$bad"
 }
 
 # Resolve a skill's authoring source: the local skills home if present, else an
@@ -779,9 +1009,10 @@ skill_source_dir() {
     echo "       validate-pre-sync.sh default it to \$HOME/.claude/skills." >&2
     return 2
   fi
-  if [[ -f "$SKILLS_HOME/$name/SKILL.md" ]]; then
+  # Keep a dangling SKILL.md visible to the source checks.
+  if [[ -f "$SKILLS_HOME/$name/SKILL.md" || -L "$SKILLS_HOME/$name/SKILL.md" ]]; then
     echo "$SKILLS_HOME/$name"
-  elif [[ -n "${MONOREPO_DIR:-}" && -f "${MONOREPO_DIR}/$name/SKILL.md" ]]; then
+  elif [[ -n "${MONOREPO_DIR:-}" && ( -f "$MONOREPO_DIR/$name/SKILL.md" || -L "$MONOREPO_DIR/$name/SKILL.md" ) ]]; then
     echo "${MONOREPO_DIR}/$name"
   fi
 }
@@ -823,8 +1054,8 @@ has_top_level_skill_dirs() {
   local name
   while IFS= read -r name; do
     [[ -z "$name" ]] && continue
-    [[ -f "$1/$name/SKILL.md" ]] && return 0
-    [[ -n "${SKILLS_HOME:-}" && -f "$SKILLS_HOME/$name/SKILL.md" ]] && return 0
+    [[ -f "$1/$name/SKILL.md" || -L "$1/$name/SKILL.md" ]] && return 0
+    [[ -n "${SKILLS_HOME:-}" && ( -f "$SKILLS_HOME/$name/SKILL.md" || -L "$SKILLS_HOME/$name/SKILL.md" ) ]] && return 0
   done < <(list_top_level_candidates "$1")
   return 1
 }
@@ -986,6 +1217,23 @@ is_path_component() {
     ''|.|..|*/*|*[[:cntrl:]]*) return 1 ;;
     *) return 0 ;;
   esac
+}
+
+# Individual repository and account names use a single ASCII path component.
+is_safe_name() {
+  local LC_ALL=C
+  is_path_component "$1" || return 1
+  case "$1" in
+    -*|*[!A-Za-z0-9._-]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+require_safe_name() {
+  if ! is_safe_name "$2"; then
+    printf 'Error: invalid %s: %q\n' "$1" "$2" >&2
+    return 1
+  fi
 }
 
 # Print a diagnostic for every name that cannot be used as a path component.
