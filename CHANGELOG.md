@@ -7,9 +7,13 @@ Format: Monorepo-level events only. For per-skill change details, see `plugins/<
 
 ## [Unreleased]
 
+### Added
+
+- **Skills pass untrusted text to the shell by file, and installs are pinned and asked for (#366, #371).** review:deep works out branch names in the shell; context:shield takes `--summary-file`/`--reason-file`; demo-video's curator returns a URL that the new `fetch-music.sh` checks against an allow-list, and its narrator runs `generate-voiceover.sh`. demo-video pins every package and installs nothing without `--install`; figma serves with `python3 -m http.server` on 127.0.0.1. review 1.7.0, context 1.4.0, demo-video 1.2.0, ui-design 1.1.2.
+
 ### Security
 
-- **review 1.7.0: one locked-down way to start Gemini, and no review file written when the file itself is a symlink (#363, #373).** New `gemini-launch.sh` is the only place that starts `gemini` for a review. It runs Gemini with a minimal environment and your own Gemini hooks turned off, and stops when the bundled policy or settings bytes differ from their pinned SHA-256 values. New `safe_write.py` refuses to write the local report, the fallback audit file or `.gitignore` when the file itself is a symlink or not a regular file (parent folders are not checked). See `plugins/review/CHANGELOG.md`.
+- **review 1.7.1: one locked-down way to start Gemini, and no review file written when the file itself is a symlink (#363, #373).** New `gemini-launch.sh` is the only place that starts `gemini` for a review. It runs Gemini with a minimal environment and your own Gemini hooks turned off, and stops when the bundled policy or settings bytes differ from their pinned SHA-256 values. New `safe_write.py` refuses to write the local report, the fallback audit file or `.gitignore` when the file itself is a symlink or not a regular file (parent folders are not checked). See `plugins/review/CHANGELOG.md`.
 - **github-board: small hardening items (#378).** prune-branches deletes a finished hotfix or release branch only when a merged PR from this repo has its exact tip. Config and cache files are written mode 600. A PR body full of unclosed `<!--` no longer takes seconds to read. `gh api` gets ids with `-f`, and every `-F` value is checked as a number first. github-board 1.8.1.
 
 ## [4.5.0] - 2026-11-28

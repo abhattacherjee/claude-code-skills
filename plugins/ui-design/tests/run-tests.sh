@@ -22,6 +22,7 @@ trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/plugin copy" "$TMP/home" "$TMP/proj" "$TMP/work"
 cp -R "$PLUGIN/skills" "$TMP/plugin copy/skills"
 cp -R "$PLUGIN/agents" "$TMP/plugin copy/agents"
+cp "$PLUGIN/README.md" "$TMP/plugin copy/README.md"
 # UIDESIGN_SKILLS and UIDESIGN_AGENTS may each be set by the caller to test another copy.
 SKILLS="${UIDESIGN_SKILLS:-$TMP/plugin copy/skills}"
 AGENTS="${UIDESIGN_AGENTS:-$TMP/plugin copy/agents}"
@@ -416,6 +417,124 @@ for f in "$SKILLS"/figma/scripts/extract-design-tokens.sh "$SKILLS"/figma/SKILL.
   else
     ok "$(basename "$f") does not name ~/.claude/skills"
   fi
+done
+
+echo "figma serves mockups without installing anything (#371)"
+lacks "figma does not run npx http-server (an unpinned download)" "$SKILLS/figma/SKILL.md" 'npx http-server'
+has "figma serves with python3 on loopback only" "$SKILLS/figma/SKILL.md" 'python3 -m http.server 8080 --bind 127.0.0.1 --directory'
+# The docs and scripts are checked as a golden list of LINES, not parsed: tests/doc-commands.py
+# keeps every line, wherever it sits (inside or outside a fence, in a quote, a list, HTML or an
+# indented block), that has a keyword such as .sh, pip, npm, npx, curl, --install, http.server. The
+# list is compared with tests/doc-commands.golden. Any difference fails: a person reads each changed
+# row before the golden file is updated. A line that is not in the list cannot be missed by a parser.
+GOLDEN="$HERE/doc-commands.golden"
+EXTRACT="$HERE/doc-commands.py"
+DC_REGEN="python3 -I plugins/ui-design/tests/doc-commands.py --write"
+dc_extract() {
+  python3 -I "$EXTRACT" --root "$(dirname "$SKILLS")" "$@"
+}
+if dc_extract > "$TMP/doc-commands.now" 2> "$TMP/doc-commands.err"; then
+  if diff -u "$GOLDEN" "$TMP/doc-commands.now" > "$TMP/doc-commands.diff"; then
+    ok "the shell commands in figma/SKILL.md match doc-commands.golden"
+  else
+    bad "the shell commands in figma/SKILL.md match doc-commands.golden" "A line that looks like a shell command or an install changed. Review every changed row against the #366/#371 rules (no untrusted text typed into a command, no --install without asking, no unpinned package), then regenerate the golden file with: $DC_REGEN   $(head -12 "$TMP/doc-commands.diff" | tr '\n' '~')"
+  fi
+else
+  bad "the shell commands in figma/SKILL.md match doc-commands.golden" "the extractor failed: $(cat "$TMP/doc-commands.err")"
+fi
+# Positive controls: a golden file and an extractor that read nothing would agree with each other.
+[[ "$(grep -c . "$GOLDEN")" -ge 10 ]] && ok "doc-commands.golden holds at least 10 rows" || bad "doc-commands.golden holds at least 10 rows" "$(grep -c . "$GOLDEN") rows"
+TAB="$(printf '\t')"
+# The three copies of the extractor must stay byte-identical (checked only when all three exist).
+dc_same=true
+dc_copies=0
+for dcp in demo-video context ui-design; do
+  if [[ -f "$HERE/../../$dcp/tests/doc-commands.py" ]]; then
+    dc_copies=$((dc_copies + 1))
+    cmp -s "$EXTRACT" "$HERE/../../$dcp/tests/doc-commands.py" || dc_same=false
+  fi
+done
+if [[ "$dc_copies" -lt 3 ]]; then
+  echo "  (the three doc-commands.py copies are not compared: only $dc_copies of the three plugins are here)"
+elif $dc_same; then
+  ok "the three doc-commands.py copies (demo-video, context, ui-design) are byte-identical"
+else
+  bad "the three doc-commands.py copies (demo-video, context, ui-design) are byte-identical" "they differ: copy the changed file over the other two"
+fi
+# The extractor on a temporary tree: each of these forms must land in the output, as rows.
+DCF="$TMP/dc-fix"
+mkdir -p "$DCF/skills/x" "$DCF/skills/y"
+printf '%s\n' '> ```bash' '> ./q.sh --install' '> ```' '    ./i.sh --install' 'Run `npm i serve` now.' '/ralph-loop go' '/ralph-loop go' '<pre>wget http://h/x</pre>' 'plain prose line' 'Please say Hello here' > "$DCF/skills/x/SKILL.md"
+printf 'curl http://c  \r\npip  install requests\n' >> "$DCF/skills/x/SKILL.md"
+printf 'pip3 install requests\n' > "$DCF/skills/y/install.sh"
+dc_fix="$(python3 -I "$EXTRACT" --root "$DCF" --prefix plugins/fix --md 'skills/*/SKILL.md' --src 'skills/**/*.sh')"
+dc_expect() { # dc_expect <what> <line> <rows> [<path>]
+  local row n
+  row="$(printf '%s\t%s' "${4:-plugins/fix/skills/x/SKILL.md}" "$2")"
+  n="$(printf '%s\n' "$dc_fix" | grep -Fxc -- "$row" || true)"
+  [[ "$n" == "$3" ]] && ok "the extractor keeps $1 ($3 row)" || bad "the extractor keeps $1 ($3 row)" "found $n rows of: $row in: $dc_fix"
+}
+dc_expect "a line inside a blockquoted fence" '> ./q.sh --install' 1
+dc_expect "an indented-code line" '    ./i.sh --install' 1
+dc_expect "an npm i serve line" 'Run `npm i serve` now.' 1
+dc_expect "a duplicated /ralph-loop line twice" '/ralph-loop go' 2
+dc_expect "a <pre> line" '<pre>wget http://h/x</pre>' 1
+dc_expect "a CRLF line, CR and trailing spaces removed" 'curl http://c' 1
+dc_expect "a pip  install line with two spaces, spaces kept" 'pip  install requests' 1
+dc_expect "a line from a *.sh source" 'pip3 install requests' 1 plugins/fix/skills/y/install.sh
+[[ "$(printf '%s\n' "$dc_fix" | grep -c .)" == 9 ]] && ok "the extractor lists nothing else (9 rows: prose without a keyword is left out)" || bad "the extractor lists nothing else (9 rows)" "$dc_fix"
+case "$dc_fix" in *$'\r'*) bad "no CR in the extractor output" "found a CR" ;; *) ok "no CR in the extractor output" ;; esac
+# say counts only in the files named by --say.
+dc_say="$(python3 -I "$EXTRACT" --root "$DCF" --prefix plugins/fix --md 'skills/*/SKILL.md' --say 'skills/x/SKILL.md')"
+printf '%s\n' "$dc_say" | grep -Fxq -- "$(printf '%s\t%s' plugins/fix/skills/x/SKILL.md 'Please say Hello here')" && ok "the word say is listed in a --say file" || bad "the word say is listed in a --say file" "$dc_say"
+printf '%s\n' "$dc_fix" | grep -Fq 'say Hello' && bad "the word say is not listed outside --say files" "$dc_fix" || ok "the word say is not listed outside --say files"
+# A check that reads the golden file: every http.server row has exactly one bind option (--bind,
+# an abbreviation of it, or -b, in any of the forms "--bind X", "--bind=X", "-b X", "-bX"), and its
+# value is exactly 127.0.0.1. The row is split with shlex.split, so quotes are removed first. It
+# exits 1 with a message per problem, and 1 too when the golden file has no http.server row.
+cat > "$TMP/bind-check.py" <<'PYEND'
+import re, shlex, sys
+BIND = re.compile(r"^(--b(i(n(d)?)?)?|-b)(=.*)?$|^-b.+$")
+n = 0
+bad = 0
+for line in open(sys.argv[1], encoding="utf-8"):
+    if "http.server" not in line:
+        continue
+    n += 1
+    after = line.rstrip("\n").split("\t", 1)[-1].split("http.server", 1)[1]
+    try:
+        toks = shlex.split(after)
+    except ValueError:
+        toks = after.split()
+    binds = []
+    for i, t in enumerate(toks):
+        if BIND.match(t):
+            if "=" in t:
+                val = t.split("=", 1)[1]
+            elif t.startswith("-b") and not t.startswith("--") and len(t) > 2:
+                val = t[2:]
+            else:
+                val = toks[i + 1] if i + 1 < len(toks) else ""
+            binds.append(val)
+    if len(binds) != 1 or binds[0] != "127.0.0.1":
+        print("http.server needs exactly one bind option, 127.0.0.1: %r" % (binds,))
+        bad += 1
+if n == 0:
+    print("no http.server row found")
+    bad += 1
+sys.exit(1 if bad else 0)
+PYEND
+if bind_msg="$(python3 -I "$TMP/bind-check.py" "$GOLDEN" 2>&1)"; then
+  ok "every golden http.server row has exactly one bind option, and it is 127.0.0.1"
+else
+  bad "every golden http.server row has exactly one bind option, and it is 127.0.0.1" "$bind_msg"
+fi
+bind_fix() { printf 'plugins/ui-design/skills/figma/SKILL.md\t2. **Serve locally**: `python3 -m http.server 8080 %s --directory /x` (nothing is downloaded)\n' "$1" > "$TMP/bind-fix.golden"; python3 -I "$TMP/bind-check.py" "$TMP/bind-fix.golden" > /dev/null 2>&1 && echo pass || echo fail; }
+for form in '--bind 127.0.0.1' '--bind=127.0.0.1' "--bind '127.0.0.1'" '-b 127.0.0.1'; do
+  [[ "$(bind_fix "$form")" == pass ]] && ok "the bind check passes: $form" || bad "the bind check passes: $form" "failed"
+done
+for form in "--bind 127.0.0.1 -b '0.0.0.0'" '--bind 127.0.0.1 -b 0.0.0.0' '--bind 127.0.0.1 -b0.0.0.0' '--bind 127.0.0.1 --bind=0.0.0.0' '--bind 127.0.0.1 --bi 0.0.0.0' '-b 0.0.0.0' '--bind 0.0.0.0' '--bind=0.0.0.0' '--bind 127.0.0.10' '--bind 127.0.0.1 --bind 127.0.0.1' '--b 0.0.0.0' ''; do
+  [[ "$(bind_fix "$form")" == fail ]] && ok "the bind check fails: ${form:-no bind option}" || bad "the bind check fails: ${form:-no bind option}" "passed"
 done
 
 echo

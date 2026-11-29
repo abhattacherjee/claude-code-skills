@@ -404,6 +404,64 @@ OUT="$(cat "$M")"
 json_is "reset clears every summary and failure reason" 'all(s["summary"] is None and s["status"] == "pending" and "reason" not in s for s in d["sources"])'
 run_in "$PROJ" "$MM" status --manifest "$M"
 check "after reset the run is IN PROGRESS again" 0 'STATUS: IN PROGRESS — 3 items'
+
+# Agent output is read literally, including the final newline.
+reply_dir="$TMP/reply run"
+run_in "$PROJ" "$MM" create --task "Record agent replies" --output-dir "$reply_dir" \
+  "file:specs/story.md,label=Spec" "url:https://example.com/a,label=Page A"
+check "create a manifest for reply-file tests" 0 '^Manifest created:'
+reply_manifest="$reply_dir/manifest.json"
+summary_file="$reply_dir/reply-0.md"
+reason_file="$reply_dir/reply-1.md"
+cat > "$summary_file" <<'EOF'
+`id` $(touch PWNED) "q" 'a'
+end
+EOF
+printf '404 "not found"\nTry again later.\n' > "$reason_file"
+
+run_in "$PROJ" "$MM" mark-done --manifest "$reply_manifest" --index 0 --summary-file "$summary_file"
+check "mark-done accepts --summary-file" 0 'Marked done: \[0\] Spec'
+if jq -e --rawfile reply "$summary_file" '.sources[0] | .status == "done" and .summary == $reply' "$reply_manifest" >/dev/null; then
+  ok "mark-done stores the exact file contents"
+else
+  bad "mark-done stores the exact file contents" "status or summary differs"
+fi
+[[ ! -e "$PROJ/PWNED" ]] && ok "mark-done does not execute reply text" || bad "mark-done does not execute reply text" "PWNED exists"
+
+run_in "$PROJ" "$MM" mark-failed --manifest "$reply_manifest" --index 1 --reason-file "$reason_file"
+check "mark-failed accepts --reason-file" 0 'Marked failed: \[1\] Page A'
+if jq -e --rawfile reply "$reason_file" '.sources[1] | .status == "failed" and .reason == $reply and .summary == null' "$reply_manifest" >/dev/null; then
+  ok "mark-failed stores the exact file contents and sets status failed"
+else
+  bad "mark-failed stores the exact file contents and sets status failed" "status, reason, or summary differs"
+fi
+
+ln -s "$summary_file" "$reply_dir/symlink"
+: > "$reply_dir/empty"
+printf ' \t\r\n' > "$reply_dir/whitespace"
+before="$(cksum < "$reply_manifest")"
+for command in mark-done mark-failed; do
+  case "$command" in
+    mark-done) field=summary ;;
+    mark-failed) field=reason ;;
+  esac
+  for invalid in both both-with-empty-value missing directory symlink empty whitespace no-text-value no-file-value; do
+    case "$invalid" in
+      both) args=("--$field" "inline" "--$field-file" "$summary_file"); message='not both' ;;
+      both-with-empty-value) args=("--$field-file" "$summary_file" "--$field" ""); message='not both' ;;
+      missing) args=("--$field-file" "$reply_dir/missing"); message='not found' ;;
+      directory) args=("--$field-file" "$reply_dir"); message='not found' ;;
+      symlink) args=("--$field-file" "$reply_dir/symlink"); message='symlink' ;;
+      empty|whitespace) args=("--$field-file" "$reply_dir/$invalid"); message='empty' ;;
+      no-text-value) args=("--$field"); message="--$field is required" ;;
+      no-file-value) args=("--$field-file"); message="--$field is required" ;;
+    esac
+    run_in "$PROJ" "$MM" "$command" --manifest "$reply_manifest" --index 0 "${args[@]}"
+    check "$command refuses $invalid input" 1 "" "$message"
+    [[ "$(cksum < "$reply_manifest")" == "$before" ]] && ok "$command with $invalid input leaves the manifest byte-identical" || bad "$command with $invalid input leaves the manifest byte-identical" "manifest changed"
+  done
+done
+
 run_in "$PROJ" "$SHIELD/manage-manifest.sh" status --manifest "$TMP/no-such-manifest.json"
 check "status: missing manifest exits 1 with a message" 1 "" 'Manifest not found'
 run_in "$PROJ" "$SHIELD/manage-manifest.sh" status
@@ -704,6 +762,81 @@ grep -Fq 'subagent_type: "context:content-distiller"' "$SKILLS/shield/SKILL.md" 
 grep -Fq 'subagent_type: "context:conversation-summarizer"' "$SKILLS/search/SKILL.md" && ok "search starts subagent_type context:conversation-summarizer" || bad "search starts subagent_type context:conversation-summarizer" "line not found in search/SKILL.md"
 grep -Eq '^Task\(' "$SKILLS/search/SKILL.md" && bad "search starts its agent with Agent(...), not the old Task(...)" "a Task( line is still there" || ok "search starts its agent with Agent(...), not the old Task(...)"
 grep -Fq 'manage-manifest.sh" mark-failed' "$SKILLS/shield/SKILL.md" && ok "shield Step 3 tells the model how to record a failed source (mark-failed)" || bad "shield Step 3 tells the model how to record a failed source (mark-failed)" "no mark-failed command in shield/SKILL.md"
+# The docs and scripts are checked as a golden list of LINES, not parsed: tests/doc-commands.py
+# keeps every line, wherever it sits (inside or outside a fence, in a quote, a list, HTML or an
+# indented block), that has a keyword such as .sh, pip, npm, npx, curl, --install, http.server. The
+# list is compared with tests/doc-commands.golden. Any difference fails: a person reads each changed
+# row before the golden file is updated. A line that is not in the list cannot be missed by a parser.
+GOLDEN="$HERE/doc-commands.golden"
+EXTRACT="$HERE/doc-commands.py"
+DC_REGEN="python3 -I plugins/context/tests/doc-commands.py --write"
+dc_extract() {
+  python3 -I "$EXTRACT" --root "$(dirname "$SKILLS")" "$@"
+}
+if dc_extract > "$TMP/doc-commands.now" 2> "$TMP/doc-commands.err"; then
+  if diff -u "$GOLDEN" "$TMP/doc-commands.now" > "$TMP/doc-commands.diff"; then
+    ok "the shell commands in shield/SKILL.md match doc-commands.golden"
+  else
+    bad "the shell commands in shield/SKILL.md match doc-commands.golden" "A line that looks like a shell command or an install changed. Review every changed row against the #366/#371 rules (no untrusted text typed into a command, no --install without asking, no unpinned package), then regenerate the golden file with: $DC_REGEN   $(head -12 "$TMP/doc-commands.diff" | tr '\n' '~')"
+  fi
+else
+  bad "the shell commands in shield/SKILL.md match doc-commands.golden" "the extractor failed: $(cat "$TMP/doc-commands.err")"
+fi
+# Positive controls: a golden file and an extractor that read nothing would agree with each other.
+[[ "$(grep -c . "$GOLDEN")" -ge 10 ]] && ok "doc-commands.golden holds at least 10 rows" || bad "doc-commands.golden holds at least 10 rows" "$(grep -c . "$GOLDEN") rows"
+TAB="$(printf '\t')"
+# The three copies of the extractor must stay byte-identical (checked only when all three exist).
+dc_same=true
+dc_copies=0
+for dcp in demo-video context ui-design; do
+  if [[ -f "$HERE/../../$dcp/tests/doc-commands.py" ]]; then
+    dc_copies=$((dc_copies + 1))
+    cmp -s "$EXTRACT" "$HERE/../../$dcp/tests/doc-commands.py" || dc_same=false
+  fi
+done
+if [[ "$dc_copies" -lt 3 ]]; then
+  echo "  (the three doc-commands.py copies are not compared: only $dc_copies of the three plugins are here)"
+elif $dc_same; then
+  ok "the three doc-commands.py copies (demo-video, context, ui-design) are byte-identical"
+else
+  bad "the three doc-commands.py copies (demo-video, context, ui-design) are byte-identical" "they differ: copy the changed file over the other two"
+fi
+# The extractor on a temporary tree: each of these forms must land in the output, as rows.
+DCF="$TMP/dc-fix"
+mkdir -p "$DCF/skills/x" "$DCF/skills/y"
+printf '%s\n' '> ```bash' '> ./q.sh --install' '> ```' '    ./i.sh --install' 'Run `npm i serve` now.' '/ralph-loop go' '/ralph-loop go' '<pre>wget http://h/x</pre>' 'plain prose line' 'Please say Hello here' > "$DCF/skills/x/SKILL.md"
+printf 'curl http://c  \r\npip  install requests\n' >> "$DCF/skills/x/SKILL.md"
+printf 'pip3 install requests\n' > "$DCF/skills/y/install.sh"
+dc_fix="$(python3 -I "$EXTRACT" --root "$DCF" --prefix plugins/fix --md 'skills/*/SKILL.md' --src 'skills/**/*.sh')"
+dc_expect() { # dc_expect <what> <line> <rows> [<path>]
+  local row n
+  row="$(printf '%s\t%s' "${4:-plugins/fix/skills/x/SKILL.md}" "$2")"
+  n="$(printf '%s\n' "$dc_fix" | grep -Fxc -- "$row" || true)"
+  [[ "$n" == "$3" ]] && ok "the extractor keeps $1 ($3 row)" || bad "the extractor keeps $1 ($3 row)" "found $n rows of: $row in: $dc_fix"
+}
+dc_expect "a line inside a blockquoted fence" '> ./q.sh --install' 1
+dc_expect "an indented-code line" '    ./i.sh --install' 1
+dc_expect "an npm i serve line" 'Run `npm i serve` now.' 1
+dc_expect "a duplicated /ralph-loop line twice" '/ralph-loop go' 2
+dc_expect "a <pre> line" '<pre>wget http://h/x</pre>' 1
+dc_expect "a CRLF line, CR and trailing spaces removed" 'curl http://c' 1
+dc_expect "a pip  install line with two spaces, spaces kept" 'pip  install requests' 1
+dc_expect "a line from a *.sh source" 'pip3 install requests' 1 plugins/fix/skills/y/install.sh
+[[ "$(printf '%s\n' "$dc_fix" | grep -c .)" == 9 ]] && ok "the extractor lists nothing else (9 rows: prose without a keyword is left out)" || bad "the extractor lists nothing else (9 rows)" "$dc_fix"
+case "$dc_fix" in *$'\r'*) bad "no CR in the extractor output" "found a CR" ;; *) ok "no CR in the extractor output" ;; esac
+# say counts only in the files named by --say.
+dc_say="$(python3 -I "$EXTRACT" --root "$DCF" --prefix plugins/fix --md 'skills/*/SKILL.md' --say 'skills/x/SKILL.md')"
+printf '%s\n' "$dc_say" | grep -Fxq -- "$(printf '%s\t%s' plugins/fix/skills/x/SKILL.md 'Please say Hello here')" && ok "the word say is listed in a --say file" || bad "the word say is listed in a --say file" "$dc_say"
+printf '%s\n' "$dc_fix" | grep -Fq 'say Hello' && bad "the word say is not listed outside --say files" "$dc_fix" || ok "the word say is not listed outside --say files"
+# Fixed-string checks on the golden file, in case an update misses one.
+grep -F 'mark-done' "$GOLDEN" | grep -Fq -- '--summary-file' && ok "the golden file has a mark-done row with --summary-file" || bad "the golden file has a mark-done row with --summary-file" "none"
+grep -F 'mark-failed' "$GOLDEN" | grep -Fq -- '--reason-file' && ok "the golden file has a Step 3 mark-failed row with --reason-file" || bad "the golden file has a Step 3 mark-failed row with --reason-file" "none"
+grep -Fq -- '--summary "' "$GOLDEN" && bad "no golden line has --summary \"" "found" || ok "no golden line has --summary \""
+grep -F -- '--reason "' "$GOLDEN" | grep -Fv -- '--reason "404 not found"' | grep -q . && bad "no golden line has --reason \"" "found" || ok "no golden line has --reason \""
+# The ralph-loop prompt is one row that starts with /ralph-loop (the other rows with that word are
+# prose that names the command in backticks), and it ends with the promise and the iteration cap.
+[[ "$(grep -c "${TAB}/ralph-loop " "$GOLDEN")" == 1 ]] && ok "the golden file has exactly one ralph-loop prompt row" || bad "the golden file has exactly one ralph-loop prompt row" "$(grep -c "${TAB}/ralph-loop " "$GOLDEN")"
+grep -F "${TAB}/ralph-loop " "$GOLDEN" | grep -Fq -- '--completion-promise DONE --max-iterations MAX' && ok "the ralph-loop prompt ends with --completion-promise DONE --max-iterations MAX" || bad "the ralph-loop prompt ends with --completion-promise DONE --max-iterations MAX" "missing"
 grep -Fq 'FAILED:' "$AGENTS/content-distiller.md" && grep -Fq 'FAILED:' "$SKILLS/shield/SKILL.md" && ok "the distiller and shield Step 3 agree on the FAILED: prefix" || bad "the distiller and shield Step 3 agree on the FAILED: prefix" "FAILED: missing from agents/content-distiller.md or shield/SKILL.md"
 grep -Fq 'subagent_type: "general-purpose"' "$SKILLS/shield/SKILL.md" && bad "shield no longer starts a general-purpose agent for the distiller" "found subagent_type general-purpose" || ok "shield no longer starts a general-purpose agent for the distiller"
 # (The README may say where the old loose copies lived, so it is not checked here.)

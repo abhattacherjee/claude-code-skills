@@ -2,6 +2,12 @@
 
 All notable changes to the **figma** skill (was `figma-ui-designer`) are documented here.
 
+## [1.0.4] - 2026-11-28
+
+### Security
+
+- Workflow B serves the mockup with `python3 -m http.server 8080 --bind 127.0.0.1 --directory <path>`: nothing is downloaded and the server is not reachable from the network (#371).
+
 ## [1.0.3] - 2026-11-28
 
 ### Security

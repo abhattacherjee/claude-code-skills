@@ -2,7 +2,7 @@
 name: figma
 description: "Was the figma-ui-designer skill (/figma-ui-designer still works as a phrase). Interactive Figma UI design skill with UX-expert brainstorming, progress tracking, and design-to-code bridging. Spawns a specialized UX designer agent that researches real-world references before proposing design directions. Four workflows: (A) capture running app, (B) new project design, (C) enhancement mockup, (D) extract existing Figma designs as input for specs/plans/code. Use when: (1) user asks for Figma mockups or UI designs, (2) user shares a Figma URL to use as input for a spec or plan, (3) starting a new project and needs Figma designs, (4) mocking up a feature enhancement, (5) user wants to translate a Figma design into implementation requirements."
 metadata:
-  version: 1.0.3
+  version: 1.0.4
 ---
 
 # Figma UI Designer
@@ -116,7 +116,7 @@ Does the user have an EXISTING Figma design to use as input?
 **When:** Greenfield project, no running UI.
 
 1. **Use `frontend-design` skill** to build HTML prototype with chosen aesthetic
-2. **Serve locally**: `npx http-server /path/to/mockup -p 8080`
+2. **Serve locally**: `python3 -m http.server 8080 --bind 127.0.0.1 --directory /path/to/mockup` (the standard library, so nothing is downloaded; the bind option keeps it off the network)
 3. **Capture** — see [Capture Process](#capture-process)
 4. **Iterate** — share Figma URL, gather feedback via `AskUserQuestion`:
    ```

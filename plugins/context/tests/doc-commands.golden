@@ -1,0 +1,30 @@
+plugins/context/skills/shield/SKILL.md	  --reason-file "<OUTPUT_DIR>/reply-N.md"
+plugins/context/skills/shield/SKILL.md	  --summary-file "<OUTPUT_DIR>/reply-N.md"
+plugins/context/skills/shield/SKILL.md	  --task "Brief description of what you're looking for" \
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" create --task "Analyze competitor UIs" \
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" create --task "Audit error handling across service layers" \
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" create --task "Comprehensive analysis of MCP protocol" \
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" create \
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" mark-done \
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" mark-failed --manifest "<OUTPUT_DIR>/manifest.json" --index 1 --reason "404 not found"
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" mark-failed \
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" next-batch --manifest "<OUTPUT_DIR>/manifest.json"
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" next-batch --manifest "<OUTPUT_DIR>/manifest.json"
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" status --manifest "<OUTPUT_DIR>/manifest.json"
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" summaries --manifest "<OUTPUT_DIR>/manifest.json"
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" summaries --manifest "<OUTPUT_DIR>/manifest.json"
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/visualize.sh" complete --task "Analyze designs"                 # Phase: done
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/visualize.sh" dispatch --batch 1 --labels "Home,Search,Results,Detail"  # Phase: agents leave
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/visualize.sh" full-demo
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/visualize.sh" manifest --task "Analyze designs" --count 8     # Phase: manifest created
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/visualize.sh" ralph-iter --iteration 1 --remaining 4           # Phase: ralph boundary
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/visualize.sh" return --batch 1 --labels "Home,Search,Results,Detail"    # Phase: agents return
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/visualize.sh" synthesize --done 8 --total 8                    # Phase: combining
+plugins/context/skills/shield/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/visualize.sh" working --labels "Home,Search,Results,Detail"    # Phase: agents working
+plugins/context/skills/shield/SKILL.md	- **Large PR review:** one `file:` source per changed file, from `git diff --name-only`; batch size 5.
+plugins/context/skills/shield/SKILL.md	- `npm-dependency-management` — use shield to research 5+ package changelogs before upgrades
+plugins/context/skills/shield/SKILL.md	/ralph-loop Process one batch per iteration from shield manifest OUTPUT_DIR/manifest.json then exit. Scripts at ${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh. Each iteration: check status, if COMPLETE or BLOCKED then collect summaries and synthesize and name any failed sources and output promise DONE, otherwise get next-batch, for each figma item one at a time first read it yourself with the Figma MCP tool get_design_context, and if Claude Code saved the result to a file pass that path as its location, otherwise save the result once to OUTPUT_DIR/figma-INDEX.md and pass that path as its location since sub-agents cannot call MCP tools, spawn 3 parallel agents of subagent type context:content-distiller with sonnet model, passing each item as the prompt, write each agent reply to OUTPUT_DIR/reply-INDEX.md with the Write tool. When a reply starts with FAILED: save only the text after the prefix and use mark-failed with --reason-file. For all other replies use mark-done with --summary-file. Then exit so ralph gives a fresh context for the next batch. --completion-promise DONE --max-iterations MAX
+plugins/context/skills/shield/SKILL.md	4. Saves each reply with the Write tool and passes the path to `mark-done --summary-file` or `mark-failed --reason-file` → exits
+plugins/context/skills/shield/SKILL.md	Delegate the entire batch-processing loop to `/ralph-loop`. Each iteration gets a fresh context, processes one batch, and exits. The manifest on disk is the only shared state.
+plugins/context/skills/shield/SKILL.md	Prevents context overflow by delegating token-heavy content reads to isolated sub-agents. Each agent absorbs the full content in its own context and returns a compact summary (~500 tokens) to the parent. For large workloads, integrates with `/ralph-loop` to process content across multiple iterations.
+plugins/context/skills/shield/SKILL.md	Run `visualize.sh` at each workflow phase to show animated progress:
