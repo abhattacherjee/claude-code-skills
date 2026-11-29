@@ -4,6 +4,12 @@ All notable changes to the **deep** skill (was `deep-review`) are documented her
 
 ## [Unreleased]
 
+## [1.6.4] - 2026-11-29
+
+### Security
+
+- `references/delegated-verification.md` no longer has you type a branch name into the "branch deleted" checks (#377). You save the branch name to `<RUN_DIR>/deletion-branch` first, and both checks read it from there.
+
 ## [1.6.3] - 2026-11-28
 
 ### Fixed

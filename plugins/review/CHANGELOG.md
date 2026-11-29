@@ -4,6 +4,14 @@ All notable changes to the **review** plugin are documented here.
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-11-29
+
+### Security
+
+- `adversarial` 1.7.0: on a PR you did not write, the audit trail posts only adversary findings Claude confirmed, and withholds adversary text in replies (#364). The new `pr_trust.py post` decides who wrote the PR. Posted text masks long encoded runs, and its @mentions notify nobody.
+- `adversarial` 1.7.0: small hardening (#377). The changed-file list can no longer be forged by an added line. Gemini error output is redacted. The secret scan knows five more token types. Install hints are pinned.
+- `deep` 1.6.4: the "branch deleted" checks read a saved branch name instead of one you type (#377).
+
 ## [1.7.2] - 2026-11-28
 
 ### Fixed
