@@ -2,6 +2,16 @@
 
 All notable changes to the **demo-video** plugin are documented here.
 
+## [1.3.0] - 2026-11-28
+
+### Security
+
+- `record` and `produce` 1.3.0 (#379):
+  - The Zoom QA Verifier writes its frames under the analysis directory it is given, not the current directory.
+  - The scaffold from `produce` writes a `.gitignore` (`node_modules/`, `out/`, `public/screenshots/`, `public/audio/`, `.env*`) and keeps any entries already there.
+  - The scaffold stops with an error when `.gitignore` is a symlink, instead of writing through it.
+  - `record` tells you, before recording, that the whole screen is captured and that an AI model later reads the frames.
+
 ## [1.2.0] - 2026-11-28
 
 ### Security

@@ -29,6 +29,36 @@ WT="$SKILLS/worktree/scripts/setup-worktree.sh"
 CL="$SKILLS/changelog/scripts/update-changelog.sh"
 PROJ="$TMP/proj"
 HOME_DIR="$TMP/home"
+FAKE="$TMP/fakebin"
+NPM_LOG="$TMP/npm.log"
+REAL_GIT="$(command -v git)"
+mkdir -p "$FAKE"
+: > "$NPM_LOG"
+
+cat > "$FAKE/npm" <<'EOF'
+#!/bin/sh
+set -eu
+printf '%s: %s\n' "$PWD" "$*" >> "$NPM_LOG"
+[ "${NPM_FAIL:-0}" = 0 ] || exit 1
+mkdir node_modules
+EOF
+cat > "$FAKE/gh" <<'EOF'
+#!/bin/sh
+echo "GitHub is unavailable in this test suite" >&2
+exit 1
+EOF
+cat > "$FAKE/git" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = push ]; then
+  origin="$("$REAL_GIT" remote get-url --push origin)" || exit 1
+  case "${2:-} ${3:-}:$origin" in
+    "-q origin:$TEST_ROOT/origin.git"|"-q origin:$TEST_ROOT/origin-main.git") ;;
+    *) echo "Push outside the fixture remotes is refused" >&2; exit 1 ;;
+  esac
+fi
+exec "$REAL_GIT" "$@"
+EOF
+chmod +x "$FAKE/npm" "$FAKE/gh" "$FAKE/git"
 
 PASS=0
 FAIL=0
@@ -38,7 +68,8 @@ bad() { FAIL=$((FAIL + 1)); printf '  FAIL  %s\n' "$1"; [[ -n "${2:-}" ]] && pri
 # A clean environment with a fixed git identity. GIT_CEILING_DIRECTORIES stops git from
 # looking for a repository above the temp dir.
 cenv() {
-  env -i PATH="$PATH" HOME="$HOME_DIR" GIT_CONFIG_NOSYSTEM=1 GIT_CEILING_DIRECTORIES="$TMP" \
+  env -i PATH="$FAKE:$PATH" HOME="$HOME_DIR" TMPDIR="$TMP" GIT_CONFIG_NOSYSTEM=1 GIT_CEILING_DIRECTORIES="$TMP" \
+    GIT_ALLOW_PROTOCOL=file REAL_GIT="$REAL_GIT" TEST_ROOT="$TMP" NPM_LOG="$NPM_LOG" \
     GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com "$@"
 }
 
@@ -243,6 +274,9 @@ check "outside a git repo, list exits non-zero with a message" nonzero "" 'Not i
 run_in "$PROJ" "$WT" --help
 check "--help exits 0 and shows usage" 0 'Usage: setup-worktree.sh'
 check "--help documents remove --force" 0 'remove <branch> \[--force\]'
+check "--help documents opt-in installation" 0 --install
+grep -Fq 'create [--new] [--install]' "$PLUGIN/README.md" && ok "the README command table lists create --install" || bad "the README command table lists create --install" "missing from README.md"
+grep -Fq '`create` does not install dependencies unless you pass `--install`' "$PLUGIN/README.md" && ok "the README says create installs only with --install" || bad "the README says create installs only with --install" "README.md still implies a default install"
 for f in "$WT" "$SKILLS/worktree/SKILL.md"; do
   grep -Eq 'mcp-events-server|backend|frontend' "$f" && bad "$(basename "$f") names no project-specific package directory" "$(grep -En 'mcp-events-server|backend|frontend' "$f" | head -2)" || ok "$(basename "$f") names no project-specific package directory"
 done
@@ -368,10 +402,6 @@ run_in "$NB" "$WT" create --new z --no-install
 check "no develop, origin or main: create --new exits non-zero with a message" nonzero "" 'No base branch'
 
 echo "setup-worktree.sh: dependency install"
-FAKE="$TMP/fakebin"
-mkdir -p "$FAKE"
-printf '#!/bin/sh\necho "npm boom" >&2\nexit 1\n' > "$FAKE/npm"
-chmod +x "$FAKE/npm"
 NP="$TMP/work/npmrepo"
 newrepo "$NP"
 echo '{}' > "$NP/package.json"
@@ -379,21 +409,45 @@ mkdir -p "$NP/web"
 echo '{}' > "$NP/web/package.json"
 gitc "$NP" add package.json web/package.json
 gitc "$NP" commit -q -m "chore: init"
-run_in "$NP" env PATH="$FAKE:$PATH" "$WT" create --new fails
+
+run_in "$NP" "$WT" create --new deferred
+check "create without --install exits 0" 0
+[[ ! -s "$NPM_LOG" ]] && ok "create without --install makes no npm calls" || bad "create without --install makes no npm calls" "$(cat "$NPM_LOG")"
+install_line="$(printf '  cd %q && %q install %q' "$NP" "$WT" feature/deferred)"
+printf '%s\n' "$OUT" | grep -Fxq -- "$install_line" && ok "create without --install prints the install command" || bad "create without --install prints the install command" "$OUT"
+
+: > "$NPM_LOG"
+gitc "$NP" branch feature/skipped
+run_in "$NP" "$WT" create feature/skipped --no-install
+check "create still accepts --no-install" 0
+[[ ! -s "$NPM_LOG" ]] && ok "create --no-install makes no npm calls" || bad "create --no-install makes no npm calls" "$(cat "$NPM_LOG")"
+
+run_in "$NP" "$WT" install feature/skipped
+check "explicit install installs both packages" 0 'Installed dependencies in 2 package'
+has "explicit install calls npm in the worktree root" "$NPM_LOG" "$TMP/work/npmrepo--skipped: install --silent"
+has "explicit install calls npm in the subdirectory" "$NPM_LOG" "$TMP/work/npmrepo--skipped/web: install --silent"
+
+: > "$NPM_LOG"
+run_in "$NP" env NPM_FAIL=1 "$WT" create --new fails --install
 check "npm install failing: create exits 1" 1 "" 'npm install failed'
 check "npm install failing: the cd line is still printed" 1 "cd .*npmrepo--fails && claude"
 printf '%s' "$OUT" | grep -q 'Installed dependencies' && bad "npm install failing: no 'Installed' success line" "$OUT" || ok "npm install failing: no 'Installed' success line"
 printf '%s' "$ERR" | grep -Fq 'web' && ok "npm install failing: the failed package is named" || bad "npm install failing: the failed package is named" "$ERR"
 FAIL_ERR="$ERR"
-printf '#!/bin/sh\nmkdir node_modules\nexit 0\n' > "$FAKE/npm"
-run_in "$NP" env PATH="$FAKE:$PATH" "$WT" create --new works
-check "npm install in the repo root and each subdirectory with a package.json: 2 packages" 0 'Installed dependencies in 2 package'
-run_in "$NP" env PATH="$FAKE:$PATH" "$WT" install feature/works
+: > "$NPM_LOG"
+run_in "$NP" "$WT" create --new works --install
+check "create --install installs both packages" 0 'Installed dependencies in 2 package'
+check "the install message names the worktree root, not a dot" 0 'Installing dependencies in the worktree root\.\.\.'
+printf '%s\n' "$OUT" | grep -Fq 'Installing dependencies in ....' && bad "the install message never prints four dots" "$OUT" || ok "the install message never prints four dots"
+printf '%s\n' "$OUT" | grep -Fxq 'Installing dependencies in web...' && ok "the install message names a subdirectory" || bad "the install message names a subdirectory" "$OUT"
+has "create --install calls npm in the worktree root" "$NPM_LOG" "$TMP/work/npmrepo--works: install --silent"
+has "create --install calls npm in the subdirectory" "$NPM_LOG" "$TMP/work/npmrepo--works/web: install --silent"
+run_in "$NP" "$WT" install feature/works
 check "install again: every package already has node_modules" 0 'already have node_modules'
 # The install hint printed by the failed create, pasted in another directory with a working npm.
 iline="$(printf '%s\n' "$FAIL_ERR" | grep -E '^  cd .* install ' | head -1 | sed 's/^  //' || true)"
 RC=0
-got="$(cd "$PROJ" && cenv env PATH="$FAKE:$PATH" bash -c "$iline" 2>&1)" || RC=$?
+got="$(cd "$PROJ" && cenv bash -c "$iline" 2>&1)" || RC=$?
 [[ -n "$iline" && "$RC" == 0 && -d "$TMP/work/npmrepo--fails/web/node_modules" ]] && ok "the printed install line, pasted in another directory, installs" || bad "the printed install line, pasted in another directory, installs" "line: $iline -> rc $RC: $got"
 
 echo "setup-worktree.sh: printed commands work when pasted, even with a space in the path"
@@ -404,7 +458,7 @@ gitc "$SPR" branch feature/y
 run_in "$SPR" "$WT" create feature/y --no-install
 check "a repo under a path with a space: create exits 0" 0
 line="$(printf '%s\n' "$OUT" | grep -E '^  cd .* && claude$' | head -1 | sed 's/^  //; s/ && claude$//')"
-got="$(cd "$PROJ" && bash -c "$line && pwd -P" 2>&1 || true)"
+got="$(cd "$PROJ" && cenv bash -c "$line && pwd -P" 2>&1 || true)"
 [[ "$got" == "$TMP/work/sp ace/proj--y" ]] && ok "the printed cd line, pasted into a shell, lands in the worktree" || bad "the printed cd line, pasted into a shell, lands in the worktree" "line: $line -> $got"
 rline="$(printf '%s\n' "$OUT" | grep -A1 -F 'When done, remove the worktree:' | tail -1 | sed 's/^  //' || true)"
 RC=0
