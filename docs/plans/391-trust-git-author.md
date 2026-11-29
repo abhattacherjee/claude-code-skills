@@ -29,6 +29,12 @@ Files: `plugins/review/skills/adversarial/scripts/pr_trust.py`,
   not a string, `authors` missing / not a list / empty, `authors[0]` not a dict, login missing,
   null, not a string, empty, or with control characters (`single_line`), or not equal to `me`
   (case-insensitive). Logins after `authors[0]` are not read.
+- As built, the parse also refuses `NaN` and `Infinity` constants (`parse_constant`) and catches
+  `RecursionError` from deeply nested input, both as `foreign-commit-author`. Review added: `gh` runs
+  without `CLICOLOR_FORCE` and `GH_FORCE_TTY` in its environment, since either one wraps `--json`
+  output in ANSI escapes.
+- As built, existing tests that checked only the exit code now use `assertOther`, which also checks
+  the exact `REASON=` line.
 - Tests: stub `gh` matches argv `pr view <N> --json commits` exactly and prints `STUB_COMMITS_<N>`.
   A helper builds JSON like a real commit (`{"oid":…, "authors":[{"login":…, "email":…, "name":…,
   "id":…}]}`). Convert every existing fixture. New cases: `alice,claude` → self; `alice,mallory` →
