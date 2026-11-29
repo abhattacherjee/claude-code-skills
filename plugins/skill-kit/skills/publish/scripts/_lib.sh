@@ -584,6 +584,36 @@ section_has_prose_placeholder() {
 # File operations (DRY_RUN-aware)
 # ============================================================
 
+# Both rsync and recursive diff accept these basename patterns.
+PUBLISH_EXCLUDES=(
+  --exclude='.git' --exclude='.claude' --exclude='.DS_Store'
+  --exclude='.env*' --exclude='*.pem' --exclude='*.key'
+  --exclude='__pycache__' --exclude='*.pyc' --exclude='node_modules'
+)
+
+# Count regular files with the same filters as the copy.
+publish_file_count() (
+  set -o pipefail
+  rsync -r --list-only "$@" | awk '/^-/ {n++} END {print n+0}'
+)
+
+# The trailing slash lets a checked source directory have another name.
+# Skip Git metadata, but check every other entry, including dangling links.
+check_copy_links() {
+  local label="$1" src="$2" kind="$3" link
+  if [[ "$kind" == directory && -d "$src" ]]; then
+    if ! link=$(find "$src/" -mindepth 1 -name .git -prune -o -type l -print -quit); then
+      printf '%s: could not scan the source directory\n' "$label"
+      return 1
+    fi
+    [[ -n "$link" ]] || return 0
+  elif [[ ! -L "$src" ]]; then
+    return 0
+  fi
+  printf '%s: refusing to copy a symlink\n' "$label"
+  return 1
+}
+
 # Write content to a file (skip if exists, unless overwrite=true)
 # Usage: write_file <filepath> <content> <label> [overwrite]
 # Requires: DRY_RUN variable in calling scope
@@ -623,6 +653,7 @@ copy_file() {
   local dst="$2"
   local label="$3"
 
+  check_copy_links "Error: $label" "$src" file >&2 || return 1
   if [[ ! -f "$src" ]]; then
     return
   fi
@@ -647,7 +678,7 @@ copy_file() {
   fi
 }
 
-# Copy a directory via rsync (excluding .git, .claude, .DS_Store)
+# Copy a directory with the publish exclusions.
 # Usage: copy_dir <src> <dst> <label>
 # Requires: DRY_RUN variable in calling scope
 copy_dir() {
@@ -655,17 +686,18 @@ copy_dir() {
   local dst="$2"
   local label="$3"
 
+  check_copy_links "Error: $label" "$src" directory >&2 || return 1
   if [[ ! -d "$src" ]]; then
     return
   fi
 
   if $DRY_RUN; then
     local count
-    count=$(find "$src" -type f | wc -l | tr -d ' ')
+    count=$(publish_file_count "${PUBLISH_EXCLUDES[@]}" "$src/")
     echo "  WOULD COPY    $label ($count files)"
   else
     mkdir -p "$dst"
-    rsync -a --delete --exclude='.git' --exclude='.claude' --exclude='.DS_Store' "$src/" "$dst/"
+    rsync -a --delete "${PUBLISH_EXCLUDES[@]}" "$src/" "$dst/"
     echo "  SYNCED  $label"
   fi
 }
@@ -753,21 +785,22 @@ source_root_ok() {
   return 1
 }
 
-# Leave missing sources to the reader that knows which kind of file it needs.
-check_manifest_source() {
-  local field="$1" source="$2" manifest_dir="$3" physical
-  [[ -e "$source" ]] || return 0
-  if physical=$(physical_path "$source" && printf .) && source_root_ok "${physical%$'\n.'}" "$manifest_dir"; then
-    return 0
+# Missing sources keep the reader's usual error. A dangling link is refused.
+check_publish_source() {
+  local field="$1" source="$2" manifest_dir="$3" kind="$4" physical
+  if [[ -e "$source" ]]; then
+    if ! physical=$(physical_path "$source" && printf .) || ! source_root_ok "${physical%$'\n.'}" "$manifest_dir"; then
+      printf '%s: source is outside the allowed roots\n' "$field"
+      return 1
+    fi
   fi
-  printf '%s: source is outside the allowed roots\n' "$field"
-  return 1
+  check_copy_links "$field" "$source" "$kind"
 }
 
 # Print each refused field with its original array index. JSON keeps paths
 # containing whitespace intact while the shell reads the list.
 manifest_source_errors() {
-  local manifest="$1" dir="$2" records field json raw source bad=0
+  local manifest="$1" dir="$2" records field json raw source kind bad=0
   records=$(jq -r '
     def sources($key):
       .[$key] | arrays | to_entries[] |
@@ -790,7 +823,11 @@ manifest_source_errors() {
       continue
     fi
     source=$(resolve_source_path "$raw" "$dir")
-    check_manifest_source "$field" "$source" "$dir" || bad=1
+    case "$field" in
+      skills*|hooks.source) kind=directory ;;
+      *) kind=file ;;
+    esac
+    check_publish_source "$field" "$source" "$dir" "$kind" || bad=1
   done <<< "$records"
   return "$bad"
 }
@@ -860,9 +897,10 @@ skill_source_dir() {
     echo "       validate-pre-sync.sh default it to \$HOME/.claude/skills." >&2
     return 2
   fi
-  if [[ -f "$SKILLS_HOME/$name/SKILL.md" ]]; then
+  # Keep a dangling SKILL.md visible to the source checks.
+  if [[ -f "$SKILLS_HOME/$name/SKILL.md" || -L "$SKILLS_HOME/$name/SKILL.md" ]]; then
     echo "$SKILLS_HOME/$name"
-  elif [[ -n "${MONOREPO_DIR:-}" && -f "${MONOREPO_DIR}/$name/SKILL.md" ]]; then
+  elif [[ -n "${MONOREPO_DIR:-}" && ( -f "$MONOREPO_DIR/$name/SKILL.md" || -L "$MONOREPO_DIR/$name/SKILL.md" ) ]]; then
     echo "${MONOREPO_DIR}/$name"
   fi
 }
@@ -904,8 +942,8 @@ has_top_level_skill_dirs() {
   local name
   while IFS= read -r name; do
     [[ -z "$name" ]] && continue
-    [[ -f "$1/$name/SKILL.md" ]] && return 0
-    [[ -n "${SKILLS_HOME:-}" && -f "$SKILLS_HOME/$name/SKILL.md" ]] && return 0
+    [[ -f "$1/$name/SKILL.md" || -L "$1/$name/SKILL.md" ]] && return 0
+    [[ -n "${SKILLS_HOME:-}" && ( -f "$SKILLS_HOME/$name/SKILL.md" || -L "$SKILLS_HOME/$name/SKILL.md" ) ]] && return 0
   done < <(list_top_level_candidates "$1")
   return 1
 }

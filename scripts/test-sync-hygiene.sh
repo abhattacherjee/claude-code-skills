@@ -1250,6 +1250,7 @@ SEEDEOF
 # the snapshots. Each fixture has an existing build and monorepo to preserve.
 check_refused_source() {
     local kind="$1" field="$2" reason="$3" root="$SCRATCH_DIR/source-$1"
+    local diagnostic="${4:-source is outside the allowed roots}"
     local skills="$root/skills" repo="$root/repo" outside="$root/skills-other"
     local pack="$skills/pack" manifest="$skills/pack/plugin-manifest.json"
     local before rc mode entry source index options=()
@@ -1265,6 +1266,27 @@ check_refused_source() {
         hooks) source="$outside" ;;
         linked-file) ln -s "$outside/SKILL.md" "$pack/entry.md"; source=entry.md ;;
         linked-dir) ln -s "$outside" "$pack/entries"; source=entries ;;
+        command-file|agent-file)
+            printf '%s\n' '---' 'tools: Read' '---' 'Fixture entry.' > "$skills/regular.md"
+            ln -s regular.md "$skills/entry.md"
+            source=../entry.md ;;
+        SKILL.md|LICENSE|scripts|hooks-entry)
+            source=../entries
+            mkdir -p "$skills/entries"
+            case "$kind" in
+                SKILL.md) ln -s "$pack/SKILL.md" "$skills/entries/SKILL.md" ;;
+                hooks-entry) ln -s "$pack/SKILL.md" "$skills/entries/entry" ;;
+                LICENSE|scripts)
+                    sed 's/seed-skill/entry/g' "$pack/SKILL.md" > "$skills/entries/SKILL.md"
+                    if [[ "$kind" == LICENSE ]]; then
+                        ln -s SKILL.md "$skills/entries/LICENSE"
+                    else
+                        mkdir "$skills/entries/scripts"
+                        ln -s ../SKILL.md "$skills/entries/scripts/entry"
+                        ln -s entries "$skills/alias"
+                        source=../alias
+                    fi ;;
+            esac ;;
         git-dir|git-alias)
             mkdir -p "$pack/.git"
             cp "$pack/SKILL.md" "$pack/.git/entry.md"
@@ -1283,7 +1305,7 @@ check_refused_source() {
     case "$field" in
         hooks) index=hooks.source ;;
         skills) index='skills[1].source' ;;
-        *) index="$field[0].source" ;;
+        *) index="${field}[0].source" ;;
     esac
     for mode in preview publish; do
         options=()
@@ -1300,7 +1322,7 @@ check_refused_source() {
             fi
             assert_eq "$entry $mode refuses $kind $reason" 1 "$rc"
             assert_contains "$entry $mode identifies the refused $kind field" \
-                "$index: source is outside the allowed roots" "$(cat "$SCRATCH_DIR/source.err")"
+                "$index: $diagnostic" "$(cat "$SCRATCH_DIR/source.err")"
             assert_eq "$entry $mode preserves all fixture files for $kind" "$before" "$(tree_digest "$root")"
         done
     done
@@ -1313,6 +1335,143 @@ check_refused_source linked-file agents "outside the allowed roots"
 check_refused_source linked-dir skills "outside the allowed roots"
 check_refused_source git-dir commands "in a .git directory"
 check_refused_source git-alias commands "in a .git directory on a case-insensitive volume"
+
+check_refused_source command-file commands "symlinks" "refusing to copy a symlink"
+check_refused_source agent-file agents "symlinks" "refusing to copy a symlink"
+check_refused_source SKILL.md skills "symlinks" "refusing to copy a symlink"
+check_refused_source LICENSE skills "symlinks" "refusing to copy a symlink"
+check_refused_source scripts skills "symlinks" "refusing to copy a symlink"
+check_refused_source hooks-entry hooks "symlinks" "refusing to copy a symlink"
+
+# Both copy helpers also protect callers that use them directly.
+copy370="$SCRATCH_DIR/copy-backstops"
+mkdir -p "$copy370/files"
+touch "$copy370/regular"
+ln -s ../regular "$copy370/files/entry"
+for helper370 in copy_file copy_dir; do
+    src370="$copy370/files"
+    if [[ "$helper370" == copy_file ]]; then src370="$src370/entry"; fi
+    rc370=0
+    ( source "$(dirname "$SYNC_SCRIPT")/_lib.sh"; DRY_RUN=false
+      "$helper370" "$src370" "$copy370/output" fixture
+    ) >"$SCRATCH_DIR/source.out" 2>"$SCRATCH_DIR/source.err" || rc370=$?
+    assert_eq "$helper370 refuses a symlink" 1 "$rc370"
+    assert_contains "$helper370 identifies the refused copy" "Error: fixture: refusing to copy a symlink" "$(cat "$SCRATCH_DIR/source.err")"
+    assert_eq "$helper370 preserves the destination" "" "$(find "$copy370" -name output)"
+    rm -rf "$copy370/output"
+done
+
+# Discovery and explicit selection both check bare skills before any writes.
+bare370="$SCRATCH_DIR/bare-links"
+seed_top_level_skill "$bare370/skills"
+cp -R "$bare370/skills/seed-skill" "$bare370/skills/z-last"
+ln -s SKILL.md "$bare370/skills/z-last/LICENSE"
+mkdir -p "$bare370/existing/seed-skill" "$bare370/existing/z-last"
+for mode370 in discover preview init; do
+    repo370="$bare370/existing"
+    options370=()
+    case "$mode370" in
+        preview) options370=(--dry-run --skills seed-skill,z-last) ;;
+        init) repo370="$bare370/new"; options370=(--init --add seed-skill,z-last) ;;
+    esac
+    before370=$(tree_digest "$bare370")
+    rc370=0
+    run_sync "$bare370/skills" "$repo370" "$SCRATCH_DIR/source.out" "$SCRATCH_DIR/source.err" \
+        ${options370[@]+"${options370[@]}"} || rc370=$?
+    assert_eq "$mode370 refuses a symlink in a selected bare skill" 1 "$rc370"
+    assert_contains "$mode370 identifies the refused copy" "refusing to copy a symlink" "$(cat "$SCRATCH_DIR/source.err")"
+    assert_eq "$mode370 preserves the entire fixture" "$before370" "$(tree_digest "$bare370")"
+done
+
+# A selected directory still needs a scan when its SKILL.md link is dangling.
+rm "$bare370/skills/z-last/LICENSE" "$bare370/skills/z-last/SKILL.md"
+ln -s missing "$bare370/skills/z-last/SKILL.md"
+rc370=0
+before370=$(tree_digest "$bare370")
+run_sync "$bare370/skills" "$bare370/explicit" "$SCRATCH_DIR/source.out" "$SCRATCH_DIR/source.err" \
+    --skills seed-skill,z-last || rc370=$?
+assert_eq "a dangling SKILL.md in a selected skill is refused" 1 "$rc370"
+assert_contains "the dangling file is identified as a symlink" "refusing to copy a symlink" "$(cat "$SCRATCH_DIR/source.err")"
+assert_eq "a dangling SKILL.md preserves the entire fixture" "$before370" "$(tree_digest "$bare370")"
+
+# Check the assembled plugin, top-level copy and resynced plugin separately.
+ex370="$SCRATCH_DIR/publish-excludes"
+seed_top_level_skill "$ex370/skills"
+seed_top_level_skill "$ex370/repo"
+skill370="$ex370/skills/seed-skill"
+published370="$ex370/repo/plugins/pack/skills/seed-skill"
+printf '%s\n' '{"name":"pack","version":"1.0.0","description":"Fixture plugin.","skills":["seed-skill"]}' > "$skill370/plugin-manifest.json"
+for section370 in scripts references; do
+    dir370="$skill370/$section370"
+    mkdir -p "$dir370/.git" "$dir370/.claude" "$dir370/node_modules" "$dir370/__pycache__"
+    ln -s ../keep "$dir370/.git/entry"
+    touch "$dir370/.claude/file" "$dir370/node_modules/file" "$dir370/__pycache__/file"
+    touch "$dir370/.env" "$dir370/.env.local" "$dir370/sample.key" "$dir370/sample.pem" "$dir370/cache.pyc" "$dir370/.DS_Store"
+    printf 'original\n' > "$dir370/keep"
+done
+check_publish_excludes() {
+    local label="$1" skill="$2" section
+    for section in scripts references; do
+        assert_file_exists "$label includes the regular $section file" "$skill/$section/keep"
+        assert_eq "$label omits excluded $section entries" "" \
+            "$(find "$skill/$section" -mindepth 1 ! -name keep -print 2>/dev/null)"
+    done
+}
+rc370=0
+"$PREPARE_SCRIPT" --github-user fixture --output-dir "$ex370/build" "$skill370/plugin-manifest.json" \
+    >"$SCRATCH_DIR/source.out" 2>"$SCRATCH_DIR/source.err" || rc370=$?
+assert_eq "a build accepts a skill with excluded entries" 0 "$rc370"
+check_publish_excludes "the build" "$ex370/build/skills/seed-skill"
+for pass370 in publish unchanged resync references-only; do
+    if [[ "$pass370" == unchanged ]]; then
+        touch "$skill370/scripts/.env.second"
+    elif [[ "$pass370" == resync ]]; then
+        for section370 in scripts references; do
+            printf 'updated fixture content\n' >> "$skill370/$section370/keep"
+        done
+    elif [[ "$pass370" == references-only ]]; then
+        printf 'reference revision\n' >> "$skill370/references/keep"
+    fi
+    rc370=0
+    run_sync "$ex370/skills" "$ex370/repo" "$SCRATCH_DIR/source.out" "$SCRATCH_DIR/source.err" || rc370=$?
+    assert_eq "$pass370 completes with excluded entries" 0 "$rc370"
+    check_publish_excludes "$pass370 top-level skill" "$ex370/repo/seed-skill"
+    check_publish_excludes "$pass370 plugin" "$published370"
+    if [[ "$pass370" == unchanged ]]; then
+        assert_not_contains "excluded entries cause no plugin resync" "Plugin resync:" "$(cat "$SCRATCH_DIR/source.out")"
+    elif [[ "$pass370" == resync ]]; then
+        for section370 in scripts references; do
+            assert_contains "resync updates the regular $section370 file" "updated fixture content" "$(cat "$published370/$section370/keep")"
+        done
+    elif [[ "$pass370" == references-only ]]; then
+        assert_contains "a references-only edit reaches the published plugin" "reference revision" "$(cat "$published370/references/keep")"
+    fi
+done
+
+# A plugin without a manifest can resync a skill outside the selected list.
+rm "$skill370/plugin-manifest.json"
+mkdir "$ex370/skills/selected"
+cp "$skill370/SKILL.md" "$ex370/skills/selected/SKILL.md"
+ln -s keep "$skill370/scripts/linked"
+before370=$(tree_digest "$ex370")
+rc370=0
+run_sync "$ex370/skills" "$ex370/repo" "$SCRATCH_DIR/source.out" "$SCRATCH_DIR/source.err" --skills selected || rc370=$?
+assert_eq "resync refuses a symlink in a manifestless plugin source" 1 "$rc370"
+assert_contains "resync identifies the refused copy" "refusing to copy a symlink" "$(cat "$SCRATCH_DIR/source.err")"
+assert_eq "resync preserves the entire fixture" "$before370" "$(tree_digest "$ex370")"
+rm "$skill370/scripts/linked"
+
+mkdir -p "$ex370/repo/plugins/pack/agents" "$HOME/.claude/agents"
+printf '%s\n' '---' 'tools: Read' '---' 'Fixture agent.' > "$ex370/repo/plugins/pack/agents/resync.md"
+printf '\nAgent `resync`.\n' >> "$ex370/repo/plugins/pack/README.md"
+ln -s "$skill370/SKILL.md" "$HOME/.claude/agents/resync.md"
+before370=$(tree_digest "$ex370")
+rc370=0
+run_sync "$ex370/skills" "$ex370/repo" "$SCRATCH_DIR/source.out" "$SCRATCH_DIR/source.err" --skills selected || rc370=$?
+assert_eq "resync refuses a symlinked agent source" 1 "$rc370"
+assert_contains "resync identifies the refused agent copy" "refusing to copy a symlink" "$(cat "$SCRATCH_DIR/source.err")"
+assert_eq "a refused agent preserves the entire fixture" "$before370" "$(tree_digest "$ex370")"
+rm "$HOME/.claude/agents/resync.md"
 
 # Exercise the skills home default, the two Claude file roots, and a repository
 # source which the sync must also make available to its child build.

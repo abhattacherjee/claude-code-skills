@@ -206,6 +206,9 @@ fi
 if [[ $SKILL_COUNT -gt 0 ]]; then
   echo ""
   echo "--- Skills ---"
+  SKILL_EXCLUDES=("${PUBLISH_EXCLUDES[@]}" --exclude='.github' --exclude='README.md'
+    --exclude='CONTRIBUTING.md' --exclude='LICENSE' --exclude='.gitignore'
+    --exclude='plugin-manifest.json' --exclude='build')
   for ((i=0; i<SKILL_COUNT; i++)); do
     SKILL_NAME_I=$(jq -r ".skills[$i].name" "$MANIFEST_FILE")
     SKILL_SRC=$(jq -r ".skills[$i].source" "$MANIFEST_FILE")
@@ -219,16 +222,11 @@ if [[ $SKILL_COUNT -gt 0 ]]; then
     SKILL_DST="$OUTPUT_DIR/skills/$SKILL_NAME_I"
 
     if $DRY_RUN; then
-      local_count=$(find "$SKILL_SRC" -type f ! -path '*/.git/*' ! -path '*/.claude/*' ! -name '.DS_Store' | wc -l | tr -d ' ')
+      local_count=$(publish_file_count "${SKILL_EXCLUDES[@]}" "$SKILL_SRC/")
       echo "  WOULD COPY  skills/$SKILL_NAME_I/ ($local_count files)"
     else
       mkdir -p "$SKILL_DST"
-      rsync -a \
-        --exclude='.git' --exclude='.claude' --exclude='.DS_Store' \
-        --exclude='.github' --exclude='README.md' --exclude='CONTRIBUTING.md' \
-        --exclude='LICENSE' --exclude='.gitignore' \
-        --exclude='plugin-manifest.json' --exclude='build' \
-        "$SKILL_SRC/" "$SKILL_DST/"
+      rsync -a "${SKILL_EXCLUDES[@]}" "$SKILL_SRC/" "$SKILL_DST/"
       # Preserve execute permissions on scripts
       find "$SKILL_DST" -name '*.sh' -exec chmod +x {} \; 2>/dev/null || true
       echo "  COPIED  skills/$SKILL_NAME_I/"
@@ -324,7 +322,7 @@ if [[ $HOOK_COUNT -gt 0 ]]; then
         echo "  WOULD COPY  hooks/"
       else
         mkdir -p "$OUTPUT_DIR/hooks"
-        rsync -a --exclude='.DS_Store' "$HOOKS_SRC/" "$OUTPUT_DIR/hooks/"
+        rsync -a "${PUBLISH_EXCLUDES[@]}" "$HOOKS_SRC/" "$OUTPUT_DIR/hooks/"
         echo "  COPIED  hooks/"
       fi
     else

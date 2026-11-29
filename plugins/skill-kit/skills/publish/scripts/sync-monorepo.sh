@@ -358,7 +358,7 @@ copy_build_into() {
     cp "$dst/README.md" "$preserved"
   fi
   mkdir -p "$dst"
-  rsync -a --delete --exclude='.DS_Store' "$PLUGIN_BUILD/" "$dst/" || { rm -f "$preserved"; return 1; }
+  rsync -a --delete "${PUBLISH_EXCLUDES[@]}" "$PLUGIN_BUILD/" "$dst/" || { rm -f "$preserved"; return 1; }
   # Restore preserved README (overwrite auto-generated template)
   if [[ -n "$preserved" ]]; then
     cp "$preserved" "$dst/README.md"
@@ -649,8 +649,15 @@ fi
 #     message and exit 1.
 MANIFEST_SKILL_SOURCES=""
 MANIFEST_PLUGINS=""
+
+# Resync also reads home-directory agents with the published filenames.
+check_resync_agent() {
+  check_publish_source "Error: agents/$1" "$HOME/.claude/agents/$1" "" file >&2
+}
+
 map_manifest_skill_sources() {
   local m pname seen="" pairs sname ssrc sok dir bad="" jqerr published parent fallback errors line
+  local agents agent
   local us=$'\037'
   for m in "$SKILLS_HOME"/*/plugin-manifest.json "$MONOREPO_DIR"/*/plugin-manifest.json \
            ${HIDDEN_MANIFESTS[@]+"${HIDDEN_MANIFESTS[@]}"}; do
@@ -681,6 +688,12 @@ map_manifest_skill_sources() {
     seen="${seen}${pname}"$'\n'
     is_standalone_plugin "$pname" && continue
     MANIFEST_PLUGINS="${MANIFEST_PLUGINS}${pname}"$'\n'
+    # A build can introduce these agents before the resync stage runs.
+    agents=$(jq -r '.agents | arrays | .[] | objects | .name | strings' "$m") || return 1
+    while IFS= read -r agent; do
+      [[ -n "$agent" ]] || continue
+      check_resync_agent "$agent.md" || bad=1
+    done <<< "$agents"
     published=false
     [[ -d "$MONOREPO_DIR/plugins/$pname/.claude-plugin" ]] && published=true
     # One line per entry: name, source and "ok" or the problem, joined by US. A
@@ -730,9 +743,6 @@ map_manifest_skill_sources() {
 if ! map_manifest_skill_sources; then
   echo "       Fix the manifest and re-run. Nothing was changed." >&2
   exit 1
-fi
-if [[ -d "$MONOREPO_DIR" ]]; then
-  validate_catalogue_inputs "Nothing was changed."
 fi
 
 # plugin_has_manifest <plugin>: true when a manifest declares this plugin.
@@ -860,11 +870,9 @@ echo "Monorepo:    $MONOREPO_DIR"
 echo "Source:      $SKILLS_HOME"
 echo ""
 
-check_plugin_source_versions
-
 # extract_field, extract_version, short_desc from _lib.sh
 
-# --- Init mode: create monorepo directory and git repo ---
+# --- Check init arguments before discovery ---
 if $INIT_MODE; then
   if [[ -d "$MONOREPO_DIR/.git" ]]; then
     echo "Warning: $MONOREPO_DIR already has a .git directory. Skipping init."
@@ -875,10 +883,6 @@ if $INIT_MODE; then
     if ! $ADD_GIVEN && [[ -z "$SKILLS_LIST" ]]; then
       echo "Error: --init needs the skills to publish, named with --skills or --add" >&2
       exit 1
-    fi
-    echo "Initializing monorepo at $MONOREPO_DIR..."
-    if ! $DRY_RUN; then
-      mkdir -p "$MONOREPO_DIR"
     fi
   fi
 fi
@@ -1055,6 +1059,49 @@ discover_skills() {
 }
 
 SKILLS_TO_SYNC=$(discover_skills)
+
+# Bare skills and plugins without manifests use the local-first source lookup.
+check_named_skill_source() {
+  local src
+  src=$(skill_source_dir "$1") || return 1
+  [[ -n "$src" ]] || return 0
+  check_publish_source "Error: $1" "$src" "" directory >&2
+}
+
+check_resync_sources() {
+  local plugin_dir="$1" entry
+  if ! plugin_has_manifest "${plugin_dir##*/}"; then
+    for entry in "$plugin_dir"/skills/*; do
+      [[ -d "$entry" ]] || continue
+      check_named_skill_source "${entry##*/}" || return 1
+    done
+  fi
+  for entry in "$plugin_dir"/agents/*.md; do
+    [[ -f "$entry" ]] || continue
+    check_resync_agent "${entry##*/}" || return 1
+  done
+}
+
+while IFS= read -r name <&3; do
+  [[ -n "$name" ]] || continue
+  check_named_skill_source "$name" || exit 1
+done 3<<< "$SKILLS_TO_SYNC" </dev/null
+for plugin_dir in "$MONOREPO_DIR"/plugins/*; do
+  [[ -d "$plugin_dir" ]] || continue
+  check_resync_sources "$plugin_dir" || exit 1
+done
+if [[ -n "$ADD_PLUGIN" ]]; then
+  check_resync_sources "./build/$ADD_PLUGIN" || exit 1
+fi
+if [[ -d "$MONOREPO_DIR" ]]; then
+  validate_catalogue_inputs "Nothing was changed."
+fi
+check_plugin_source_versions
+
+if $INIT_MODE; then
+  echo "Initializing monorepo at $MONOREPO_DIR..."
+  if ! $DRY_RUN; then mkdir -p "$MONOREPO_DIR"; fi
+fi
 
 # An empty list needs its own branch both times: `echo ""` emits a newline, so
 # `wc -l` reports 1 skill that does not exist, and the `sed` below renders it as
@@ -1408,7 +1455,7 @@ while IFS= read -r SKILL_NAME <&3; do
         # matches prepare-plugin.sh's resolve_source_path for agents[].source.
         AGENT_SRC_RESOLVED=$(resolve_source_path "$AGENT_SRC" "$SKILL_SRC")
         if [[ -f "$AGENT_SRC_RESOLVED" ]]; then
-          if ! error=$(check_manifest_source "agents[$ai].source" "$AGENT_SRC_RESOLVED" "$SKILL_SRC"); then
+          if ! error=$(check_publish_source "agents[$ai].source" "$AGENT_SRC_RESOLVED" "$SKILL_SRC" file); then
             printf 'Error: %s: %s\n' "$MANIFEST" "$error" >&2
             exit 1
           fi
@@ -1781,7 +1828,7 @@ if [[ -x "$PREPARE_SCRIPT" ]]; then
             fi
 
             mkdir -p "$_PLUGIN_DST"
-            rsync -a --delete --exclude='.DS_Store' "$_BUILD_DIR/" "$_PLUGIN_DST/"
+            rsync -a --delete "${PUBLISH_EXCLUDES[@]}" "$_BUILD_DIR/" "$_PLUGIN_DST/"
 
             # Restore preserved README
             _PRESERVED_MSG=""
@@ -1888,6 +1935,16 @@ fi
 # Patches skill content directly (SKILL.md, scripts/, references/, agents/)
 # without touching plugin README/plugin.json (those are managed separately).
 # CHANGELOG.md IS synced from source to keep version history in sync.
+publish_dirs_differ() {
+  local rc=0
+  diff -rq "${PUBLISH_EXCLUDES[@]}" "$1" "$2" >/dev/null || rc=$?
+  case "$rc" in
+    0) return 1 ;;
+    1) return 0 ;;
+    *) exit 1 ;; # diff could not read the directories.
+  esac
+}
+
 if [[ -d "$MONOREPO_DIR/plugins" ]]; then
   PLUGINS_RESYNCED=0
   for _PLUGIN_DIR in "$MONOREPO_DIR/plugins"/*/; do
@@ -1930,18 +1987,21 @@ if [[ -d "$MONOREPO_DIR/plugins" ]]; then
       fi
     done
 
-    # Check scripts
+    # Check the same directories and patterns that the resync copies.
     if ! $_PLUGIN_DRIFTED; then
-      for _PSCRIPTS in "$_PLUGIN_DIR"skills/*/scripts; do
-        [[ ! -d "$_PSCRIPTS" ]] && continue
-        _SNAME=$(basename "$(dirname "$_PSCRIPTS")")
+      for _PSKILL_DIR in "$_PLUGIN_DIR"skills/*; do
+        [[ -d "$_PSKILL_DIR" ]] || continue
+        _SNAME=${_PSKILL_DIR##*/}
         if plugin_skill_refused "$_PLUGIN_NAME" "$_SNAME" >/dev/null; then continue; fi
         _SNAME_SRC=$(plugin_skill_source "$_PLUGIN_NAME" "$_SNAME")
-        _SRC_SCRIPTS="${_SNAME_SRC:+$_SNAME_SRC/scripts}"
-        if [[ -n "$_SRC_SCRIPTS" && -d "$_SRC_SCRIPTS" ]]; then
-          _SDIFF=$(diff -rq "$_PSCRIPTS" "$_SRC_SCRIPTS" 2>/dev/null | grep -v '.DS_Store' || true)
-          if [[ -n "$_SDIFF" ]]; then _PLUGIN_DRIFTED=true; break; fi
-        fi
+        [[ -n "$_SNAME_SRC" ]] || continue
+        for _section in scripts references; do
+          [[ -d "$_PSKILL_DIR/$_section" && -d "$_SNAME_SRC/$_section" ]] || continue
+          if publish_dirs_differ "$_PSKILL_DIR/$_section" "$_SNAME_SRC/$_section"; then
+            _PLUGIN_DRIFTED=true
+            break 2
+          fi
+        done
       done
     fi
 
@@ -1990,37 +2050,24 @@ if [[ -d "$MONOREPO_DIR/plugins" ]]; then
           if $DRY_RUN; then
             echo "  WOULD UPDATE  plugins/$_PLUGIN_NAME/skills/$_SNAME/SKILL.md"
           else
-            cp "$_SRC/SKILL.md" "$_PSKILL_DIR/SKILL.md"
+            copy_file "$_SRC/SKILL.md" "$_PSKILL_DIR/SKILL.md" "$_SNAME/SKILL.md" >/dev/null
             _PATCHED="${_PATCHED:+$_PATCHED, }SKILL.md"
           fi
         fi
 
-        # scripts/
-        if [[ -d "$_SRC/scripts" && -d "$_PSKILL_DIR/scripts" ]]; then
-          _SDIFF=$(diff -rq "$_PSKILL_DIR/scripts" "$_SRC/scripts" 2>/dev/null | grep -v '.DS_Store' || true)
-          if [[ -n "$_SDIFF" ]]; then
-            if $DRY_RUN; then
-              echo "  WOULD UPDATE  plugins/$_PLUGIN_NAME/skills/$_SNAME/scripts/"
-            else
-              rsync -a --delete --exclude='.DS_Store' "$_SRC/scripts/" "$_PSKILL_DIR/scripts/"
+        for _section in scripts references; do
+          [[ -d "$_SRC/$_section" && -d "$_PSKILL_DIR/$_section" ]] || continue
+          publish_dirs_differ "$_PSKILL_DIR/$_section" "$_SRC/$_section" || continue
+          if $DRY_RUN; then
+            echo "  WOULD UPDATE  plugins/$_PLUGIN_NAME/skills/$_SNAME/$_section/"
+          else
+            copy_dir "$_SRC/$_section" "$_PSKILL_DIR/$_section" "$_SNAME/$_section/" >/dev/null
+            if [[ "$_section" == scripts ]]; then
               find "$_PSKILL_DIR/scripts" -name '*.sh' -exec chmod +x {} \; 2>/dev/null || true
-              _PATCHED="${_PATCHED:+$_PATCHED, }scripts"
             fi
+            _PATCHED="${_PATCHED:+$_PATCHED, }$_section"
           fi
-        fi
-
-        # references/
-        if [[ -d "$_SRC/references" && -d "$_PSKILL_DIR/references" ]]; then
-          _RDIFF=$(diff -rq "$_PSKILL_DIR/references" "$_SRC/references" 2>/dev/null | grep -v '.DS_Store' || true)
-          if [[ -n "$_RDIFF" ]]; then
-            if $DRY_RUN; then
-              echo "  WOULD UPDATE  plugins/$_PLUGIN_NAME/skills/$_SNAME/references/"
-            else
-              rsync -a --delete --exclude='.DS_Store' "$_SRC/references/" "$_PSKILL_DIR/references/"
-              _PATCHED="${_PATCHED:+$_PATCHED, }references"
-            fi
-          fi
-        fi
+        done
 
         # CHANGELOG.md — sync from source skill to plugin skill directory
         if [[ -f "$_SRC/CHANGELOG.md" && -f "$_PSKILL_DIR/CHANGELOG.md" ]]; then
@@ -2028,7 +2075,7 @@ if [[ -d "$MONOREPO_DIR/plugins" ]]; then
             if $DRY_RUN; then
               echo "  WOULD UPDATE  plugins/$_PLUGIN_NAME/skills/$_SNAME/CHANGELOG.md"
             else
-              cp "$_SRC/CHANGELOG.md" "$_PSKILL_DIR/CHANGELOG.md"
+              copy_file "$_SRC/CHANGELOG.md" "$_PSKILL_DIR/CHANGELOG.md" "$_SNAME/CHANGELOG.md" >/dev/null
               _PATCHED="${_PATCHED:+$_PATCHED, }CHANGELOG.md"
             fi
           fi
@@ -2056,7 +2103,7 @@ if [[ -d "$MONOREPO_DIR/plugins" ]]; then
             if $DRY_RUN; then
               echo "  WOULD UPDATE  plugins/$_PLUGIN_NAME/CHANGELOG.md"
             else
-              cp "$_FIRST_SRC_CL" "$_PLUGIN_DIR/CHANGELOG.md"
+              copy_file "$_FIRST_SRC_CL" "$_PLUGIN_DIR/CHANGELOG.md" "$_PLUGIN_NAME/CHANGELOG.md" >/dev/null
               _PATCHED="${_PATCHED:+$_PATCHED, }root CHANGELOG.md"
             fi
           fi
@@ -2073,7 +2120,7 @@ if [[ -d "$MONOREPO_DIR/plugins" ]]; then
             if $DRY_RUN; then
               echo "  WOULD UPDATE  plugins/$_PLUGIN_NAME/agents/$_AFILE"
             else
-              cp "$_SRC_AGENT" "$_PAGENT"
+              copy_file "$_SRC_AGENT" "$_PAGENT" "agents/$_AFILE" >/dev/null
               _PATCHED="${_PATCHED:+$_PATCHED, }agents/$_AFILE"
             fi
           fi
