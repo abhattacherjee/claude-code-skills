@@ -8439,84 +8439,413 @@ assert_contains "#94 backstop with a trailing newline names the plugin name" \
 rf396="$SCRATCH_DIR/rf396"
 rf396_lib="$(dirname "$SYNC_SCRIPT")/_lib.sh"
 
-# X-001: an excluded file already in a destination is removed by a resync, and
-# a hand-written plugin README is still kept.
-mkdir -p "$rf396/x1/skills" "$rf396/x1/repo"
-seed_top_level_skill "$rf396/x1/skills"
-seed_top_level_skill "$rf396/x1/repo"
-x1_skill="$rf396/x1/skills/seed-skill"
-x1_plugin="$rf396/x1/repo/plugins/pack"
-printf '%s\n' '{"name":"pack","version":"1.0.0","description":"Fixture plugin.","skills":["seed-skill"]}' > "$x1_skill/plugin-manifest.json"
-mkdir -p "$x1_skill/scripts" "$x1_skill/references"
-printf 'one\n' > "$x1_skill/scripts/keep"
-printf 'one\n' > "$x1_skill/references/keep"
-rc396=0
-run_sync "$rf396/x1/skills" "$rf396/x1/repo" "$SCRATCH_DIR/rf.out" "$SCRATCH_DIR/rf.err" || rc396=$?
-assert_eq "X-001 first sync builds the plugin" 0 "$rc396"
-printf '\nHand-written README line.\n' >> "$x1_plugin/README.md"
-plant396() {
-    local dir
-    for dir in "$rf396/x1/repo/seed-skill/scripts" "$rf396/x1/repo/seed-skill/references" \
-               "$x1_plugin/skills/seed-skill/scripts" "$x1_plugin/skills/seed-skill/references"; do
-        [[ -d "$dir" ]] || continue
-        touch "$dir/.env.old" "$dir/old.pem" "$dir/old.key"
+# #401: a published copy that holds a secret-like file (.env*, *.pem, *.key, any
+# letter case, any file type) refuses the whole sync with exit 1, names every
+# file and writes nothing. Nothing is removed in place.
+r401="$SCRATCH_DIR/r401"
+mkdir -p "$r401/skills" "$r401/repo"
+seed_top_level_skill "$r401/skills"
+seed_top_level_skill "$r401/repo"
+r401_skill="$r401/skills/seed-skill"
+r401_plugin="$r401/repo/plugins/pack"
+printf '%s\n' '{"name":"pack","version":"1.0.0","description":"Fixture plugin.","skills":["seed-skill"]}' > "$r401_skill/plugin-manifest.json"
+mkdir -p "$r401_skill/scripts" "$r401_skill/references"
+printf 'one\n' > "$r401_skill/scripts/keep"
+printf 'one\n' > "$r401_skill/references/keep"
+rc401=0
+run_sync "$r401/skills" "$r401/repo" "$SCRATCH_DIR/r401.out" "$SCRATCH_DIR/r401.err" || rc401=$?
+assert_eq "#401 first sync builds the plugin" 0 "$rc401"
+printf '\nHand-written README line.\n' >> "$r401_plugin/README.md"
+mkdir -p "$r401_plugin/hooks"
+printf 'hook\n' > "$r401_plugin/hooks/keep"
+# Positive control: the fixture with no planted file syncs cleanly, twice.
+rc401=0
+run_sync "$r401/skills" "$r401/repo" "$SCRATCH_DIR/r401.out" "$SCRATCH_DIR/r401.err" || rc401=$?
+assert_eq "#401 control: an unchanged sync with no secret-like file exits 0" 0 "$rc401"
+assert_not_contains "#401 control: the clean sync names no secret-like file" "secret-like" "$(cat "$SCRATCH_DIR/r401.err")"
+
+# check_refused401 <label> <expected-name>... : sync (real and --dry-run) must
+# exit 1, name each file and leave the whole fixture byte-identical.
+check_refused401() {
+    local label="$1" before rc name
+    shift
+    before="$(tree_digest "$r401")"
+    for mode in real dry; do
+        rc=0
+        if [[ "$mode" == dry ]]; then
+            run_sync "$r401/skills" "$r401/repo" "$SCRATCH_DIR/r401.out" "$SCRATCH_DIR/r401.err" --dry-run || rc=$?
+        else
+            run_sync "$r401/skills" "$r401/repo" "$SCRATCH_DIR/r401.out" "$SCRATCH_DIR/r401.err" || rc=$?
+        fi
+        assert_eq "#401 $label: $mode run exits 1" 1 "$rc"
+        for name in "$@"; do
+            assert_line_present "#401 $label: $mode run names $name" \
+                "Error: $name is a secret-like file in a published copy" "$(cat "$SCRATCH_DIR/r401.err")"
+        done
+        assert_eq "#401 $label: $mode run writes nothing" "$before" "$(tree_digest "$r401")"
     done
 }
-leftover396() {
-    find "$rf396/x1/repo" \( -name '.env*' -o -name '*.pem' -o -name '*.key' \) -print | LC_ALL=C sort
+# Each case is planted, refused, then removed by hand, as a person would.
+touch "$r401_plugin/.env.stale"
+check_refused401 "a plugin root .env file" plugins/pack/.env.stale
+rm -f "$r401_plugin/.env.stale"
+touch "$r401_plugin/hooks/old.KEY"
+check_refused401 "an upper-case key under hooks/ in an unchanged plugin" plugins/pack/hooks/old.KEY
+rm -f "$r401_plugin/hooks/old.KEY"
+touch "$r401_plugin/skills/seed-skill/X.PEM"
+check_refused401 "an upper-case pem at a skill root" plugins/pack/skills/seed-skill/X.PEM
+rm -f "$r401_plugin/skills/seed-skill/X.PEM"
+touch "$r401_plugin/skills/seed-skill/scripts/.ENV"
+mkdir -p "$r401/repo/seed-skill/references"
+touch "$r401/repo/seed-skill/references/old.pem"
+check_refused401 "two files: a plugin copy and a top-level skill copy" \
+    plugins/pack/skills/seed-skill/scripts/.ENV seed-skill/references/old.pem
+rm -f "$r401_plugin/skills/seed-skill/scripts/.ENV" "$r401/repo/seed-skill/references/old.pem"
+mkdir -p "$r401_plugin/hooks/vendor.pem"
+check_refused401 "a directory with a secret-like name" plugins/pack/hooks/vendor.pem
+rmdir "$r401_plugin/hooks/vendor.pem"
+mkdir -p "$r401_plugin/.claude"
+touch "$r401_plugin/.claude/x.key"
+check_refused401 "a key under the plugin's .claude folder" plugins/pack/.claude/x.key
+rm -rf "$r401_plugin/.claude"
+# A hidden top-level skill copy is checked too.
+mkdir -p "$r401/skills/.hid" "$r401/repo/.hid"
+cp "$r401/skills/seed-skill/SKILL.md" "$r401/skills/.hid/SKILL.md"
+cp "$r401/skills/seed-skill/SKILL.md" "$r401/repo/.hid/SKILL.md"
+touch "$r401/repo/.hid/old.key"
+check_refused401 "a hidden top-level skill copy" .hid/old.key
+rm -rf "$r401/skills/.hid" "$r401/repo/.hid"
+# X-014: glob settings the caller passes in (an exported SHELLOPTS=noglob, or
+# BASHOPTS=failglob / dotglob) must not skip the top-level scan. A wrapper
+# exports them, so the sync script's own bash starts with them on.
+x14_sync_real="$SYNC_SCRIPT"
+mkdir -p "$r401/repo/seed-skill/references"
+touch "$r401/repo/seed-skill/references/x14.pem"
+for x14_opts in "SHELLOPTS=braceexpand:hashall:interactive-comments:noglob" "BASHOPTS=failglob" "BASHOPTS=dotglob"; do
+    x14_wrap="$SCRATCH_DIR/x14-sync-${x14_opts%%=*}-${x14_opts##*[=:]}.sh"
+    printf '#!/bin/sh\nexec env %s bash "%s" "$@"\n' "$x14_opts" "$x14_sync_real" > "$x14_wrap"
+    chmod +x "$x14_wrap"
+    SYNC_SCRIPT="$x14_wrap"
+    check_refused401 "a top-level copy under an inherited $x14_opts" seed-skill/references/x14.pem
+    SYNC_SCRIPT="$x14_sync_real"
+done
+rm -f "$r401/repo/seed-skill/references/x14.pem"
+# A top-level folder whose name starts with two dots is enumerated too: the
+# glob needs its own pattern for it.
+mkdir -p "$r401/skills/..x" "$r401/repo/..x"
+cp "$r401/skills/seed-skill/SKILL.md" "$r401/skills/..x/SKILL.md"
+cp "$r401/skills/seed-skill/SKILL.md" "$r401/repo/..x/SKILL.md"
+touch "$r401/repo/..x/old.key"
+check_refused401 "a top-level skill copy whose name starts with two dots" ..x/old.key
+rm -rf "$r401/skills/..x" "$r401/repo/..x"
+# X-001: a top-level copy whose SKILL.md is missing is still a copy (the source
+# has one, so the sync would write into it).
+rm -f "$r401/repo/seed-skill/SKILL.md"
+mkdir -p "$r401/repo/seed-skill/scripts"
+touch "$r401/repo/seed-skill/scripts/old.key"
+check_refused401 "a top-level copy with no SKILL.md" seed-skill/scripts/old.key
+rm -f "$r401/repo/seed-skill/scripts/old.key"
+cp "$r401/skills/seed-skill/SKILL.md" "$r401/repo/seed-skill/SKILL.md"
+# Only .git is pruned.
+mkdir -p "$r401_plugin/.git"
+touch "$r401_plugin/.git/x.key"
+rc401=0
+run_sync "$r401/skills" "$r401/repo" "$SCRATCH_DIR/r401.out" "$SCRATCH_DIR/r401.err" || rc401=$?
+assert_eq "#401 a key inside a .git folder is not a published file" 0 "$rc401"
+rm -rf "$r401_plugin/.git"
+# A scan that cannot read a folder refuses (not under plugins/, where the
+# symlink check would fail first).
+mkdir -p "$r401/repo/seed-skill/references/locked"
+chmod 000 "$r401/repo/seed-skill/references/locked"
+if [[ -r "$r401/repo/seed-skill/references/locked" ]]; then
+    echo "SKIP: #401 unreadable-folder case (running as root)"
+else
+    rc401=0
+    run_sync "$r401/skills" "$r401/repo" "$SCRATCH_DIR/r401.out" "$SCRATCH_DIR/r401.err" || rc401=$?
+    assert_eq "#401 an unreadable folder in a published copy refuses the sync" 1 "$rc401"
+    assert_contains "#401 the unreadable folder is reported as a failed scan" \
+        "could not check the published copies for secret-like files" "$(cat "$SCRATCH_DIR/r401.err")"
+fi
+chmod 755 "$r401/repo/seed-skill/references/locked"
+rmdir "$r401/repo/seed-skill/references/locked"
+
+# A monorepo path that holds a newline: the glob yields each folder whole,
+# so the copy is still scanned (X-008).
+nl401="$SCRATCH_DIR/nl"$'\n'"repo"
+mkdir -p "$SCRATCH_DIR/nl401-skills" "$nl401/seed-skill/scripts"
+seed_top_level_skill "$SCRATCH_DIR/nl401-skills"
+seed_top_level_skill "$nl401"
+mkdir -p "$SCRATCH_DIR/nl401-skills/seed-skill/scripts"
+printf 'one\n' > "$SCRATCH_DIR/nl401-skills/seed-skill/scripts/keep"
+touch "$nl401/seed-skill/scripts/old.key"
+rc401=0
+run_sync "$SCRATCH_DIR/nl401-skills" "$nl401" "$SCRATCH_DIR/nl401.out" "$SCRATCH_DIR/nl401.err" || rc401=$?
+assert_eq "#401 a monorepo path with a newline: a secret-like file in a top-level copy refuses" 1 "$rc401"
+assert_contains "#401 a monorepo path with a newline: the refusal names the file" \
+    "seed-skill/scripts/old.key" "$(cat "$SCRATCH_DIR/nl401.err")"
+
+# A monorepo root that cannot be listed cannot be checked, so the run stops (X-002).
+un401="$SCRATCH_DIR/un401"
+mkdir -p "$SCRATCH_DIR/un401-skills" "$un401"
+seed_top_level_skill "$SCRATCH_DIR/un401-skills"
+seed_top_level_skill "$un401"
+chmod 311 "$un401"
+if [[ -r "$un401" ]]; then
+    echo "SKIP: #401 unreadable-root case (running as root)"
+else
+    rc401=0
+    run_sync "$SCRATCH_DIR/un401-skills" "$un401" "$SCRATCH_DIR/un401.out" "$SCRATCH_DIR/un401.err" || rc401=$?
+    assert_eq "#401 an unreadable monorepo root exits 1" 1 "$rc401"
+    assert_contains "#401 an unreadable monorepo root says nothing was changed" \
+        "cannot be read, so its layout and published copies cannot be checked. Nothing was changed." "$(cat "$SCRATCH_DIR/un401.err")"
+fi
+chmod 755 "$un401"
+# An in-repo skill (its own source) is a source, not a copy: not checked.
+mkdir -p "$r401/repo/in-repo"
+cat > "$r401/repo/in-repo/SKILL.md" <<'INREPO'
+---
+name: in-repo
+description: In-repo fixture skill with no local copy. Use when: testing.
+metadata:
+  version: 1.0.0
+---
+
+# in-repo
+INREPO
+touch "$r401/repo/in-repo/.env"
+rc401=0
+run_sync "$r401/skills" "$r401/repo" "$SCRATCH_DIR/r401.out" "$SCRATCH_DIR/r401.err" || rc401=$?
+assert_eq "#401 an in-repo skill source with a .env is not refused" 0 "$rc401"
+assert_file_exists "#401 the in-repo source's .env is left alone" "$r401/repo/in-repo/.env"
+rm -rf "$r401/repo/in-repo"
+assert_contains "#401 the hand-written plugin README survives every case" "Hand-written README line." "$(cat "$r401_plugin/README.md")"
+
+# X-018: upper-case secret names (no lower-case twin) at a source skill root are
+# left out of a full skill copy, in the build and in the synced plugin. A
+# lower-case-only exclude pattern fails here.
+x18="$SCRATCH_DIR/x18"
+mkdir -p "$x18/skills" "$x18/repo"
+seed_top_level_skill "$x18/skills"
+seed_top_level_skill "$x18/repo"
+printf '%s\n' '{"name":"pack","version":"1.0.0","description":"Fixture plugin.","skills":["seed-skill"]}' > "$x18/skills/seed-skill/plugin-manifest.json"
+touch "$x18/skills/seed-skill/.ENV" "$x18/skills/seed-skill/X.PEM" "$x18/skills/seed-skill/A.KEY"
+rc401=0
+"$PREPARE_SCRIPT" --github-user fixture --output-dir "$x18/build" "$x18/skills/seed-skill/plugin-manifest.json" \
+    >"$SCRATCH_DIR/x18.out" 2>"$SCRATCH_DIR/x18.err" || rc401=$?
+assert_eq "X-018 a build of a skill with upper-case secret names succeeds" 0 "$rc401"
+assert_eq "X-018 the build leaves out upper-case secret names" "" \
+    "$(find "$x18/build" \( -iname '.env*' -o -iname '*.pem' -o -iname '*.key' \) -print)"
+rc401=0
+run_sync "$x18/skills" "$x18/repo" "$SCRATCH_DIR/x18.out" "$SCRATCH_DIR/x18.err" || rc401=$?
+assert_eq "X-018 a sync of that skill succeeds" 0 "$rc401"
+assert_file_exists "X-018 the plugin is built" "$x18/repo/plugins/pack/skills/seed-skill/SKILL.md"
+assert_eq "X-018 the synced plugin leaves out upper-case secret names" "" \
+    "$(find "$x18/repo" \( -iname '.env*' -o -iname '*.pem' -o -iname '*.key' \) -print)"
+
+# X-016 and X-017: the rebuild removes stale cache files that only it reaches
+# (plugins/<p>/hooks/), and a folder copied with a read-only mode (0555) does
+# not stop it: it finishes, and the hand-written README is kept.
+x16="$SCRATCH_DIR/x16"
+mkdir -p "$x16/skills" "$x16/repo"
+seed_top_level_skill "$x16/skills"
+seed_top_level_skill "$x16/repo"
+x16_skill="$x16/skills/seed-skill"
+x16_plugin="$x16/repo/plugins/pack"
+printf '%s\n' '{"name":"pack","version":"1.0.0","description":"Fixture plugin.","skills":["seed-skill"]}' > "$x16_skill/plugin-manifest.json"
+mkdir -p "$x16_skill/assets"
+printf 'asset\n' > "$x16_skill/assets/keep"
+chmod 555 "$x16_skill/assets"
+rc401=0
+run_sync "$x16/skills" "$x16/repo" "$SCRATCH_DIR/x16.out" "$SCRATCH_DIR/x16.err" || rc401=$?
+assert_eq "X-016 first sync of a skill with a read-only folder succeeds" 0 "$rc401"
+assert_eq "X-016 the read-only mode is copied to the plugin" 555 \
+    "$(stat -c '%a' "$x16_plugin/skills/seed-skill/assets" 2>/dev/null || stat -f '%Lp' "$x16_plugin/skills/seed-skill/assets")"
+printf '\nHand-written README line.\n' >> "$x16_plugin/README.md"
+chmod u+w "$x16_plugin/skills/seed-skill/assets"
+mkdir -p "$x16_plugin/skills/seed-skill/assets/__pycache__" "$x16_plugin/hooks/__pycache__"
+touch "$x16_plugin/skills/seed-skill/assets/__pycache__/m.pyc" "$x16_plugin/hooks/__pycache__/h.pyc" "$x16_plugin/hooks/stale.pyc"
+chmod 555 "$x16_plugin/skills/seed-skill/assets"
+# Protected names in the destination must survive the rebuild.
+mkdir -p "$x16_plugin/.git" "$x16_plugin/.claude"
+printf 'ref\n' > "$x16_plugin/.git/HEAD"
+touch "$x16_plugin/.claude/x" "$x16_plugin/.DS_Store"
+printf '\nAn added line.\n' >> "$x16_skill/SKILL.md"
+rc401=0
+run_sync "$x16/skills" "$x16/repo" "$SCRATCH_DIR/x16.out" "$SCRATCH_DIR/x16.err" || rc401=$?
+assert_contains "X-016 the SKILL.md change triggers a rebuild" "Auto-build plugin: pack" "$(cat "$SCRATCH_DIR/x16.out")"
+assert_eq "X-016 a rebuild over a read-only folder with a stale cache finishes" 0 "$rc401"
+assert_contains "X-016 the rebuild keeps the hand-written README" "Hand-written README line." "$(cat "$x16_plugin/README.md")"
+assert_contains "X-016 the rebuild copies the SKILL.md change" "An added line." "$(cat "$x16_plugin/skills/seed-skill/SKILL.md")"
+assert_eq "X-016 the stale cache in the read-only folder is removed" absent \
+    "$([[ -e "$x16_plugin/skills/seed-skill/assets/__pycache__" ]] && echo present || echo absent)"
+assert_eq "X-017 the rebuild removes stale cache files under hooks/" "" \
+    "$(find "$x16_plugin/hooks" \( -name __pycache__ -o -name '*.pyc' \) -print 2>/dev/null)"
+assert_file_exists "protect: a rebuild keeps the destination .git/HEAD" "$x16_plugin/.git/HEAD"
+assert_file_exists "protect: a rebuild keeps the destination .claude file" "$x16_plugin/.claude/x"
+assert_file_exists "protect: a rebuild keeps the destination .DS_Store" "$x16_plugin/.DS_Store"
+chmod -R u+w "$x16" 2>/dev/null || true
+
+# X-016 through copy_dir: a resync of a read-only scripts/ folder (mode 0555)
+# with a stale cache in the copy finishes and removes the cache, in the
+# top-level skill copy and in the plugin copy.
+x16b="$SCRATCH_DIR/x16b"
+mkdir -p "$x16b/skills" "$x16b/repo"
+seed_top_level_skill "$x16b/skills"
+seed_top_level_skill "$x16b/repo"
+x16b_skill="$x16b/skills/seed-skill"
+printf '%s\n' '{"name":"pack","version":"1.0.0","description":"Fixture plugin.","skills":["seed-skill"]}' > "$x16b_skill/plugin-manifest.json"
+mkdir -p "$x16b_skill/scripts"
+printf 'one\n' > "$x16b_skill/scripts/keep"
+chmod 555 "$x16b_skill/scripts"
+rc401=0
+run_sync "$x16b/skills" "$x16b/repo" "$SCRATCH_DIR/x16b.out" "$SCRATCH_DIR/x16b.err" || rc401=$?
+assert_eq "X-016 copy_dir: first sync of a read-only scripts/ folder succeeds" 0 "$rc401"
+for x16b_dst in "$x16b/repo/seed-skill/scripts" "$x16b/repo/plugins/pack/skills/seed-skill/scripts"; do
+    chmod u+w "$x16b_dst"
+    mkdir -p "$x16b_dst/__pycache__"
+    touch "$x16b_dst/__pycache__/m.pyc"
+    chmod 555 "$x16b_dst"
+done
+chmod u+w "$x16b_skill/scripts"
+printf 'two\n' >> "$x16b_skill/scripts/keep"
+chmod 555 "$x16b_skill/scripts"
+rc401=0
+run_sync "$x16b/skills" "$x16b/repo" "$SCRATCH_DIR/x16b.out" "$SCRATCH_DIR/x16b.err" || rc401=$?
+assert_eq "X-016 copy_dir: a resync over read-only copies with a stale cache finishes" 0 "$rc401"
+for x16b_dst in "$x16b/repo/seed-skill/scripts" "$x16b/repo/plugins/pack/skills/seed-skill/scripts"; do
+    assert_eq "X-016 copy_dir: the stale cache is removed from ${x16b_dst#"$x16b"/}" absent \
+        "$([[ -e "$x16b_dst/__pycache__" ]] && echo present || echo absent)"
+    assert_contains "X-016 copy_dir: the change reaches ${x16b_dst#"$x16b"/}" two "$(cat "$x16b_dst/keep")"
+done
+chmod -R u+w "$x16b" 2>/dev/null || true
+
+# X-017 through --add-plugin (copy_build_into): a stale cache under the
+# destination's hooks/ is removed, and the README there is kept.
+x17="$SCRATCH_DIR/x17"
+mkdir -p "$x17/repo" "$RUN_CWD/build/x17-pack/.claude-plugin" "$RUN_CWD/build/x17-pack/skills/x17-skill"
+seed_top_level_skill "$x17/repo"
+echo '{"name": "x17-pack", "version": "0.1.0", "description": "x17 fixture"}' > "$RUN_CWD/build/x17-pack/.claude-plugin/plugin.json"
+printf -- '---\nname: x17-skill\ndescription: Fixture skill. Use when: testing.\nmetadata:\n  version: 0.1.0\n---\n\n# x17-skill\n' \
+    > "$RUN_CWD/build/x17-pack/skills/x17-skill/SKILL.md"
+printf '# x17-pack\n\nGenerated README.\n' > "$RUN_CWD/build/x17-pack/README.md"
+mkdir -p "$x17/repo/plugins/x17-pack/hooks/__pycache__"
+touch "$x17/repo/plugins/x17-pack/hooks/__pycache__/h.pyc"
+printf '# x17-pack\n\nHand-written README line. `x17-skill`\n' > "$x17/repo/plugins/x17-pack/README.md"
+mkdir -p "$x17/repo/plugins/x17-pack/.git" "$x17/repo/plugins/x17-pack/.claude"
+printf 'ref\n' > "$x17/repo/plugins/x17-pack/.git/HEAD"
+touch "$x17/repo/plugins/x17-pack/.claude/x" "$x17/repo/plugins/x17-pack/.DS_Store"
+rc401=0
+run_sync "$SKILLS_HOME_FIXTURE" "$x17/repo" "$SCRATCH_DIR/x17.out" "$SCRATCH_DIR/x17.err" --add-plugin x17-pack || rc401=$?
+assert_eq "X-017 --add-plugin over a stale cache succeeds" 0 "$rc401"
+assert_file_exists "X-017 --add-plugin copies the plugin" "$x17/repo/plugins/x17-pack/skills/x17-skill/SKILL.md"
+assert_eq "X-017 --add-plugin removes the stale cache under hooks/" absent \
+    "$([[ -e "$x17/repo/plugins/x17-pack/hooks/__pycache__" ]] && echo present || echo absent)"
+assert_contains "X-017 --add-plugin keeps the hand-written README" "Hand-written README line." "$(cat "$x17/repo/plugins/x17-pack/README.md")"
+assert_file_exists "protect: --add-plugin keeps the destination .git/HEAD" "$x17/repo/plugins/x17-pack/.git/HEAD"
+assert_file_exists "protect: --add-plugin keeps the destination .claude file" "$x17/repo/plugins/x17-pack/.claude/x"
+assert_file_exists "protect: --add-plugin keeps the destination .DS_Store" "$x17/repo/plugins/x17-pack/.DS_Store"
+
+# C-006: when rsync fails on the plugin destination, the hand-written README is
+# put back, in --add-plugin (copy_build_into) and in the auto-build rebuild.
+# The shim fails only for a destination that is <monorepo>/plugins/<name>/ (not
+# the staging copy --add-plugin checks first) and scribbles over its README first; every other rsync call runs the real one.
+c006_real_rsync="$(command -v rsync)"
+c006_shim="$SCRATCH_DIR/c006-shim"
+C006_LOG="$SCRATCH_DIR/c006-shim.log"
+: > "$C006_LOG"
+mkdir -p "$c006_shim"
+cat > "$c006_shim/rsync" <<SHIM
+#!/bin/bash
+last="\${!#}"
+if [[ "\$last" == "\$C006_ROOT"/plugins/*/ ]]; then
+    printf '%s\n' "\$last" >> "\$C006_LOG"
+    printf 'JUNK from the failed rsync\n' > "\${last}README.md"
+    exit 23
+fi
+exec "$c006_real_rsync" "\$@"
+SHIM
+chmod +x "$c006_shim/rsync"
+# run_sync_c006 <skills-home> <monorepo> <out> <err> [args...]: run_sync with the shim first on PATH.
+run_sync_c006() {
+    local rc=0
+    ( export PATH="$c006_shim:$PATH" C006_ROOT="$2" C006_LOG; run_sync "$@" ) || rc=$?
+    return "$rc"
 }
-# A source change triggers a resync of the copied directories.
-plant396
-assert_eq "X-001 the fixture holds planted secret files" 12 "$(leftover396 | wc -l | tr -d ' ')"
-printf 'two\n' >> "$x1_skill/scripts/keep"
-rc396=0
-run_sync "$rf396/x1/skills" "$rf396/x1/repo" "$SCRATCH_DIR/rf.out" "$SCRATCH_DIR/rf.err" || rc396=$?
-assert_eq "X-001 resync with planted secret files succeeds" 0 "$rc396"
-assert_eq "X-001 a resync removes excluded files already in a destination" "" "$(leftover396)"
-assert_contains "X-001 the hand-written plugin README survives the resync" "Hand-written README line." "$(cat "$x1_plugin/README.md")"
-assert_contains "X-001 the resync still copies the source change" "two" "$(cat "$x1_plugin/skills/seed-skill/scripts/keep")"
-# No source change: a secret planted in the plugin copy alone is still found and removed.
-touch "$x1_plugin/skills/seed-skill/scripts/.env.only"
-rc396=0
-run_sync "$rf396/x1/skills" "$rf396/x1/repo" "$SCRATCH_DIR/rf.out" "$SCRATCH_DIR/rf.err" || rc396=$?
-assert_eq "X-001 a sync with only a planted plugin secret succeeds" 0 "$rc396"
-assert_eq "X-001 a planted plugin secret counts as drift and is removed" absent \
-    "$([[ -e "$x1_plugin/skills/seed-skill/scripts/.env.only" ]] && echo present || echo absent)"
-# A normal sync with nothing else changed still clears a stale secret at the plugin root.
-touch "$x1_plugin/.env.stale" "$x1_plugin/stale.KEY"
-rc396=0
-run_sync "$rf396/x1/skills" "$rf396/x1/repo" "$SCRATCH_DIR/rf.out" "$SCRATCH_DIR/rf.err" || rc396=$?
-assert_eq "X-001 a normal sync with a stale root secret succeeds" 0 "$rc396"
-assert_eq "X-001 a normal sync removes stale secret-like files from the plugin root" "" \
-    "$(find "$x1_plugin" -maxdepth 1 \( -iname '.env*' -o -iname '*.pem' -o -iname '*.key' \) -print)"
-assert_contains "X-001 the root cleanup keeps the hand-written README" "Hand-written README line." "$(cat "$x1_plugin/README.md")"
-# A full plugin rebuild (the skill's SKILL.md changed) also clears the plugin root,
-# and keeps .git, .claude and .DS_Store in the destination.
-mkdir -p "$x1_plugin/.git" "$x1_plugin/.claude"
-printf 'ref\n' > "$x1_plugin/.git/HEAD"
-touch "$x1_plugin/.claude/keepme" "$x1_plugin/.DS_Store"
-touch "$x1_plugin/.env.root" "$x1_plugin/root.pem"
-printf '\nAn added line.\n' >> "$x1_skill/SKILL.md"
-rc396=0
-run_sync "$rf396/x1/skills" "$rf396/x1/repo" "$SCRATCH_DIR/rf.out" "$SCRATCH_DIR/rf.err" || rc396=$?
-assert_eq "X-001 a full rebuild with planted root secrets succeeds" 0 "$rc396"
-assert_eq "X-001 a full rebuild removes excluded files from the plugin root" "" \
-    "$(find "$x1_plugin" -maxdepth 1 \( -name '.env*' -o -name '*.pem' \) -print)"
-assert_contains "X-001 the hand-written plugin README survives a full rebuild" "Hand-written README line." "$(cat "$x1_plugin/README.md")"
-assert_file_exists "protect: a destination .git/HEAD survives a rebuild" "$x1_plugin/.git/HEAD"
-assert_file_exists "protect: a destination .claude file survives a rebuild" "$x1_plugin/.claude/keepme"
-assert_file_exists "protect: a destination .DS_Store survives a rebuild" "$x1_plugin/.DS_Store"
-protect396="$rf396/protect"
-mkdir -p "$protect396/src" "$protect396/dst/.git" "$protect396/dst/.claude" "$protect396/dst/__pycache__"
-printf 'new\n' > "$protect396/src/keep"
-printf 'ref\n' > "$protect396/dst/.git/HEAD"
-touch "$protect396/dst/.claude/x" "$protect396/dst/.DS_Store" "$protect396/dst/.env.old" "$protect396/dst/.ENV" "$protect396/dst/__pycache__/f" "$protect396/dst/stale.pyc"
-( source "$rf396_lib"; DRY_RUN=false; copy_dir "$protect396/src" "$protect396/dst" fixture/ ) >/dev/null
-assert_file_exists "protect: copy_dir keeps a destination .git/HEAD" "$protect396/dst/.git/HEAD"
-assert_file_exists "protect: copy_dir keeps a destination .claude file" "$protect396/dst/.claude/x"
-assert_file_exists "protect: copy_dir keeps a destination .DS_Store" "$protect396/dst/.DS_Store"
-assert_eq "protect: copy_dir still purges secret-like and cache files" "" \
-    "$(find "$protect396/dst" \( -iname '.env*' -o -name '__pycache__' -o -name '*.pyc' \) -print)"
+# --add-plugin
+printf '# x17-pack\n\nKept README text. `x17-skill`\n' > "$x17/repo/plugins/x17-pack/README.md"
+printf 'changed\n' >> "$RUN_CWD/build/x17-pack/skills/x17-skill/SKILL.md"
+cp "$x17/repo/plugins/x17-pack/README.md" "$SCRATCH_DIR/c006a.readme.orig"
+rc401=0
+run_sync_c006 "$SKILLS_HOME_FIXTURE" "$x17/repo" "$SCRATCH_DIR/c006a.out" "$SCRATCH_DIR/c006a.err" --add-plugin x17-pack || rc401=$?
+assert_eq "C-006 --add-plugin: a failed rsync exits 1" 1 "$rc401"
+assert_contains "C-006 --add-plugin: the shim ran and named the destination" "$x17/repo/plugins/x17-pack/" "$(cat "$C006_LOG")"
+cmp -s "$SCRATCH_DIR/c006a.readme.orig" "$x17/repo/plugins/x17-pack/README.md" && cmp_rc=0 || cmp_rc=1
+assert_eq "C-006 --add-plugin: the README is put back byte for byte" 0 "$cmp_rc"
+assert_not_contains "C-006 --add-plugin: the junk the rsync left is gone" "JUNK" "$(cat "$x17/repo/plugins/x17-pack/README.md")"
+rm -rf "$RUN_CWD/build/x17-pack"
+# auto-build rebuild
+c006="$SCRATCH_DIR/c006"
+mkdir -p "$c006/skills" "$c006/repo"
+seed_top_level_skill "$c006/skills"
+seed_top_level_skill "$c006/repo"
+printf '%s\n' '{"name":"pack","version":"1.0.0","description":"Fixture plugin.","skills":["seed-skill"]}' > "$c006/skills/seed-skill/plugin-manifest.json"
+rc401=0
+run_sync "$c006/skills" "$c006/repo" "$SCRATCH_DIR/c006.out" "$SCRATCH_DIR/c006.err" || rc401=$?
+assert_eq "C-006 rebuild: the first sync builds the plugin" 0 "$rc401"
+printf '\nKept README text.\n' >> "$c006/repo/plugins/pack/README.md"
+printf '\nAn added line.\n' >> "$c006/skills/seed-skill/SKILL.md"
+cp "$c006/repo/plugins/pack/README.md" "$SCRATCH_DIR/c006.readme.orig"
+: > "$C006_LOG"
+rc401=0
+run_sync_c006 "$c006/skills" "$c006/repo" "$SCRATCH_DIR/c006.out" "$SCRATCH_DIR/c006.err" || rc401=$?
+assert_eq "C-006 rebuild: a failed rsync exits 1" 1 "$rc401"
+assert_contains "C-006 rebuild: the shim ran and named the destination" "$c006/repo/plugins/pack/" "$(cat "$C006_LOG")"
+cmp -s "$SCRATCH_DIR/c006.readme.orig" "$c006/repo/plugins/pack/README.md" && cmp_rc=0 || cmp_rc=1
+assert_eq "C-006 rebuild: the README is put back byte for byte" 0 "$cmp_rc"
+assert_not_contains "C-006 rebuild: the junk the rsync left is gone" "JUNK" "$(cat "$c006/repo/plugins/pack/README.md")"
+assert_contains "C-006 rebuild: the error says the README was kept" "its README was kept" "$(cat "$SCRATCH_DIR/c006.err")"
+
+# Plugin-only monorepo: plugins/ is the source, so only the --add-plugin
+# destination is a published copy to check.
+po401="$(po_fixture r401)"
+mkdir -p "$RUN_CWD/build/po401/.claude-plugin" "$RUN_CWD/build/po401/skills/po401-skill"
+echo '{"name": "po401", "version": "0.1.0", "description": "po401 fixture"}' > "$RUN_CWD/build/po401/.claude-plugin/plugin.json"
+printf -- '---\nname: po401-skill\ndescription: Fixture skill. Use when: testing.\nmetadata:\n  version: 0.1.0\n---\n\n# po401-skill\n' \
+    > "$RUN_CWD/build/po401/skills/po401-skill/SKILL.md"
+printf '# po401\n\n`po401-skill`\n' > "$RUN_CWD/build/po401/README.md"
+touch "$po401/plugins/pg/.env.example"
+po_sync "$po401" r401-other --add-plugin po401
+assert_eq "#401 plugin-only: a .env in another plugin's source does not block --add-plugin" 0 "$PO_RC"
+po401b="$(po_fixture r401b)"
+mkdir -p "$po401b/plugins/po401"
+touch "$po401b/plugins/po401/OLD.PEM"
+po401b_before="$(tree_digest "$po401b")"
+po_sync "$po401b" r401-dest --add-plugin po401
+assert_eq "#401 plugin-only: a secret-like file in the --add-plugin destination refuses" 1 "$PO_RC"
+assert_line_present "#401 plugin-only: the refusal names the file" \
+    "Error: plugins/po401/OLD.PEM is a secret-like file in a published copy" "$PO_ERR"
+assert_eq "#401 plugin-only: the refusal writes nothing" "$po401b_before" "$(tree_digest "$po401b")"
+po_sync "$po401b" r401-dest-dry --dry-run --add-plugin po401
+assert_eq "#401 plugin-only: --dry-run with a secret-like file in the destination refuses" 1 "$PO_RC"
+assert_line_present "#401 plugin-only: the --dry-run refusal names the file" \
+    "Error: plugins/po401/OLD.PEM is a secret-like file in a published copy" "$PO_ERR"
+assert_eq "#401 plugin-only: the --dry-run refusal writes nothing" "$po401b_before" "$(tree_digest "$po401b")"
+rm -rf "$RUN_CWD/build/po401"
+
+# copy_dir keeps .git, .claude and .DS_Store in a destination, and removes only
+# the cache names: a secret-like name is left for the refusal to report.
+protect401="$SCRATCH_DIR/protect401"
+mkdir -p "$protect401/src" "$protect401/dst/.git" "$protect401/dst/.claude" "$protect401/dst/__pycache__"
+printf 'new\n' > "$protect401/src/keep"
+printf 'ref\n' > "$protect401/dst/.git/HEAD"
+touch "$protect401/dst/.claude/x" "$protect401/dst/.DS_Store" "$protect401/dst/__pycache__/f" "$protect401/dst/stale.pyc"
+( source "$rf396_lib"; DRY_RUN=false; copy_dir "$protect401/src" "$protect401/dst" fixture/ ) >/dev/null
+assert_file_exists "protect: copy_dir keeps a destination .git/HEAD" "$protect401/dst/.git/HEAD"
+assert_file_exists "protect: copy_dir keeps a destination .claude file" "$protect401/dst/.claude/x"
+assert_file_exists "protect: copy_dir keeps a destination .DS_Store" "$protect401/dst/.DS_Store"
+assert_eq "protect: copy_dir purges cache files" "" \
+    "$(find "$protect401/dst" \( -name '__pycache__' -o -name '*.pyc' \) -print)"
+assert_eq "protect: copy_dir copies the source file" "new" "$(cat "$protect401/dst/keep")"
 
 # X-007: adding or removing the references directory resyncs the plugin.
 mkdir -p "$rf396/x7/skills" "$rf396/x7/repo"
@@ -8623,6 +8952,11 @@ rf_hits=$(cd "$rf_scan" && source "$rf396_lib" && staged_secret_hits) || rf_hits
 assert_line_present "C-007 a content hit in a path with a space, quote and accent names the full path" \
     '"we ird\"\303\251.md" (secret content)' "$rf_hits"
 assert_contains "C-007 the quoted path is reported with its finding" "(secret content)" "$(grep 'we ird' <<< "$rf_hits")"
+# X-019: the path format does not follow a user's core.quotePath=false.
+printf '[core]\n\tquotePath = false\n' > "$rf396/quotepath-false.gitconfig"
+rf_hits_qp=$(cd "$rf_scan" && export GIT_CONFIG_GLOBAL="$rf396/quotepath-false.gitconfig" && source "$rf396_lib" && staged_secret_hits) || rf_hits_qp="scan failed"
+assert_line_present "X-019 the accented path is octal-quoted under a global core.quotePath=false" \
+    '"we ird\"\303\251.md" (secret content)' "$rf_hits_qp"
 assert_contains "C-007 a content hit in a path with a newline is found" 'line\nbreak.md" (secret content)' "$rf_hits"
 assert_contains "C-007 a GitHub token is found" "gh.txt (secret content)" "$rf_hits"
 assert_contains "C-007 an sk- key is found" "sk.txt (secret content)" "$rf_hits"
