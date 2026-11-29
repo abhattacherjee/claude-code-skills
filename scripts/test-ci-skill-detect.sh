@@ -255,6 +255,45 @@ check "a missing step exits 2" 2 "$RC"
 grep -q "expected one step named 'No such step', found 0" "$TMP/none.err" && ok "…with a message" || bad "…with a message" "$(cat "$TMP/none.err")"
 grep -q Traceback "$TMP/none.err" && bad "…and no traceback" "$(cat "$TMP/none.err")" || ok "…and no traceback"
 
+# --- publish workflow template hardening ---
+checkout_refs() {
+  sed -nE 's/^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]+actions\/checkout@([^[:space:]]+).*/\2/p' "$1" | sort -u
+}
+
+CHECKOUT_SHA=$(checkout_refs "$REPO_ROOT/.github/workflows/validate-skill.yml")
+SHA_PATTERN='[[:xdigit:]]{40}'
+USES_PATTERN='^[[:space:]]*(-[[:space:]]+)?uses:'
+PIN_PATTERN="@${SHA_PATTERN} # v[0-9]+(\.[0-9]+)*$"
+if [[ ! "$CHECKOUT_SHA" =~ ^${SHA_PATTERN}$ ]]; then
+  bad ".github/workflows/validate-skill.yml uses one full-SHA checkout pin" "found [$CHECKOUT_SHA]"
+fi
+
+for LABEL in plugins/skill-kit/skills/publish/references/workflow-{individual,monorepo}.yml; do
+  WF="$REPO_ROOT/$LABEL"
+  LINE_NUMBER=0
+  PINS_OK=true
+  while IFS= read -r LINE || [[ -n "$LINE" ]]; do
+    LINE_NUMBER=$((LINE_NUMBER + 1))
+    if [[ "$LINE" =~ $USES_PATTERN && ! "$LINE" =~ $PIN_PATTERN ]]; then
+      bad "$LABEL:$LINE_NUMBER must use a full-SHA pin and version comment" "$LINE"
+      PINS_OK=false
+    fi
+  done < "$WF"
+  if $PINS_OK; then
+    ok "$LABEL pins every action to a full SHA with a version comment"
+  fi
+
+  if awk 'previous == "permissions:" && $0 == "  contents: read" { found = 1 }
+          { previous = $0 } END { exit !found }' "$WF"; then
+    ok "$LABEL grants contents: read at the workflow level"
+  else
+    bad "$LABEL must grant contents: read at the workflow level"
+  fi
+
+  check "$LABEL checkout pin matches .github/workflows/validate-skill.yml" \
+    "$CHECKOUT_SHA" "$(checkout_refs "$WF")"
+done
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]
