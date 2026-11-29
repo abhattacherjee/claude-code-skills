@@ -10,8 +10,8 @@ All notable changes to the **produce** skill (was `product-video-creation`) are 
 
 ### Changed
 
-- `scaffold-project.sh` runs `npm install` only with `--install`. Without it the files are written, a `Would install:` line is printed and the exit code is 0. `--skip-install` is still accepted. On an existing project, `--install` is refused while a direct dependency (`dependencies`, `devDependencies`, `optionalDependencies`, `peerDependencies`) is not an exact `x.y.z` (#371).
-- `capture-screenshots.sh` and `generate-voiceover.sh` install `playwright@1.65.1` or `openai@7.57.0` only with `--install`, with npm scripts off. Without it a missing package exits 3 (#371).
+- `scaffold-project.sh` runs `npm install` only with `--install`. Without it the files are written, a `Would install:` line is printed and the exit code is 0. `--skip-install` is still accepted. On an existing project, `--install` is refused while a direct dependency (`dependencies`, `devDependencies`, `optionalDependencies`, `peerDependencies`) is not an exact `x.y.z`, or while `package.json` has a `workspaces` key (member manifests are not checked) (#371).
+- `capture-screenshots.sh` and `generate-voiceover.sh` install `playwright@1.65.1` or `openai@7.57.0` only with `--install`, with npm scripts off. Without it a missing package, or a missing Chromium browser for playwright, exits 3 (#371).
 
 ### Security
 
