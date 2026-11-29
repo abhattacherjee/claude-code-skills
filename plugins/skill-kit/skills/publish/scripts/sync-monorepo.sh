@@ -106,7 +106,9 @@ Reversion guard:
 Exit status:
   0  success
   1  usage/setup error — bad/missing arguments, a --skills value that resolves
-     to no valid skill, or an --add value naming a skill with no SKILL.md —
+     to no valid skill, an --add value naming a skill with no SKILL.md, or a
+     published copy (plugins/ or a top-level skill copy) that holds a
+     secret-like file (.env*, *.pem, *.key; nothing is written, #401) —
      or a manifest could not be published: its plugin build failed, its
      skills[] could not be read, or it declares a bare-string agents[] entry
      (the catalogue is then deliberately left un-regenerated rather than
@@ -244,6 +246,9 @@ fi
 
 STANDALONE_PLUGINS=""
 load_standalone_plugins "$SCRIPT_DIR" || early_fail "standalone-plugins.txt could not be loaded (see above). Nothing was changed."
+if [[ -d "$MONOREPO_DIR" && ! -r "$MONOREPO_DIR" ]]; then
+  early_fail "$MONOREPO_DIR cannot be read, so its layout and published copies cannot be checked. Nothing was changed."
+fi
 
 is_standalone_plugin() {
   local _p
@@ -295,6 +300,69 @@ refuse_plugin_symlinks() {
     printf 'Error: %s is a symlink; refusing to write through it\n' "${link#"$MONOREPO_DIR"/}" >&2
     return 1
   fi
+}
+
+# refuse_published_secrets [dir...]: refuse the run when a published copy
+# holds a secret-like file (#401). With no arguments it checks plugins/ and
+# every top-level folder that is a skill copy: one whose name resolves to a
+# skill source, with or without its own SKILL.md (the sync writes into a copy
+# whose SKILL.md is missing). Hidden folders are checked; .git and plugins are
+# not. A folder that is its own source (an in-repo skill) is a source, not a
+# copy, and is skipped. Every hit is named. A scan that fails refuses too, and
+# so does a monorepo root that is not readable and searchable. The top-level
+# folders come from a bash glob, not from find output: a glob yields each path
+# whole, so a name with a newline or odd bytes is not split, and there is no
+# temp file or read loop that can fail quietly. The glob has three patterns
+# (plain, .x, ..x) because a glob skips dot names unless asked; symlinked
+# folders are skipped, as find -type d skipped them. The glob settings a caller
+# can pass in (SHELLOPTS=noglob, BASHOPTS=failglob or dotglob, GLOBIGNORE) are
+# pinned for the loop and put back after it: with noglob the patterns stay
+# literal, and failglob aborts the loop, so either would skip the top-level
+# scan (X-014). Nothing is removed: the person removes the file and re-runs.
+refuse_published_secrets() {
+  local dirs=("$@") d name src="" hits glob_restore gi_set=0 gi_val=""
+  if [[ ${#dirs[@]} -eq 0 ]]; then
+    dirs=("$MONOREPO_DIR/plugins")
+    if ! [[ -r "$MONOREPO_DIR" && -x "$MONOREPO_DIR" ]]; then
+      echo "Error: could not check the published copies for secret-like files" >&2
+      return 1
+    fi
+    # shopt -p prints the commands that restore each setting as it is now.
+    glob_restore=$(shopt -p nullglob failglob dotglob)
+    if [[ $- == *f* ]]; then glob_restore+=$'\nset -f'; fi
+    if [[ -n "${GLOBIGNORE+x}" ]]; then gi_set=1; gi_val=$GLOBIGNORE; fi
+    unset GLOBIGNORE
+    set +f
+    shopt -s nullglob
+    shopt -u failglob dotglob
+    for d in "$MONOREPO_DIR"/* "$MONOREPO_DIR"/.[!.]* "$MONOREPO_DIR"/..?*; do
+      [[ -d "$d" && ! -L "$d" ]] || continue
+      name=${d##*/}
+      [[ "$name" != .git && "$name" != plugins ]] || continue
+      src=$(skill_source_dir "$name") || src=$'\n'
+      [[ "$src" != $'\n' ]] || break
+      [[ -n "$src" ]] || continue
+      [[ "$src" -ef "$d" ]] && continue
+      dirs+=("$d")
+    done
+    # GLOBIGNORE first: setting it turns dotglob on, and the shopt line after
+    # puts dotglob back as it was.
+    if [[ $gi_set -eq 1 ]]; then GLOBIGNORE=$gi_val; fi
+    eval "$glob_restore"
+    if [[ "$src" == $'\n' ]]; then
+      return 1
+    fi
+  fi
+  if ! hits=$(published_secret_hits "$MONOREPO_DIR" "${dirs[@]}"); then
+    echo "Error: could not check the published copies for secret-like files" >&2
+    return 1
+  fi
+  [[ -n "$hits" ]] || return 0
+  while IFS= read -r d; do
+    printf 'Error: %s is a secret-like file in a published copy\n' "$d" >&2
+  done <<< "$hits"
+  echo "Error: remove each file named above, then re-run." >&2
+  return 1
 }
 
 # Check the --add-plugin build before anything is copied.
@@ -362,9 +430,14 @@ copy_build_into() {
     cp "$dst/README.md" "$preserved"
   fi
   mkdir -p "$dst"
-  # purge_excluded also removes excluded files (secrets) an older copy left.
-  # The README is not excluded and is restored from the copy kept above.
-  { rsync -a --delete "${PUBLISH_EXCLUDES[@]}" "$PLUGIN_BUILD/" "$dst/" && purge_excluded "$dst"; } || { rm -f "$preserved"; return 1; }
+  # Writable first, then the cache purge, then the copy, so a folder copied
+  # with a read-only mode (0555) does not stop it (X-016). On a failure the
+  # README is put back before returning.
+  if ! { chmod -R u+w "$dst" && purge_excluded "$dst" && rsync -a --delete "${PUBLISH_EXCLUDES[@]}" "$PLUGIN_BUILD/" "$dst/"; }; then
+    [[ -n "$preserved" ]] && cp "$preserved" "$dst/README.md"
+    rm -f "$preserved"
+    return 1
+  fi
   # Restore preserved README (overwrite auto-generated template)
   if [[ -n "$preserved" ]]; then
     cp "$preserved" "$dst/README.md"
@@ -507,6 +580,10 @@ sync_plugin_only() {
   local view="$MONOREPO_DIR"
   if [[ -n "$ADD_PLUGIN" ]]; then
     check_plugin_build || po_fail "--add-plugin: ./build/$ADD_PLUGIN cannot be added (see above). Nothing was changed."
+    # plugins/ is the source in this layout, so only the copy's destination is
+    # a published copy to check (#401).
+    refuse_published_secrets "$MONOREPO_DIR/plugins/$ADD_PLUGIN" \
+      || po_fail "--add-plugin: plugins/$ADD_PLUGIN holds a secret-like file (see above). Nothing was changed."
     echo "--- Validating ./build/$ADD_PLUGIN ---"
     if ! out="$("$SCRIPT_DIR/validate-plugin.sh" "./build/$ADD_PLUGIN" 2>&1 </dev/null)"; then
       printf '%s\n' "$out" | grep -E '^ *FAIL|^Error' >&2 || true
@@ -623,6 +700,7 @@ validate_catalogue_inputs() {
 }
 if [[ -d "$MONOREPO_DIR" ]]; then
   refuse_plugin_symlinks || { echo "Error: nothing was changed." >&2; exit 1; }
+  refuse_published_secrets || { echo "Error: nothing was changed." >&2; exit 1; }
 fi
 
 # --- Where each manifest's skills come from (#92) ---
@@ -1644,7 +1722,9 @@ if [[ -x "$PREPARE_SCRIPT" ]]; then
   # untracked ./build/ tree that a routine `git add -A` would commit. One temp
   # dir covers the whole auto-build stage; each plugin gets its own subdir.
   _AUTO_BUILD_TMP="$(mktemp -d "${TMPDIR:-/tmp}/sync-autobuild.XXXXXX")"
-  trap 'rm -rf "$_AUTO_BUILD_TMP"' EXIT
+  # The build keeps a read-only source mode (0555), so make it writable before
+  # removing it, or the removal fails and the run exits 1 (X-016).
+  trap 'chmod -R u+w "$_AUTO_BUILD_TMP" 2>/dev/null; rm -rf "$_AUTO_BUILD_TMP"' EXIT
 
   # Manifests live either in the local skills home or in an in-repo top-level
   # skill directory. Local ones are scanned first so they take precedence.
@@ -1843,10 +1923,16 @@ if [[ -x "$PREPARE_SCRIPT" ]]; then
             fi
 
             mkdir -p "$_PLUGIN_DST"
-            # purge_excluded also removes excluded files (secrets) an older
-            # copy left. The README is restored from the copy kept above.
-            rsync -a --delete "${PUBLISH_EXCLUDES[@]}" "$_BUILD_DIR/" "$_PLUGIN_DST/"
-            purge_excluded "$_PLUGIN_DST"
+            # Writable first, then the cache purge, then the copy, so a folder
+            # copied with a read-only mode (0555) does not stop the rebuild
+            # (X-016). On a failure the README is put back before the exit.
+            if ! { chmod -R u+w "$_PLUGIN_DST" && purge_excluded "$_PLUGIN_DST" \
+                && rsync -a --delete "${PUBLISH_EXCLUDES[@]}" "$_BUILD_DIR/" "$_PLUGIN_DST/"; }; then
+              [[ -n "$_PRESERVED_README" ]] && cp "$_PRESERVED_README" "$_PLUGIN_DST/README.md"
+              rm -f "$_PRESERVED_README"
+              echo "Error: could not copy the $_MANIFEST_NAME build into plugins/$_MANIFEST_NAME/ (see above); its README was kept." >&2
+              exit 1
+            fi
 
             # Restore preserved README
             _PRESERVED_MSG=""
@@ -1965,15 +2051,11 @@ publish_dirs_differ() {
 
 # publish_section_differs <plugin-dir> <source-dir>: true when the plugin copy
 # of a section needs a resync. A section that exists on one side only counts
-# (the first reference was added, or the last one was removed), and so does an
-# excluded secret-like file left in the plugin copy by an older release.
+# (the first reference was added, or the last one was removed). A secret-like
+# file in the plugin copy already stopped the run (refuse_published_secrets).
 publish_section_differs() {
-  local plugin_dir="$1" source_dir="$2" left
+  local plugin_dir="$1" source_dir="$2"
   if [[ -d "$plugin_dir" && -d "$source_dir" ]]; then
-    if left=$(find "$plugin_dir" \( -iname '.env*' -o -iname '*.pem' -o -iname '*.key' \) -print -quit) \
-        && [[ -n "$left" ]]; then
-      return 0
-    fi
     publish_dirs_differ "$plugin_dir" "$source_dir"
     return
   fi
@@ -1986,17 +2068,6 @@ if [[ -d "$MONOREPO_DIR/plugins" ]]; then
     [[ ! -d "$_PLUGIN_DIR" ]] && continue
     _PLUGIN_NAME=$(basename "$_PLUGIN_DIR")
     _PLUGIN_DRIFTED=false
-
-    # Excluded secret-like files at the plugin root (left by an older release)
-    # are removed on every sync, even when nothing else changed.
-    while IFS= read -r -d '' _STALE; do
-      if $DRY_RUN; then
-        echo "  WOULD REMOVE  plugins/$_PLUGIN_NAME/${_STALE##*/}"
-      else
-        rm -f -- "$_STALE"
-        echo "  REMOVED  plugins/$_PLUGIN_NAME/${_STALE##*/} (excluded secret-like file)"
-      fi
-    done < <(find "$_PLUGIN_DIR" -maxdepth 1 ! -type d \( -iname '.env*' -o -iname '*.pem' -o -iname '*.key' \) -print0)
 
     # Every copy below resolves its source through the same local-first
     # skill_source_dir() the main loop refused, so without this the resync

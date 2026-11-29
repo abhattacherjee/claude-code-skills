@@ -2,7 +2,7 @@
 name: publish
 description: "Was the skill-publishing skill. Publishes Claude Code skills as installable plugins and syncs them to a GitHub monorepo. Plugin-first: every skill with a plugin-manifest.json is auto-assembled and synced as a plugin. Also supports bare skill publishing and individual repos. Use when: (1) user says 'publish', 'share', or 'sync' a skill, (2) a skill needs to be made installable by others, (3) syncing skills/plugins to the monorepo, (4) creating a versioned monorepo release, (5) assembling a plugin from skills + commands, (6) user says 'publish plugin' or 'package plugin'."
 metadata:
-  version: 1.4.1
+  version: 1.4.2
 ---
 
 # Publish Skills & Plugins
@@ -15,7 +15,7 @@ metadata:
 is automatically assembled and synced as an installable plugin. Bare skills (without manifests)
 are synced as standalone directories. Both live in the `claude-code-skills` monorepo.
 
-> **Safety checks (#370, #379).** Manifest sources must sit under the manifest dir, the `SKILLS_HOME` and `MONOREPO_DIR` directories, `~/.claude/commands` or `~/.claude/agents`. Symlinks in what is copied, and secret-like files, are refused or left out. `--init` needs `--public`. `install-plugin.sh` touches only skills it installed (`--force` replaces). Details and exit paths: [references/safety-checks.md](references/safety-checks.md).
+> **Safety checks (#370, #379).** Manifest sources must sit under the manifest dir, the `SKILLS_HOME` and `MONOREPO_DIR` directories, `~/.claude/commands` or `~/.claude/agents`. Symlinks in what is copied are refused. Secret-like files are left out of every copy, and a published copy that already holds one stops the sync with exit 1, naming each file (#401). `--init` needs `--public`. `install-plugin.sh` touches only skills it installed (`--force` replaces). Details and exit paths: [references/safety-checks.md](references/safety-checks.md).
 
 ## Quick Reference
 

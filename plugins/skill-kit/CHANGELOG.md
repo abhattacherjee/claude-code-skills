@@ -2,6 +2,12 @@
 
 All notable changes to the **skill-kit** plugin are documented here.
 
+## [1.4.2] - 2026-11-29
+
+### Security
+
+- `publish` 1.4.2: a published copy that holds a secret-like file stops the sync with exit 1, naming each file; nothing is cleaned up in place. A rebuild over a read-only folder finishes and keeps the plugin README. See `skills/publish/CHANGELOG.md` (#401).
+
 ## [1.4.1] - 2026-11-29
 
 ### Fixed

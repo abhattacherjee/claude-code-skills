@@ -611,15 +611,35 @@ PUBLISH_EXCLUDES=(
   --exclude='__pycache__' --exclude='*.pyc' --exclude='node_modules'
 )
 
-# rsync --delete keeps excluded files in a destination, so a secret an older
-# release copied would survive. --delete-excluded would also remove .git,
-# .claude and .DS_Store, and macOS openrsync ignores protect filters. So
-# purge_excluded removes the secret-like and cache names after the copy and
-# leaves .git, .claude and .DS_Store alone.
+# rsync --delete keeps excluded files in a destination. --delete-excluded
+# would also remove .git, .claude and .DS_Store, and macOS openrsync ignores
+# protect filters. So purge_excluded removes the cache names (__pycache__,
+# *.pyc, node_modules) an older copy left, and leaves .git and .claude alone.
+# A secret-like name in a destination is not removed: the sync refuses before
+# its first write (published_secret_hits, #401).
 purge_excluded() {
   find "$1" -mindepth 1 \( -name .git -o -name .claude \) -prune -o \
-    \( -iname '.env*' -o -iname '*.pem' -o -iname '*.key' -o -name __pycache__ \
-       -o -name '*.pyc' -o -name node_modules \) -prune -exec rm -rf {} +
+    \( -name __pycache__ -o -name '*.pyc' -o -name node_modules \) -prune -exec rm -rf {} +
+}
+
+# published_secret_hits <root> <dir>...: print each entry under the dirs whose
+# name matches the secret-like patterns in PUBLISH_EXCLUDES (.env*, *.pem,
+# *.key) in any letter case and of any type, relative to <root>, one per line.
+# Only .git is pruned. A find that fails (an unreadable folder) returns 1, so a
+# caller refuses instead of reading an empty list as clean. Keep the patterns in
+# step with PUBLISH_EXCLUDES and secret_like_name.
+published_secret_hits() {
+  local root="$1" dir out
+  shift
+  for dir in "$@"; do
+    [[ -d "$dir" ]] || continue
+    out=$(find "$dir" -name .git -prune -o \
+      \( -iname '.env*' -o -iname '*.pem' -o -iname '*.key' \) -print) || return 1
+    [[ -n "$out" ]] || continue
+    while IFS= read -r out; do
+      printf '%s\n' "${out#"$root"/}"
+    done <<< "$out"
+  done
 }
 
 # Count regular files with the same filters as the copy.
@@ -743,9 +763,12 @@ copy_dir() {
     echo "  WOULD COPY    $label ($count files)"
   else
     mkdir -p "$dst"
-    rsync -a --delete "${PUBLISH_EXCLUDES[@]}" "$src/" "$dst/"
-    # Also remove excluded files an older copy left behind.
+    # A copy keeps a read-only source mode (0555). Make the destination
+    # writable first, then remove the cache files an older copy left, so
+    # neither the purge nor rsync --delete fails on a read-only folder (X-016).
+    chmod -R u+w "$dst"
     purge_excluded "$dst"
+    rsync -a --delete "${PUBLISH_EXCLUDES[@]}" "$src/" "$dst/"
     echo "  SYNCED  $label"
   fi
 }
@@ -776,7 +799,8 @@ staged_secret_hits() (
 
   # Git quotes unusual paths in patch headers. Give added lines their own
   # marker so file content is never mistaken for the next path.
-  git diff --cached --patch --no-renames --no-color --no-prefix --no-ext-diff \
+  # quotePath pinned: the path format must not follow the user's git config.
+  git -c core.quotePath=true diff --cached --patch --no-renames --no-color --no-prefix --no-ext-diff \
       --no-textconv --text --unified=0 --output-indicator-new='>' -- |
     perl -ne '
       BEGIN { $pattern = qr/$ENV{SECRET_PATTERN}/ }
