@@ -53,12 +53,12 @@ def routes(kind="issue", milestone=V40, on_board=True, ms_route=None, patch=None
     ]
 
 
-def run(tmp_path, *args, rts=None, config=None):
+def run(tmp_path, *args, rts=None, config=None, python=sys.executable):
     if config is not None:
         write_config(tmp_path / "xdg-config", config)
     log = tmp_path / "gh.log"
     log.unlink(missing_ok=True)
-    env = dict(os.environ, GB_PYTHON=sys.executable,
+    env = dict(os.environ, GB_PYTHON=str(python),
                **install_fake_gh(tmp_path / "bin", rts if rts is not None else routes(), log))
     r = subprocess.run(["bash", str(MOVE), *args, "--repo", "octo-user/app"], env=env,
                        capture_output=True, text=True, timeout=60)
@@ -144,6 +144,18 @@ def test_no_candidate_warns_and_still_moves(tmp_path):
     assert 'Moved issue #5 -> "Development Complete"' in r.stdout
     assert "no next-release milestone" in r.stderr and "milestone not set" in r.stderr
     assert patches(calls) == []
+
+
+def test_non_numeric_milestone_warns_and_still_moves(tmp_path):
+    helper = tmp_path / "stub-python"
+    helper.write_text("#!/bin/sh\n"
+                      "if [ \"$2\" = next-release-milestone ]; then printf '@x\\tv4.1\\n'; exit 0; fi\n"
+                      f'exec "{sys.executable}" "$@"\n')
+    helper.chmod(0o755)
+    r, calls = run(tmp_path, *issue("Development Complete"), python=helper)
+    assert r.returncode == 0, r.stderr
+    assert moves(calls) and patches(calls) == []
+    assert "Warning: milestone not set: next-release milestone number is not numeric (@x)." in r.stderr
 
 
 def test_an_unreadable_milestone_list_warns_and_still_moves(tmp_path):

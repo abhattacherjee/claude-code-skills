@@ -42,7 +42,7 @@ mutation($pid: ID!, $rid: ID!) {
   linkProjectV2ToRepository(input: { projectId: $pid, repositoryId: $rid }) {
     repository { nameWithOwner }
   }
-}' -F pid="$PROJECT_ID" -F rid="$REPO_ID")
+}' -f pid="$PROJECT_ID" -f rid="$REPO_ID")
 
 if echo "$RESP" | jq -e '.errors' >/dev/null 2>&1; then
   echo "linkProjectV2ToRepository failed:" >&2
