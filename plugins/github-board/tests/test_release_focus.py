@@ -5,6 +5,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from importlib import util
 
 import pytest
@@ -195,6 +196,8 @@ def test_full_issue_url_counts(scheme):
 
 @pytest.mark.parametrize("body, expected", [
     ("<!-- Fixes #42 -->Fixes #43", {43}),
+    ("Fixes #4\n<!-- note\nCloses #5", {4}),
+    ("Fixes #4 <!-- x --> Closes #5", {4, 5}),
     ("```\nCloses #42\n```\nCloses #44", {44}),
     ("`Closes #42` and Closes #43", {43}),
     ("Closes #1 `x` and `y`", {1}),
@@ -204,6 +207,16 @@ def test_full_issue_url_counts(scheme):
 def test_comments_and_code_are_stripped_as_plan_week_does(body, expected):
     pr = dict(number=1, body=body, closingIssuesReferences=[])
     assert load_focus().closing_issues(REPO, [pr]) == expected
+
+
+def test_many_unclosed_comments_are_stripped_quickly():
+    pattern = load_focus().NON_TEXT_RE
+    body = "<!--" * 16000
+    start = time.perf_counter()
+    stripped = pattern.sub(" ", body)
+    elapsed = time.perf_counter() - start
+    assert elapsed < 0.5
+    assert stripped == " "
 
 
 def test_other_repos_do_not_count_in_either_form():
