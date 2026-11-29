@@ -8,6 +8,7 @@ system config are isolated, so no user git config applies. Every gh call is a st
 """
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -268,7 +269,7 @@ def test_a_non_numeric_issue_reference_is_skipped_and_never_sent_to_gh(tmp_path)
     real_sort = shutil.which("sort")
     shim = shim_dir / "sort"
     shim.write_text('#!/bin/sh\nif [ "$*" = "-n -u" ]; then %s -n -u; echo "@x"; exit 0; fi\n'
-                    'exec %s "$@"\n' % (real_sort, real_sort))
+                    'exec %s "$@"\n' % (shlex.quote(real_sort), shlex.quote(real_sort)))
     shim.chmod(0o755)
     fix = {"prs": prs, "milestones": MILESTONES, "issues": {"10": issue(10, V05)}}
     out = tmp_path / "plan.json"

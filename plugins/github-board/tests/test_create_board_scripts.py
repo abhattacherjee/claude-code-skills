@@ -100,7 +100,7 @@ def test_sync_workflows_rejects_a_malformed_owner(tmp_path, owner):
     assert done.returncode == 2 and gh_calls(log) == [], done.stderr
 
 
-@pytest.mark.parametrize("number", ["@x", "1a"])
+@pytest.mark.parametrize("number", ["@x", "1a", "-1", "+1", "1 2", "1\n"])
 def test_sync_workflows_rejects_a_non_numeric_project_number(tmp_path, number):
     env, log = _env(tmp_path, [])
     done = _run("sync-workflows.sh", ["--snapshot", str(_wf_snapshot(tmp_path)), "--new-project-id",

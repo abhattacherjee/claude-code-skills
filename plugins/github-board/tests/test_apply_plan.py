@@ -5,6 +5,7 @@ identifies rename and close actions. Creates and moves use the resulting titles.
 """
 import json
 import os
+import shlex
 import shutil
 import subprocess
 
@@ -181,7 +182,7 @@ def test_non_numeric_milestone_number_is_refused_before_any_patch(tmp_path, monk
     shim = shim_dir / "jq"
     shim.write_text("#!/bin/sh\n"
                     'case "$*" in *from_entries*) echo \'{"v0.6":"@x"}\'; exit 0;; esac\n'
-                    f'exec {real_jq} "$@"\n')
+                    f'exec {shlex.quote(real_jq)} "$@"\n')
     shim.chmod(0o755)
     monkeypatch.setenv("PATH", f"{shim_dir}{os.pathsep}{os.environ['PATH']}")
     r, calls, _ = _run(tmp_path, {"moves": [

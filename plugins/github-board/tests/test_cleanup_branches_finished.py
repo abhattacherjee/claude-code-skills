@@ -11,8 +11,10 @@ def _confirmed_run(tmp_path, repo, **env):
 
 
 def _looked_up(calls, branch):
-    # The gh stub ignores --head, so check the lookup named the right branch.
-    assert any(c.startswith("pr list --state all --head %s " % branch) for c in calls), calls
+    # The gh stub ignores --head, so check the lookup named the right branch. Both the dry
+    # run and the confirmed --delete run audit it, so expect at least two lookups.
+    seen = [c for c in calls if c.startswith("pr list --state all --head %s " % branch)]
+    assert len(seen) >= 2, calls
 
 
 def test_hotfix_from_main_with_no_merged_pr_is_kept(tmp_path):
