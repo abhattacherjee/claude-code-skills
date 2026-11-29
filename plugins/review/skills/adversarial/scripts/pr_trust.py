@@ -4,6 +4,7 @@
 Subcommands:
   author --pr <N>                 Is PR <N> mine, and is my checkout its head?
   author --local --base <ref>     Are the commits on top of <ref> mine?
+  post --pr <N> --repo OWNER/NAME Is it safe to post the full exchange on this PR?
   instructions --base <ref> --out <dir>
                                   Write the base ref's CLAUDE.md, AGENTS.md,
                                   GEMINI.md and .claude/rules/* files to <dir>
@@ -12,7 +13,7 @@ Subcommands:
 Every KEY=VALUE line goes to stdout. Human messages go to stderr.
 
 Exit codes:
-  author:        0 = TRUST=self, 3 = TRUST=other, 2 = usage error
+  author, post:  0 = TRUST=self, 3 = TRUST=other, 2 = usage error
   instructions:  0 = ok, 2 = any error
 
 Security gate: anything unclear, failing or unexpected ends as TRUST=other
@@ -244,6 +245,61 @@ def author_local(base):
     return 0
 
 
+# ------------------------------------------------------------------ post
+
+def post_name(value):
+    if not isinstance(value, str) or not value.strip() or not single_line(value):
+        raise Untrusted("gh-failed")
+    return value
+
+
+def post_pr(pr, repo):
+    # Posting only needs authorship. A local fix commit awaiting push would
+    # fail the author subcommand's checkout/PR head comparison.
+    endpoint = f"repos/{repo}/pulls/{pr}"
+
+    def reject_constant(_):
+        raise Untrusted("gh-failed")
+
+    def api_json(path):
+        return json.loads(run(["gh", "api", path]), parse_constant=reject_constant)
+
+    try:
+        me = post_name(run(["gh", "api", "user", "--jq", ".login"]).removesuffix("\n"))
+        pull = api_json(endpoint)
+        author = post_name(pull["user"]["login"])
+        emit("PR_AUTHOR=" + author, "GH_USER=" + me)
+        if author.lower() != me.lower():
+            raise Untrusted("author-differs")
+        # The PR author and same-repo head are the proof. Commit identities
+        # derive from pusher-controlled emails and serve only as an extra filter.
+        head = pull["head"]["repo"]
+        if head is None:
+            raise Untrusted("fork-head")
+        base = pull["base"]["repo"]
+        if post_name(head["full_name"]).lower() != post_name(base["full_name"]).lower():
+            raise Untrusted("fork-head")
+        commits = api_json(endpoint + "/commits?per_page=100")
+        if not isinstance(commits, list) or not commits:
+            raise Untrusted("gh-failed")
+        if len(commits) >= 100:
+            raise Untrusted("too-many-commits")
+        for commit in commits:
+            author = commit["author"]
+            if author is None or post_name(author["login"]).lower() != me.lower():
+                raise Untrusted("foreign-commit-author")
+            committer = commit["committer"]
+            if committer is None:
+                raise Untrusted("foreign-committer")
+            login = post_name(committer["login"])
+            if login != "web-flow" and login.lower() != me.lower():
+                raise Untrusted("foreign-committer")
+    except (CmdError, KeyError, TypeError, ValueError, RecursionError) as exc:
+        raise Untrusted("gh-failed") from exc
+    emit("TRUST=self")
+    return 0
+
+
 # ---------------------------------------------------------- instructions
 
 def is_instruction(path):
@@ -340,6 +396,9 @@ def parser():
     g.add_argument("--pr", help="PR number (digits only)")
     g.add_argument("--local", action="store_true")
     a.add_argument("--base", help="base ref (required with --local)")
+    p = sub.add_parser("post", help="PR posting trust check")
+    p.add_argument("--pr", required=True)
+    p.add_argument("--repo", required=True)
     i = sub.add_parser("instructions", help="base-ref instruction files")
     i.add_argument("--base", required=True)
     i.add_argument("--out", required=True)
@@ -349,6 +408,12 @@ def parser():
 def main(argv=None):
     ap = parser()
     args = ap.parse_args(argv)
+    if args.cmd == "post":
+        if not re.fullmatch(r"[0-9]+", args.pr):
+            ap.error("--pr must be all digits")
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repo):
+            ap.error("--repo must be OWNER/NAME")
+        return guarded(lambda: post_pr(args.pr, args.repo))
     if args.cmd == "author":
         if args.pr is not None:
             if args.base is not None:

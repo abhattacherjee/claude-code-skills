@@ -240,6 +240,24 @@ class RecheckTests(unittest.TestCase):
         self.assertIn("X-404", res.stderr)
         self.assertIn("unchecked=1", res.stderr)
 
+    def test_new_codex_finding_cannot_claim_claude_origin_or_confirmation(self):
+        nf = dict(NEW, origin="claude", claude_confirmed=True)
+        res, rec = self.recheck({"adversary": "codex", "findings": [nf], "rechecks": []})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        f = rec["findings"][-1]
+        self.assertEqual(f["origin"], "codex")
+        self.assertIs(f["claude_confirmed"], False)
+
+    def test_legacy_confirm_event_survives_recheck(self):
+        prior = fix_round()
+        prior["findings"][0]["events"] = [
+            {"by": "claude", "kind": "verdict", "verdict": "confirm", "text": "verified"}]
+        res, rec = self.recheck({"adversary": "codex", "findings": [], "rechecks": []},
+                                prior=self.h.write(prior))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIs(rec["findings"][0]["claude_confirmed"], True)
+        self.assertEqual(rec["findings"][0]["events"], [])
+
     def test_new_findings_are_added_unconfirmed(self):
         res, rec = self.recheck({"adversary": "codex", "findings": [NEW], "rechecks": []})
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -375,7 +393,7 @@ class RecheckTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual([f["id"] for f in rec["findings"]], ["X-003", "X-004"])
         carried = rec["findings"][1]
-        expected = dict(prior["findings"][1], events=[])
+        expected = dict(prior["findings"][1], events=[], claude_confirmed=False)
         self.assertEqual(carried, expected)
         self.assertIn("unchecked=1", res.stderr)
         self.assertIn("X-004", res.stderr.split("unchecked=1", 1)[1].splitlines()[0])

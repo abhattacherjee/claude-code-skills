@@ -90,7 +90,7 @@ class StubEnv:
 
 
 class EnsureCodexTests(unittest.TestCase):
-    def test_not_installed(self):
+    def test_not_installed_reports_pinned_install_hint(self):
         env = StubEnv(self, codex=False)
         res = env.run(ENSURE, "--check")
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -98,7 +98,7 @@ class EnsureCodexTests(unittest.TestCase):
         self.assertEqual(out["CODEX_INSTALLED"], "no")
         self.assertEqual(out["CODEX_VERSION"], "-")
         self.assertEqual(out["CODEX_AUTHED"], "unknown")
-        self.assertIn("npm install -g @openai/codex", out["CODEX_INSTALL_HINT"])
+        self.assertEqual("npm install -g @openai/codex@0.155.1", out["CODEX_INSTALL_HINT"])
         self.assertIn("codex login", out["CODEX_AUTH_HINT"])
 
     def test_installed_and_logged_in(self):

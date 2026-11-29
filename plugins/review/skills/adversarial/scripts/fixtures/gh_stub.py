@@ -10,7 +10,11 @@ State keys that change behaviour:
   auth              false makes `gh api user` fail with HTTP 401
   login             the login `gh api user -q .login` prints; "" prints an empty line
   user_error        when set, `gh api user` fails with this text on stderr
-  fail              kinds of call that fail: read, comment, reply, review, resolve, graphql,
+  pr_author         PR author's login (default login)
+  head_repo         head repo full name (default repo), or null for a deleted head
+  base_repo         base repo full name (default repo)
+  pr_commits        REST list with top-level author and committer (default one commit by login)
+  fail              kinds of call that fail: pr, pr_commits, read, comment, reply, review, resolve, graphql,
                     review_update (only the PUT that rewrites a summary)
   garbage           kinds of call that print bad output: read, reply, comment, review
                     (invalid JSON), graphql (JSON of the wrong shape)
@@ -204,12 +208,11 @@ def main(argv):
         die(f"gh stub: unsupported command {argv}")
     args = argv[1:]
     if argv[:2] == ["api", "user"]:
-        # pr-audit.py only ever calls this as `api user -q .login`.
         if state.get("user_error"):
             die(state["user_error"])
         if not state["auth"]:
             die("gh: Bad credentials (HTTP 401)")
-        if "-q" in argv and argv[argv.index("-q") + 1] == ".login":
+        if args[1:] in (["-q", ".login"], ["--jq", ".login"]):
             respond(state["login"])
             return
         die(f"gh stub: unsupported invocation {argv}")
@@ -218,6 +221,21 @@ def main(argv):
         return
     method = args[args.index("-X") + 1] if "-X" in args else "GET"
     endpoint = next(a for a in args if a.startswith("repos/"))
+    if method == "GET" and re.fullmatch(r"repos/[^/]+/[^/]+/pulls/\d+(/commits\?per_page=100)?", endpoint):
+        login = {"login": state["login"]}
+        if endpoint.endswith("/commits?per_page=100"):
+            kind = "pr_commits"
+            data = state.get(kind, [{"author": login, "committer": login}])
+        else:
+            kind = "pr"
+            head = state.get("head_repo", state["repo"])
+            data = {"user": {"login": state.get("pr_author", state["login"])},
+                    "head": {"repo": {"full_name": head} if head is not None else None},
+                    "base": {"repo": {"full_name": state.get("base_repo", state["repo"])}}}
+        if kind in state["fail"]:
+            die("gh: Bad Gateway (HTTP 502)")
+        respond(json.dumps(data))
+        return
     match = re.fullmatch(
         r"repos/[^/]+/[^/]+/pulls/(\d+)/(comments|reviews)(?:/(\d+)(/replies)?)?",
         endpoint.split("?", 1)[0])

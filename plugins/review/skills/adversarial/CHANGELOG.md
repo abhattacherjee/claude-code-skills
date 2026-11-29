@@ -4,6 +4,22 @@ All notable changes to the **adversarial** skill (was `adversarial-review`) are 
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-11-29
+
+### Security
+
+- `secret_scan.py --list-files` refuses (exit 3) a diff that changes a file whose name has a non-printable character or a byte that is not UTF-8, so `detect-mode.sh` stops instead of listing a name nobody can open. The refusal message masks a secret in the name.
+- On a PR you did not write, the audit trail posts only adversary findings that Claude confirmed (#364). Other adversary findings get a summary row with their id, severity and origin, and the note "withheld: not confirmed by Claude". Adversary text in replies is replaced with a fixed note; the verdict or re-check result stays. Claude's own findings post as before.
+- New `pr_trust.py post --pr N --repo OWNER/NAME` decides this. A PR is yours only when you opened it from a branch in the same repo, and every commit's author and committer map to you (`web-flow` is allowed as committer). A fork PR, a gh failure, bad data or 100+ commits count as not yours. It does not need your checkout to match the PR head, so a fix commit you have not pushed yet keeps your own audit text.
+- `origin` is now set in code: an adversary finding that calls itself `claude` keeps the adversary's name, in `synthesize.py` and in `pr-audit.py recheck`. A new `claude_confirmed` flag carries Claude's confirmation through re-check rounds.
+- Posted text masks long base64, URL-safe and hex runs as `[REDACTED:encoded]`. 40-character commit SHAs, audit markers and file paths are kept.
+- Posted text writes `@` followed by a zero-width space, so no mention notifies anyone. This also applies inside code spans. The local report file keeps the text as written.
+- `detect-mode.sh` lists changed files with `secret_scan.py --list-files` in both modes, and stops when that fails (#377). An added line that looks like a `+++ b/` header no longer adds a path.
+- `gemini-review.sh` redacts Gemini's stderr and the validator's output before printing them, and caps them at 2,000 characters.
+- The secret scan knows GitLab, npm, Hugging Face, PyPI and SendGrid tokens. The placeholder words `test`, `sample`, `mock`, `fake`, `stub` and `dummy` now count only as whole words.
+- Install hints are pinned: `npm install -g @google/gemini-cli@0.46.0` and `npm install -g @openai/codex@0.155.1`.
+- `detect-mode.sh` builds the file list after the 4,000-line cap, so an oversized diff without `--force` exits 2 before the parser runs.
+
 ## [1.6.1] - 2026-11-28
 
 ### Fixed

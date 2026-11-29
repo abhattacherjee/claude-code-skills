@@ -352,6 +352,13 @@ class DeepReviewDocTests(unittest.TestCase):
         self.assertTrue((DEEP / "SKILL.md").is_file())
         self.assertTrue((DEEP / "references" / "audit-trail.md").is_file())
 
+    def test_audit_trail_tells_the_orchestrator_to_set_claude_confirmed(self):
+        text = norm(self.read("references/audit-trail.md"))
+        self.assertIn('"claude_confirmed": true | false', text)
+        self.assertIn('set `"claude_confirmed": true` in that round\'s record and in every later record', text)
+        self.assertIn("`phase2-fix`", text)
+        self.assertIn("Never set it on a finding Claude did not confirm.", text)
+
     def test_named_adversarial_review_scripts_exist(self):
         text = (self.read("SKILL.md") + self.read("references/audit-trail.md")
                 + self.read("references/untrusted-input.md") + self.read("references/tiered-lane.md"))
@@ -1870,6 +1877,75 @@ class TrustGateDocTests(unittest.TestCase):
         self.assertIn("Commit emails can be forged", n)
         self.assertIn("Review someone else's PR to this repo from a separate worktree", n)
         self.assertIn("4. **Anything the run executes.**", self.untrusted)
+
+
+class InstallHintsArePinnedTests(unittest.TestCase):
+    """Every npm install command under plugins/review is one of a short list of exact,
+    pinned commands. A new form has to be added to the list on purpose."""
+
+    ALLOWED_INSTALL_HINTS = (
+        "npm install -g @google/gemini-cli@0.46.0",
+        "npm i -g @google/gemini-cli@0.46.0",
+        "npm install -g @openai/codex@0.155.1",
+    )
+    # `npm` then `i` or `install` as a word (a space, a tab or the end of the line follows it).
+    INSTALL = re.compile(r"\bnpm[ \t]+(?:i|install)(?=[ \t]|$)", re.M)
+    # Where the command text stops: a backtick, quote, `;`, `&&`, `|`, `)`, or a shell comment.
+    STOP = re.compile(r"""[`'";|)]|&&|[ \t]#""")
+    SUFFIXES = (".md", ".sh", ".py", ".json", ".toml")
+
+    @classmethod
+    def commands(cls, text):
+        """Each npm install in `text`: from `npm` to the first stop or the end of the line."""
+        found = []
+        for m in cls.INSTALL.finditer(text):
+            line = text[m.start():].split("\n", 1)[0]
+            stop = cls.STOP.search(line)
+            found.append((line[:stop.start()] if stop else line).rstrip())
+        return found
+
+    @classmethod
+    def not_allowed(cls, text):
+        return [c for c in cls.commands(text) if c not in cls.ALLOWED_INSTALL_HINTS]
+
+    def hints(self):
+        found = []
+        for path in sorted(PLUGIN.rglob("*")):
+            if (not path.is_file() or "__pycache__" in path.parts or path.suffix not in self.SUFFIXES
+                    or path.resolve() == Path(__file__).resolve()):
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            found.extend((path, cmd) for cmd in self.commands(text))
+        return found
+
+    def test_every_npm_install_is_an_allowed_pinned_command(self):
+        hints = self.hints()
+        self.assertGreaterEqual(len(hints), 1)  # positive control: the walk saw real hints
+        for path, cmd in hints:
+            self.assertIn(cmd, self.ALLOWED_INSTALL_HINTS, "%s: not an allowed install command" % path)
+
+    def test_every_allowed_hint_is_used(self):
+        used = {cmd for _, cmd in self.hints()}
+        for allowed in self.ALLOWED_INSTALL_HINTS:
+            self.assertIn(allowed, used, "stale allowlist entry: %s" % allowed)
+
+    def test_the_check_passes_each_allowed_form(self):
+        for allowed in self.ALLOWED_INSTALL_HINTS:
+            for text in (allowed, "`%s`" % allowed, "run %s; then" % allowed, "x=\"%s   # alt: brew\"" % allowed,
+                         "(%s)" % allowed):
+                with self.subTest(text=text):
+                    self.assertEqual(self.not_allowed(text), [])
+
+    def test_the_check_fails_each_planted_form(self):
+        for text in ("npm i -g @google/gemini-cli", "npm install --global @google/gemini-cli@0.46.0",
+                     "npm i -g @google/gemini-cli@0.46.0 other-pkg",
+                     "npm i -g '@google/gemini-cli@0.46.0 - 0.47.0'",
+                     "npm i -g @google/gemini-cli@^0.46.0"):
+            for wrapped in (text, "`%s`" % text, "run: %s" % text):
+                with self.subTest(text=wrapped):
+                    self.assertEqual(len(self.not_allowed(wrapped)), 1)
+        # The quote ends the command text, so a range inside quotes is not read as a pin.
+        self.assertEqual(self.commands("npm i -g '@google/gemini-cli@0.46.0 - 0.47.0'"), ["npm i -g"])
 
 
 if __name__ == "__main__":

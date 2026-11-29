@@ -1,7 +1,7 @@
 # review
 
 <!-- plugin-meta:start -->
-**Version:** 1.7.2 · **2** skills · **3** agents · **0** commands
+**Version:** 1.8.0 · **2** skills · **3** agents · **0** commands
 <!-- plugin-meta:end -->
 
 Two review skills in one install. `deep` converges a changeset to zero actionable issues in two phases. `adversarial` is the single-pass version: Claude and an opposing model (Codex, else Gemini) find issues independently, cross-examine each other, and only findings the other side confirms are reported.
@@ -76,7 +76,7 @@ The skills pick **Codex** first when `codex login status` says you are logged in
 
 The Gemini notes below apply when Gemini is the adversary. The skill detects and guides setup at the start of every run through `ensure-gemini.sh` and Step 0:
 
-- **Not installed:** the skill tells you what is missing, shows the install command (`npm install -g @google/gemini-cli`) and asks whether to run it. If you decline or the install fails, it goes on Claude-only with a loud banner.
+- **Not installed:** the skill tells you what is missing, shows the install command (`npm install -g @google/gemini-cli@0.46.0`) and asks whether to run it. If you decline or the install fails, it goes on Claude-only with a loud banner.
 - **Installed but not authenticated:** the skill asks for a headless-capable credential. Interactive `gemini` Google login is not enough, because the headless calls (`gemini-review.sh` runs `gemini -o json` with all input on stdin) need a `GEMINI_API_KEY` or Vertex AI credentials. Recommended: add `GEMINI_API_KEY=<key>` to `~/.gemini/.env`, which the gemini CLI loads in every shell, sub-agents included. Get a key at [https://aistudio.google.com/apikey](https://aistudio.google.com/apikey). `export GEMINI_API_KEY=<key>` also works for the current session. If you decline, it goes on Claude-only.
 - **Auth state unknown** (installed, no detectable headless credential): the skill goes on and relies on the runtime guard in `gemini-review.sh` (exit 3) to catch a failure.
 - **Installed and authenticated:** no questions.

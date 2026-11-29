@@ -347,6 +347,146 @@ class SinkTests(unittest.TestCase):
         self.assertEqual(gitignore.read_bytes(), b"node_modules\n*.adversarial-review.md\n")
 
 
+class PostingTrustTests(unittest.TestCase):
+    def test_withheld_fields_never_reach_any_write(self):
+        h = Harness(self, pr_author="someone-else")
+        f = finding(title="private title", category="private category", path="private/path",
+                    rationale="private rationale", events=[ev("counter", text="private reply")])
+        rec = record([f, dict(f, id="X-002", path=None, status="rejected")])
+        res = h.post(rec)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("pr-audit: trust=other (author-differs)", res.stdout.splitlines())
+        self.assertEqual(h.posted("thread") + h.posted("reply") + h.resolves(), [])
+        review, = h.posted("review")
+        body = review["input"]["body"]
+        self.assertEqual(body.count("withheld: not confirmed by Claude"), 2)
+        for fid in ("X-001", "X-002"):
+            self.assertIn(f"| {fid} | important | codex |", body)
+        self.assertNotIn("private", json.dumps(h.writes()))
+        self.assertNotIn("<details>", body)
+
+    def test_confirmed_and_claude_findings_post_with_adversary_replies_withheld(self):
+        h = Harness(self, pr_author="someone-else")
+        token = "qY2" * 16
+        events = [ev("verdict", verdict="confirm", text="Claude reason"),
+                  ev("counter", by="gemini", text="private reply")]
+        rec = record([finding(events=events, rationale=token),
+                      finding("C-001", origin="claude", path=None, events=events[1:])])
+        res = h.post(rec)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        state = h.state()
+        self.assertNotIn("private reply", json.dumps(h.writes()))
+        placeholder = "(adversary text not posted on a PR you did not write)"
+        self.assertIn("[REDACTED:encoded]", state["comments"][0]["body"])
+        self.assertIn("Claude reason", state["comments"][1]["body"])
+        self.assertIn("**[Gemini] counter** — " + placeholder, state["comments"][2]["body"])
+        self.assertIn("**[Claude] [important]", state["reviews"][0]["body"])
+        self.assertIn(placeholder, state["reviews"][0]["body"])
+        self.assertIn("Redacted: 1", state["reviews"][0]["body"])
+
+    def test_later_claude_confirmation_opens_withheld_thread(self):
+        h = Harness(self, pr_author="someone-else")
+        f = finding(status="unconfirmed")
+        rec = record([f])
+        self.assertEqual(h.post(rec).returncode, 0)
+        self.assertEqual(h.posted("thread"), [])
+        f.update(status="survivor", events=[ev("verdict", verdict="confirm")])
+        self.assertEqual(h.post(rec).returncode, 0)
+        self.assertEqual(len(h.posted("thread")), 1)
+        self.assertEqual(len(h.posted("reply")), 1)
+        self.assertNotIn("withheld", h.state()["reviews"][0]["body"])
+
+    def test_withheld_finding_skips_even_an_existing_opener(self):
+        h = Harness(self)
+        f = finding()
+        self.assertEqual(h.post(record([f])).returncode, 0)
+        h.set_state(pr_author="someone-else")
+        f.update(status="rejected", events=[ev("verdict", verdict="refute", text="private reason")])
+        post = h.post(record([f], rnd=2, head=SHA2))
+        self.assertEqual(post.returncode, 0, post.stderr)
+        self.assertEqual(h.posted("reply") + h.resolves(), [])
+        self.assertNotIn("private reason", json.dumps(h.writes()))
+        self.assertIn("withheld: not confirmed by Claude", h.state()["reviews"][-1]["body"])
+
+
+    def test_later_self_opens_withheld_thread_and_preserves_existing_replies(self):
+        h = Harness(self, fail=["pr_commits"])
+        event = ev("counter", by="codex", text="full reply")
+        rec = record([finding(events=[event]), finding("C-001", origin="claude", events=[event])])
+        first = h.post(rec)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertIn("pr-audit: trust=other (gh-failed)", first.stdout.splitlines())
+        self.assertEqual(len(h.posted("thread")), 1)
+        prior_reply = h.state()["comments"][1]
+        self.assertNotIn("full reply", prior_reply["body"])
+        h.set_state(fail=[])
+        second = h.post(rec)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertIn("pr-audit: trust=self", second.stdout.splitlines())
+        self.assertEqual(len(h.posted("thread")), 2)
+        self.assertEqual(len(h.posted("reply")), 2)
+        self.assertIn(prior_reply, h.state()["comments"])
+        self.assertIn("full reply", h.state()["comments"][-1]["body"])
+
+    def fix_record(self, confirmed):
+        # The shape review:deep writes by hand for phase2-fix: only a resolution event, so the
+        # only proof that Claude confirmed the adversary's finding is the flag.
+        f = finding(events=[ev("resolution", resolution="fixed", sha=SHA2, text="added a cap")])
+        if confirmed:
+            f["claude_confirmed"] = True
+        return record([f], rnd=4, head=SHA2, phase="phase2-fix")
+
+    def test_a_confirmed_fix_record_posts_its_resolution_on_someone_elses_pr(self):
+        h = Harness(self, pr_author="someone-else")
+        res = h.post(self.fix_record(True))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("pr-audit: trust=other (author-differs)", res.stdout.splitlines())
+        self.assertEqual(len(h.posted("thread")), 1)
+        reply, = h.posted("reply")
+        self.assertIn("added a cap", json.dumps(reply))
+        self.assertNotIn("withheld", h.state()["reviews"][0]["body"])
+
+    def test_the_same_fix_record_without_the_flag_is_withheld(self):
+        h = Harness(self, pr_author="someone-else")
+        res = h.post(self.fix_record(False))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(h.posted("thread") + h.posted("reply"), [])
+        self.assertIn("withheld: not confirmed by Claude", h.state()["reviews"][0]["body"])
+        self.assertNotIn("added a cap", json.dumps(h.writes()))
+
+    def test_recheck_from_a_confirmed_fix_record_keeps_the_flag(self):
+        for confirmed in (True, False):
+            with self.subTest(confirmed=confirmed):
+                h = Harness(self)
+                prior = h.write(self.fix_record(confirmed), "round-4.json")
+                checks = h.write({"adversary": "codex", "findings": [],
+                                  "rechecks": [{"id": "X-001", "result": "resolved", "reason": "ok"}]},
+                                 "recheck-codex.json")
+                out = h.dir / "round-5.json"
+                res = h.run("recheck", "--prior", prior, "--rechecks", checks, "--round", 5,
+                            "--head-sha", SHA3, "--out", out)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertIs(json.loads(out.read_text())["findings"][0]["claude_confirmed"], confirmed)
+
+    def test_trust_checked_once_before_writes_with_discovered_repo(self):
+        h = Harness(self, repo="Org/Project")
+        res = h.run("post", "--pr", 23, "--record", h.write(record([finding()])))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("pr-audit: trust=self", res.stdout.splitlines())
+        reads = [c["argv"] for c in h.calls() if c["t"] < h.writes()[0]["t"]]
+        for ep in ("user", "repos/Org/Project/pulls/23", "repos/Org/Project/pulls/23/commits?per_page=100"):
+            args = ["api", ep] + (["--jq", ".login"] if ep == "user" else [])
+            self.assertEqual(reads.count(args), 1)
+
+    def test_local_file_keeps_literal_mentions(self):
+        h = Harness(self)
+        out = h.dir / "local.md"
+        res = h.run("local", "--record", h.write(record([finding(rationale="@octocat")])), "--out", out)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("@octocat", out.read_text())
+        self.assertNotIn("\u200b", out.read_text())
+
+
 class PostTests(unittest.TestCase):
     def test_first_round_opens_threads_and_posts_summary(self):
         h = Harness(self)
@@ -1228,6 +1368,49 @@ class RecordTests(unittest.TestCase):
                     "--adversary", adversary, "--head-sha", SHA1, "--out", out)
         return res, out
 
+    def test_record_sets_confirmation_from_its_own_verdict(self):
+        h = Harness(self)
+        report = {"findings": [
+            finding("X-001", claude_verdict="confirm"),
+            finding("X-002", claude_confirmed=True, events=[ev("verdict", verdict="confirm")]),
+            finding("X-003", claude_verdict="confirm", status="rejected"),
+            finding("C-001", origin="claude", adversary_verdict="confirm", claude_confirmed=True)]}
+        res, out = self.run_record(h, report)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual([f["claude_confirmed"] for f in json.loads(out.read_text())["findings"]],
+                         [True, False, False, False])
+
+    def test_empty_claude_verdict_reason_cannot_import_adversary_text(self):
+        h = Harness(self)
+        f = finding(claude_verdict="confirm", verdict_reason="", kill_reason="from the adversary")
+        res, out = self.run_record(h, {"findings": [f]})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(out.read_text())["findings"][0]["events"][0]["text"], "")
+
+    def test_confirmed_thread_survives_other_pr_recheck_and_repost(self):
+        h = Harness(self, pr_author="someone-else")
+        res, prior = self.run_record(h, {"findings": [finding(claude_verdict="confirm")]}, adversary="codex")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        post = h.run("post", "--record", prior, "--pr", 7)
+        self.assertEqual(post.returncode, 0, post.stderr)
+        self.assertIn("pr-audit: trust=other (author-differs)", post.stdout)
+        rechecks = h.write({"adversary": "codex", "rechecks": [
+            {"id": "X-001", "result": "partly", "reason": "adversary recheck text"}]}, "recheck.json")
+        out = h.dir / "round2.json"
+        res = h.run("recheck", "--prior", prior, "--round", 2, "--head-sha", SHA2,
+                    "--rechecks", rechecks, "--out", out)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        post = h.run("post", "--record", out, "--pr", 7)
+        self.assertEqual(post.returncode, 0, post.stderr)
+        self.assertIn("pr-audit: trust=other (author-differs)", post.stdout)
+        self.assertEqual(len(h.posted("thread")), 1)
+        self.assertEqual(len(h.posted("reply")), 2)
+        self.assertIn("[Codex] re-check: partly", h.posted("reply")[-1]["input"]["body"])
+        self.assertNotIn("adversary recheck text", json.dumps(h.writes()))
+        summary = h.state()["reviews"][-1]["body"]
+        self.assertIn("| re-check: partly | [thread]", summary)
+        self.assertNotIn("withheld", summary)
+
     def test_record_rejects_non_canonical_id(self):
         h = Harness(self)
         res, out = self.run_record(h, {"findings": [
@@ -1457,6 +1640,23 @@ def load_pr_audit():
 class HelperTests(unittest.TestCase):
     def setUp(self):
         self.mod = load_pr_audit()
+
+    def test_post_trust_requires_success_and_an_exact_self_line(self):
+        cases = [(subprocess.CompletedProcess([], 3, "TRUST=self\nREASON=fork-head\n"), "fork-head"),
+                 (subprocess.CompletedProcess([], 0, "prefix TRUST=self\n"), "pr_trust failed"),
+                 (subprocess.TimeoutExpired([], 60), "pr_trust failed"),
+                 (OSError("missing"), "pr_trust failed")]
+        for result, reason in cases:
+            kw = {"side_effect": result} if isinstance(result, Exception) else {"return_value": result}
+            with self.subTest(result=result), mock.patch.object(self.mod.subprocess, "run", **kw) as run:
+                with mock.patch("builtins.print") as output:
+                    self.assertFalse(self.mod.post_trust("octo/demo", 7))
+                    output.assert_called_once_with(f"pr-audit: trust=other ({reason})")
+                self.assertEqual(run.call_args.args[0], [sys.executable, "-I", str(HERE / "pr_trust.py"),
+                                                        "post", "--pr", "7", "--repo", "octo/demo"])
+                self.assertEqual(run.call_args.kwargs["timeout"], 60)
+                self.assertIsNone(run.call_args.kwargs.get("env"))
+
 
     def test_anchor_note_without_subject_type_uses_the_opener_line(self):
         note = self.mod.anchor_note

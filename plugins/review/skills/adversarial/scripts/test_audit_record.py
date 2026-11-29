@@ -61,6 +61,14 @@ class SkillValueTests(unittest.TestCase):
 
 
 class ValidateTests(unittest.TestCase):
+    def test_confirmation_is_optional_but_must_be_boolean(self):
+        ar.validate(record())
+        for value in (True, False):
+            ar.validate(record([finding(claude_confirmed=value)]))
+        for value in (0, 1, None, "true", []):
+            with self.subTest(value=value), self.assertRaisesRegex(ar.RecordError, "claude_confirmed"):
+                ar.validate(record([finding(claude_confirmed=value)]))
+
     def test_valid_record_passes(self):
         ar.validate(record())
 
@@ -132,6 +140,41 @@ FAKE_GH = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 
 
 class RedactTests(unittest.TestCase):
+    def test_encoded_runs_masked_and_counted(self):
+        mixed = "Ab9" * 16
+        runs = [mixed, mixed + "=", mixed + "==", "a/" + mixed + "+b==",
+                mixed + "_-more", "A0c" * 14, "A" * 41]
+        for run in runs:
+            with self.subTest(run=run):
+                self.assertEqual(ar.redact("x: " + run), ("x: [REDACTED:encoded]", {"encoded": 1}))
+
+    def test_base64_slash_rule_and_thresholds(self):
+        segment = "G7z" * 10 + "xy"
+        self.assertEqual(ar.redact("a/" + segment + "/" + "n" * 13)[0], "[REDACTED:encoded]")
+        urlsafe = ("q_" * 12) + ("W-" * 11) + "0q"
+        self.assertEqual(ar.redact(urlsafe)[0], "[REDACTED:encoded]")
+        for run in ("Q7z" * 15 + "gf", "a/" + segment[:-1] + "/" + "n" * 14,
+                    ("pQ/" * 20) + "5", "q" * 48 + "G", "Q" * 48 + "5"):
+            with self.subTest(run=run):
+                self.assertEqual(ar.redact(run), (run, {}))
+
+    def test_ordinary_paths_identifiers_run_ids_and_sha_survive(self):
+        for value in ("abcdef0123" * 4, "ar-20261129-012345",
+                      "plugins/review/skills/adversarial/scripts/test_synthesize_decisions.py",
+                      "src/main/java/com/example/service/UserAccountServiceV2Impl",
+                      "a_long_snake_case_identifier_" * 3):
+            self.assertEqual(ar.redact(value), (value, {}))
+
+    def test_encoded_run_ids_survive_in_generated_markers_only(self):
+        for run_id in ("abc0" * 16, "Mix3" * 16):
+            mark = ar.marker(run_id, "X-003", 2, 0)
+            body, red = ar.finalize(run_id, mark)
+            self.assertEqual(body, "[REDACTED:encoded]\n" + mark)
+            self.assertEqual(red["encoded"], 1)
+            self.assertEqual(ar.parse_marker(body)["run"], run_id)
+            summary, = ar.summary_bodies(record(run_id=run_id), [], 0, 0)
+            self.assertEqual(ar.trailing_line(summary), ar.summary_marker(run_id, 1, 1))
+
     def test_github_token_is_redacted(self):
         text, counts = ar.redact(f"token is {FAKE_GH} here")
         self.assertNotIn(FAKE_GH, text)
@@ -193,6 +236,75 @@ def ev(kind, by="claude", text="because", **kw):
 
 
 class RenderTests(unittest.TestCase):
+    def test_only_exact_claude_origin_or_confirmed_survivor_can_post(self):
+        confirm = ev("verdict", verdict="confirm")
+        self.assertIsNotNone(ar.postable_finding(finding(origin="claude"), False))
+        for origin in ("codex", "gemini", "Claude", None, "future"):
+            f = finding(origin=origin)
+            if origin is None:
+                del f["origin"]
+            self.assertIsNone(ar.postable_finding(f, False))
+            for status in ("survivor", "unconfirmed", "rejected"):
+                for event in (confirm, dict(confirm, by="gemini"), dict(confirm, verdict="refute"),
+                              dict(confirm, kind="counter")):
+                    for carried in (True, False):
+                        f.update(status=status, events=[event], claude_confirmed=carried)
+                        allowed = status == "survivor" and (carried or event == confirm)
+                        self.assertEqual(ar.postable_finding(f, False) is not None, allowed)
+
+    def test_other_replaces_only_non_claude_event_text(self):
+        events = [ev("verdict", by="gemini", verdict="refute"), ev("recheck", by="codex", result="missed"),
+                  ev("counter", by="future"), ev("resolution", resolution="deferred")]
+        f = finding(origin="claude", events=events)
+        original = copy.deepcopy(f)
+        rendered = ar.postable_finding(f, False)
+        placeholder = "(adversary text not posted on a PR you did not write)"
+        self.assertEqual(rendered["events"], [dict(e, text=placeholder) for e in events[:-1]] + events[-1:])
+        self.assertEqual(ar.postable_finding(f, True), original)
+        self.assertEqual(f, original)
+
+    def test_post_mentions_in_details_summary_and_code(self):
+        mentions = "@octocat x.@octocat x/@octocat @github/docs (@2) `@pytest.fixture`\n```\n@team\n```"
+        f = finding(path=None, rationale=mentions)
+        rec = record([f])
+        mark = ar.marker(rec["run_id"], f["id"], 1, 0)
+        details, _ = ar.no_thread_details(rec, [f])
+        summary, = ar.summary_bodies(rec, [], 0, 0, details=mentions)
+        opener, _ = ar.finalize(ar.opener_content(rec, f), mark)
+        for body in (opener, details, summary):
+            self.assertNotRegex(body, "@[A-Za-z0-9]")
+            self.assertIn(mentions.replace("@", "@\u200b"), body)
+        for body in (opener, summary):
+            self.assertNotIn("\u200b", ar.trailing_line(body))
+        self.assertEqual(ar.redact(mentions)[0], mentions)
+        self.assertIn(mentions, ar.markdown(rec)[0])
+
+    def test_summary_sizes_details_after_mention_neutralization(self):
+        body, = ar.summary_bodies(record(), [], 0, 0, details="@x " * 5000, limit=1000)
+        self.assertLessEqual(len(body), 1000)
+        self.assertIn("@\u200bx", body)
+        self.assertTrue(body.endswith(ar.summary_marker("ar-test-1", 1, 1)))
+
+    def test_truncated_no_thread_details_close_before_marker(self):
+        rec = record([finding(path=None, rationale="@x " * 3000)])
+        details, _ = ar.no_thread_details(rec, rec["findings"])
+        body, = ar.summary_bodies(rec, [], 0, 0, details=details, limit=1500)
+        self.assertIn("truncated", body)
+        self.assertLessEqual(len(body), 1500)
+        self.assertTrue(body.endswith("</details>\n" + ar.summary_marker(rec["run_id"], 1, 1)))
+
+
+    def test_summary_preserves_github_thread_urls_and_redacts_known_secrets(self):
+        url = "https://github.com/" + "Project9" * 7 + "/repo/pull/1#discussion_r12"
+        row = {"id": "X-001", "severity": "minor", "origin": "codex", "outcome": "confirmed",
+               "new": True, "thread": url, "note": None}
+        body, = ar.summary_bodies(record(), [row], 0, 0)
+        self.assertIn(f"[thread]({url})", body)
+        row["thread"] = url + "?token=" + FAKE_GH
+        body, = ar.summary_bodies(record(), [row], 0, 0)
+        self.assertNotIn(FAKE_GH, body)
+
+
     def test_opener_tags_origin_and_severity(self):
         body = ar.opener_content(record(), finding())
         self.assertTrue(body.startswith("**[Codex] [important] bug** — Retry loop"))

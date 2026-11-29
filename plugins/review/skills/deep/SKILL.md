@@ -2,7 +2,7 @@
 name: deep
 description: "Use when the user wants a thorough, high-assurance review of code changes — phrases like \"review this until it's clean\", \"converge to zero issues\", \"adversarial review\", \"have Codex or Gemini and Claude review\", \"deep review this PR\", or \"make this change ironclad\". Runs TWO phases on a PR or working-tree diff: (1) iterative multi-reviewer review that loops fix->re-review until a round finds zero actionable issues, then (2) a multi-round adversarial cross-examination with Codex, else Gemini, as the opposing model (it finds -> Claude judges -> it counters), fixing every confirmed finding. Repeatable across any project/PR. Use when: (1) the user wants a thorough, high-assurance review that converges to zero actionable issues, (2) the user asks for an adversarial or Gemini-and-Claude cross-examination review of a code diff, (3) deep-reviewing a PR or working-tree diff before merge, (4) the user wants to make a change ironclad. Was the deep-review skill, now review:deep."
 metadata:
-  version: 1.6.3
+  version: 1.6.4
 ---
 
 # Deep Review
@@ -182,7 +182,7 @@ that is not usable. Tell the user `ADVERSARY_REASON` in one line.
   `codex-review.sh`. It numbers its ids `G-001…` itself.
   **Interactive Google login is NOT sufficient** — headless calls need an API key.
 - `ADVERSARY=claude-only`: **PROMPT THE USER at runtime** (this skill's chosen policy): offer to
-  (a) set up Codex (install it, then `codex login`) or Gemini (`npm i -g @google/gemini-cli`; add
+  (a) set up Codex (install it, then `codex login`) or Gemini (`npm i -g @google/gemini-cli@0.46.0`; add
   `GEMINI_API_KEY=<key>` to `~/.gemini/.env`), then run the Step 2.0 command again, or (b) proceed
   Claude-only (self-cross-examination: a second independent Claude agent judges the first's
   findings) with a loud banner that cross-model confirmation was skipped. Do not decide silently.

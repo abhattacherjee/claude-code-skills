@@ -2,7 +2,7 @@
 name: adversarial
 description: "Runs an adversarial code review of a PR diff or working-tree diff between Claude and an opposing model (Codex when installed and logged in, else Gemini), surfacing only findings both models independently confirm (high-precision, both-confirm rule). Use when: (1) reviewing a PR or working-tree diff with adversarial rigor and you want fewer false positives, (2) you want only findings two independent AI models agree on rather than a single-model opinion, (3) replacing a lost external PR reviewer (e.g. Copilot) with a second independent model cross-examining Claude's analysis, (4) running a high-precision pre-merge review before shipping to production. Supports automatic PR mode (saves the exchange as PR threads) and local mode (terminal report + gitignored markdown file). Degrades loudly to Claude-only review when no adversary is available. Was the adversarial-review skill, now review:adversarial."
 metadata:
-  version: 1.6.1
+  version: 1.7.0
 ---
 
 # Adversarial Review
@@ -150,7 +150,7 @@ The exit code matters: 3 means the user forced an adversary that is not usable. 
 
 **Setting up Codex:** with the user's consent, install it with `CODEX_INSTALL_HINT`. The user then runs `codex login` themselves.
 
-**Setting up Gemini:** with the user's consent, install it with `npm install -g @google/gemini-cli`. Headless calls need an API key: add `GEMINI_API_KEY=<key>` to `~/.gemini/.env` (recommended; get a key at [Google AI Studio](https://aistudio.google.com/apikey)), or `export GEMINI_API_KEY=<key>`, or set `GOOGLE_GENAI_USE_VERTEXAI=true` and `GOOGLE_CLOUD_PROJECT=<project>`. **Do NOT suggest** `gemini` interactive login — it produces OAuth credentials insufficient for headless `-p`/`-o json` calls.
+**Setting up Gemini:** with the user's consent, install it with `npm install -g @google/gemini-cli@0.46.0`. Headless calls need an API key: add `GEMINI_API_KEY=<key>` to `~/.gemini/.env` (recommended; get a key at [Google AI Studio](https://aistudio.google.com/apikey)), or `export GEMINI_API_KEY=<key>`, or set `GOOGLE_GENAI_USE_VERTEXAI=true` and `GOOGLE_CLOUD_PROJECT=<project>`. **Do NOT suggest** `gemini` interactive login — it produces OAuth credentials insufficient for headless `-p`/`-o json` calls.
 
 ### Step 1 — Detect Mode
 
@@ -366,9 +366,9 @@ Exit 2 means `report.json` could not be read, did not make a valid record, or `-
 
 Add `--pr "<PR>"` in PR mode. Add `--no-post` when the user asked for it. Relay `sink.sh`'s `pr-audit:` line to the user.
 
-Model text is posted as written under your GitHub account, so @mentions and #refs in it will notify people and link issues.
+On a PR you did not write, Claude's findings are posted. Adversary findings get details only if they survived review and Claude confirmed them. Other adversary findings get a summary row saying their text was withheld. Replies show the adversary's verdict or recheck result and withhold its text. The same rules apply to fork PRs and when authorship cannot be verified. Posted @mentions notify nobody. Long encoded runs are masked.
 
-- Exit 0: posted. In pr mode, each finding with a path has a thread on the PR. The opposing model's verdict is a reply in it. Refuted findings' threads are resolved. One summary review lists every finding; it is split into numbered parts if very long. Findings without a path, or that GitHub rejected twice, appear only in the summary.
+- Exit 0: posted. In pr mode, each eligible finding with a path gets a thread if GitHub accepts the anchor. The opposing model's verdict is a reply in it. Refuted findings' threads are resolved. One summary review lists every finding and is split into numbered parts if very long. Findings without a path, or that GitHub rejected twice, appear only in the summary.
 - Exit 4: the report was delivered, but the audit trail is incomplete or went to the local file. See the `pr-audit:` lines and tell the user. Rerunning Step 5 with the same record posts only what is missing and updates the summary. When a line says `hit GitHub's rate limit`, rerun later, not at once.
 
 - Exit 1 or 2: `sink.sh` itself failed. Show the error.

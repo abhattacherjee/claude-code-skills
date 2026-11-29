@@ -4,6 +4,13 @@ All notable changes to the **deep** skill (was `deep-review`) are documented her
 
 ## [Unreleased]
 
+## [1.6.4] - 2026-11-29
+
+### Security
+
+- `references/delegated-verification.md` no longer has you type a branch name into the "branch deleted" checks (#377). You save the branch name to `<RUN_DIR>/deletion-branch` first, and both checks read it from there.
+- `references/audit-trail.md` now tells you to set `claude_confirmed` on an adversary finding Claude confirmed, in every record you write by hand for it, so a fix reply on a PR you did not write is not withheld. The Gemini install hint in `SKILL.md` is pinned to `@google/gemini-cli@0.46.0`.
+
 ## [1.6.3] - 2026-11-28
 
 ### Fixed

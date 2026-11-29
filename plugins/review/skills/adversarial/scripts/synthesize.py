@@ -542,7 +542,7 @@ def classify_findings(
         f = dict(finding)
         if not f.get("id"):
             continue  # skip id-less entries defensively
-        f.setdefault("origin", adversary)
+        f["origin"] = adversary
         f.setdefault("killed_by", None)
         f.setdefault("kill_reason", None)
         f.setdefault("claude_verdict", None)

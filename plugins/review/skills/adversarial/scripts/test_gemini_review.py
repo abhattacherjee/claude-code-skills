@@ -57,7 +57,7 @@ if cfg.get("GEMINI_STUB_SLEEP"):
     import time
     time.sleep(float(cfg["GEMINI_STUB_SLEEP"]))
 if cfg.get("GEMINI_STUB_EXIT"):
-    print("stub failure", file=sys.stderr)
+    print(cfg.get("GEMINI_STUB_STDERR", "stub failure"), file=sys.stderr)
     sys.exit(int(cfg["GEMINI_STUB_EXIT"]))
 replies = json.loads(cfg["GEMINI_STUB_REPLIES"])
 print(replies[min(len(calls), len(replies)) - 1])
@@ -310,6 +310,33 @@ class SecretGateTests(unittest.TestCase):
         self.assertEqual(res.returncode, 4, res.stderr)
         self.assertIn("assembled", res.stderr)
         self.assertEqual(h.calls(), [])
+
+    def test_the_scans_own_output_is_redacted_at_every_diagnostic_site(self):
+        # Each site prints the secret scan's output through diagnostic(). The scan never prints a
+        # value itself, so each case replaces the scan call with a fixed output that holds a key.
+        input_scan = 'SCAN_OUT="$(python3 "$SCRIPT_DIR/secret_scan.py" "${SCAN_INPUTS[@]}" 2>&1)" || SCAN_RC=$?'
+        assembled_scan = ('scan_out="$(python3 "$SCRIPT_DIR/secret_scan.py" --unescape-at '
+                          '"$COMBINED_INPUT_FILE" 2>&1)" || scan_rc=$?')
+        cases = (
+            ("input scan, hits", input_scan, 'SCAN_OUT="hit key=%s"; SCAN_RC=4', 4, "SECRET_SUSPECTED"),
+            ("input scan, failure", input_scan, 'SCAN_OUT="boom %s"; SCAN_RC=2', 1, "could not check the inputs"),
+            ("assembled scan, hits", assembled_scan, 'scan_out="hit key=%s"; scan_rc=4', 4, "assembled Gemini input"),
+            ("assembled scan, failure", assembled_scan, 'scan_out="boom %s"; scan_rc=2', 1,
+             "could not check the assembled input"),
+        )
+        for where, old, new, code, marker in cases:
+            with self.subTest(where=where):
+                h = GeminiHarness(self, [FOUND])
+                script = patched_copy(self, h, [(old, new % FAKE_AWS)])
+                res = h.run("--diff", h.diff, "--mode", "find", script=script)
+                self.assertEqual(res.returncode, code, res.stderr)
+                self.assertIn(marker, res.stderr)
+                if "failure" in where:
+                    self.assertIn("[REDACTED:aws-key-id]", res.stderr)
+                else:
+                    self.assertIn("hit key=[REDACTED:aws-key-id]", res.stderr)
+                self.assertNotIn(FAKE_AWS, res.stderr)
+                self.assertEqual(h.calls(), [])
 
     def test_a_secret_in_the_diff_stops_before_gemini_runs(self):
         h = GeminiHarness(self, [FOUND])
@@ -712,6 +739,76 @@ class RunnerFailureTests(unittest.TestCase):
         self.assertEqual(res.returncode, 1, res.stderr)
         self.assertIn("run_bounded.py", res.stderr)
         self.assertNotIn("ADVERSARY_UNAVAILABLE", res.stderr)
+
+    def test_cli_errors_redact_keys_before_capping_diagnostics(self):
+        for prefix, reason in (("401 ", "authentication error"), ("oops ", "non-zero exit")):
+            with self.subTest(reason=reason, where="early"):
+                h = GeminiHarness(self, [])
+                h.env.update(GEMINI_STUB_EXIT="1", GEMINI_STUB_STDERR=prefix + FAKE_AWS + " x" * 2000)
+                res = h.run("--diff", h.diff, "--mode", "find")
+                self.assertEqual(res.returncode, 3, res.stderr)
+                self.assertNotIn(FAKE_AWS, res.stderr)
+                message = res.stderr.split(reason + ": ")[1].rstrip()
+                self.assertIn("[REDACTED:aws-key-id]", message)
+                self.assertTrue(message.endswith("… (truncated)"))
+                self.assertEqual(len(message), 2000)
+            # The key starts at 1976 (crosses 1987, where the capped text ends) or at 1990 (crosses
+            # 2000). A space before it keeps the key's word boundary. A diagnostic that cuts the raw
+            # text first, at 1987 or at 2000, leaves a piece of 9 or more characters of the key that
+            # no pattern matches; redacting first masks it whole.
+            for start in (1976, 1990):
+                with self.subTest(reason=reason, where="straddles the cap", start=start):
+                    h = GeminiHarness(self, [])
+                    lead = prefix + "x" * (start - 1 - len(prefix)) + " "
+                    self.assertEqual(len(lead), start)
+                    h.env.update(GEMINI_STUB_EXIT="1", GEMINI_STUB_STDERR=lead + FAKE_AWS + " x" * 2000)
+                    res = h.run("--diff", h.diff, "--mode", "find")
+                    self.assertEqual(res.returncode, 3, res.stderr)
+                    message = res.stderr.split(reason + ": ")[1].rstrip()
+                    self.assertTrue(message.endswith("… (truncated)"))
+                    self.assertEqual(len(message), 2000)
+                    for n in range(0, len(FAKE_AWS) - 8):
+                        self.assertNotIn(FAKE_AWS[n:n + 9], res.stderr)
+
+    def test_redaction_helper_failure_prints_only_fixed_diagnostic(self):
+        h = GeminiHarness(self, [])
+        h.env.update(GEMINI_STUB_EXIT="1", GEMINI_STUB_STDERR=FAKE_AWS)
+        wrapper = h.bin / "python3"
+        wrapper.write_text('#!/bin/sh\ncase "$3" in *"from audit_record import redact"*)\n'
+                           '  tee /dev/stderr\n  exit 1 ;;\nesac\nexec "%s" "$@"\n' % sys.executable)
+        wrapper.chmod(0o755)
+        res = h.run("--diff", h.diff, "--mode", "find")
+        self.assertEqual(res.returncode, 3)
+        self.assertIn("Diagnostic unavailable", res.stderr)
+        self.assertNotIn(FAKE_AWS, res.stdout + res.stderr)
+
+    def test_the_launchers_stderr_is_redacted(self):
+        h = GeminiHarness(self, [FOUND])
+        script = patched_copy(self, h, [], [("set -eu\n\nSCRIPT_DIR=",
+                                             "set -eu\ncase \"${1:-}\" in --check-lockdown) ;; *) echo 'launcher note %s' >&2 ;; esac\n\nSCRIPT_DIR="
+                                             % FAKE_AWS)])
+        res = self.run_copy(h, script)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("launcher note", res.stderr)
+        self.assertIn("[REDACTED:aws-key-id]", res.stderr)
+        self.assertNotIn(FAKE_AWS, res.stderr)
+
+    def test_a_validator_failure_redacts_keys_in_both_modes(self):
+        cases = (("judge", {"verdicts": "no"}, "'verdicts must be a list'", "--findings"),
+                 ("find", {"findings": "no"}, "'findings must be a list'", None))
+        for mode, reply, old, findings in cases:
+            with self.subTest(mode=mode):
+                h = GeminiHarness(self, [reply])
+                new = old[:-1] + " " + FAKE_AWS + "'"
+                script = patched_copy(self, h, [(old, new)])
+                args = ["--diff", h.diff, "--mode", mode]
+                if findings:
+                    args += [findings, h.findings]
+                res = h.run(*args, script=script)
+                self.assertEqual(res.returncode, 3, res.stderr)
+                self.assertIn("missing required fields", res.stderr)
+                self.assertIn("[REDACTED:aws-key-id]", res.stderr)
+                self.assertNotIn(FAKE_AWS, res.stderr)
 
     def test_a_retry_never_shows_the_first_calls_stderr(self):
         # Call 1 writes stderr and an answer that does not parse; call 2 fails
@@ -1189,6 +1286,41 @@ class LaunchGuardRecheckTests(unittest.TestCase):
     def test_the_docstring_says_it_is_a_lint_not_a_parser(self):
         self.assertIn("best-effort lint, not a shell parser", " ".join(launch_guard.__doc__.split()))
         self.assertIn("gemini-launch.sh", launch_guard.__doc__)
+
+
+class DiagnosticMaskingTests(unittest.TestCase):
+    """The Gemini-config note, the prior-findings read error and the findings strict-JSON error
+    print a file name from the user's input. Each goes through diagnostic(), so a key in that
+    name is masked."""
+
+    def check_masked(self, res, marker):
+        self.assertIn(marker, res.stderr)
+        self.assertIn("[REDACTED:aws-key-id]", res.stderr)
+        self.assertNotIn(FAKE_AWS, res.stderr)
+
+    def test_the_gemini_config_note_masks_a_key_in_a_path(self):
+        h = GeminiHarness(self, [FOUND])
+        path = ".gemini/%s.json" % FAKE_AWS
+        h.put("c.diff", "diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1,1 +1,2 @@\n ctx\n+x\n"
+              % (path, path, path, path))
+        res = h.run("--diff", h.dir / "c.diff", "--mode", "find")
+        self.check_masked(res, "gemini-review: note: this diff changes Gemini config")
+
+    def test_the_prior_findings_read_error_masks_a_key_in_the_file_name(self):
+        h = GeminiHarness(self, [FOUND])
+        prior = h.put("prior-%s.json" % FAKE_AWS, "not json")
+        res = h.run("--diff", h.diff, "--mode", "find", "--prior", prior)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.check_masked(res, "gemini-review: cannot read prior findings")
+        self.assertEqual(h.calls(), [])
+
+    def test_the_findings_strict_json_error_masks_a_key_in_the_file_name(self):
+        h = GeminiHarness(self, [VERDICTS])
+        findings = h.put("findings-%s.json" % FAKE_AWS, "not json")
+        res = h.run("--diff", h.diff, "--mode", "judge", "--findings", findings)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.check_masked(res, "is not strict JSON")
+        self.assertEqual(h.calls(), [])
 
 
 class GeminiConfigNoteTests(unittest.TestCase):

@@ -9,8 +9,10 @@ Usage: secret_scan.py [--unescape-at] FILE [FILE ...]
 
 --list-files prints each path the diff changes, one per line: the new-side path,
 or the old-side path for a deletion. It reads only real file headers, never an
-added line that looks like one, and decodes C-quoted paths. Exit 0, or 2 when the
-file cannot be read.
+added line that looks like one, and decodes C-quoted paths. Paths print exactly as
+they are. If any changed path has a non-printable character, it prints nothing to
+stdout, says so on stderr and exits 3, because a name that cannot be printed as-is
+is not a file a reviewer can open. Exit 0, 2 when the file cannot be read, or 3.
 
 Scans each file for the secret formats in audit_record.SECRET_PATTERNS (the same
 list redact() uses), and scans unified-diff headers for files whose names look
@@ -29,6 +31,7 @@ line per hit and never the matched value:
 Exit codes:
   0  no hits
   2  usage error, or an input file cannot be read (never treated as clean)
+  3  --list-files only: a changed file name has a non-printable character
   4  one or more hits
 """
 import ast
@@ -40,9 +43,10 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from audit_record import SECRET_PATTERNS  # noqa: E402
+from audit_record import SECRET_PATTERNS, redact  # noqa: E402
 
 EXIT_CLEAN, EXIT_USAGE, EXIT_HIT = 0, 2, 4
+EXIT_UNLISTABLE = 3
 # Must match SECRET_NAME_GLOBS in detect-mode.sh; test_secret_scan.py checks that.
 # Matched against the lower-cased last part of the path.
 SECRET_NAME_GLOBS = ('.env', '.env.*', '*.env', '.envrc', '*.pem', '*.key', 'id_rsa*', 'id_ed25519*',
@@ -55,9 +59,8 @@ FIXTURE_OUTPUT_GLOBS = ('*.stdout', '*.stderr', '*.exit')
 FIXTURE_EXEMPT_GLOBS = ('*credentials*',)
 # Scan only, never redact: a value assigned to a secret-sounding name. A quoted
 # literal after password/secret/api_key/token, or an upper-case env line such as
-# DB_PASSWORD=... . Values with placeholder words are skipped. Measured on this
-# repo: no hit on the whole develop history as one diff (5.7 MB) nor on its six
-# largest commits. Both rules run in linear time on one long line: the quoted
+# DB_PASSWORD=... . Values with placeholder words are skipped.
+# Both rules run in linear time on one long line: the quoted
 # value is capped at 256 characters (a longer quoted value is not matched), and
 # the env rule matches any NAME=value line and checks the name in Python, since a
 # regex with [A-Z0-9_]* on both sides of the keyword backtracks quadratically.
@@ -66,8 +69,9 @@ ASSIGNMENT_RULES = (
     re.compile(r"""(?m)^[+ -]?[ \t]*(?:export[ \t]+)?([A-Z0-9_]+)[ \t]*=[ \t]*([A-Za-z0-9_+/=.:@!#%^&*~-]{8,})[ \t]*$"""),
 )
 ENV_SECRET_NAME_RE = re.compile(r"PASSWORD|PASSWD|SECRET|API_?KEY|ACCESS_?KEY|TOKEN")
+# [^\W_] is a Unicode letter or digit. An underscore delimits a placeholder word.
 PLACEHOLDER_RE = re.compile(r"(?i)x{4,}|\*{3,}|\.{3}|changeme|example|placeholder|your[_-]|^<|\$\{|\{\{|"
-                            r"redacted|dummy|fake|stub|test|canary|sample|mock")
+                            r"redacted|canary|(?<![^\W_])(?:test|sample|mock|fake|stub|dummy)(?![^\W_])")
 # What `git diff` writes when the user's config turns color on. Stripped before
 # parsing, so a colored header still names its file.
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -373,8 +377,15 @@ def main(argv=None):
         except OSError as exc:
             print("secret_scan: cannot read %s: %s" % (args[1], exc.strerror or exc), file=sys.stderr)
             return EXIT_USAGE
-        for path in changed_paths(text):
-            print(show(path))
+        paths = list(changed_paths(text))
+        for path in paths:
+            # U+FFFD stands in for a byte that is not UTF-8, so the name is not the real one.
+            if not path.isprintable() or "\ufffd" in path:
+                print("secret_scan: a changed file name has a non-printable character: %s; "
+                      "refusing to list files" % show(redact(path)[0]), file=sys.stderr)
+                return EXIT_UNLISTABLE
+        for path in paths:
+            print(path)
         return EXIT_CLEAN
     unescape_at = args[:1] == ["--unescape-at"]
     if unescape_at:

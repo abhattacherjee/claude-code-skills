@@ -11,7 +11,7 @@ Usage:
                       [--adversary codex|gemini]
                       --head-sha SHA [--phase PHASE] [--gemini-sweep] --out ROUND.json
 
-Each finding with a path gets one thread. It is inline when GitHub accepts the
+Each postable finding with a path gets one thread. It is inline when GitHub accepts the
 line, file-level when GitHub rejects the line (HTTP 422) or there is no line,
 and none when GitHub rejects both. Findings with no thread appear only in the
 summary. Each later event is a reply in the finding's thread. Each round gets
@@ -75,7 +75,6 @@ import re
 import subprocess
 import sys
 import time
-from collections import Counter
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
@@ -638,10 +637,28 @@ def error_text(exc):
     return f"bad response from gh: {type(exc).__name__}: {exc}"
 
 
+def post_trust(repo, pr):
+    script = Path(__file__).resolve().with_name("pr_trust.py")
+    reason = "pr_trust failed"
+    try:
+        proc = subprocess.run([sys.executable, "-I", str(script), "post", "--pr", str(pr), "--repo", repo],
+                              capture_output=True, text=True, timeout=60)
+        lines = proc.stdout.splitlines()
+        if proc.returncode == 0 and "TRUST=self" in lines:
+            print("pr-audit: trust=self")
+            return True
+        reason = next((s[7:] for s in lines if s.startswith("REASON=") and s[7:]), reason)
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+        pass
+    print(f"pr-audit: trust=other ({reason})")
+    return False
+
+
 def post_round(rec, args, pacer):
     try:
         repo = args.repo or gh(["repo", "view", "--json", "nameWithOwner",
                                 "-q", ".nameWithOwner"]).strip()
+        self_authored = post_trust(repo, args.pr)
         hub = GitHub(repo, args.pr, pacer)
         me = hub.login()
         existing = hub.comments()
@@ -662,9 +679,15 @@ def post_round(rec, args, pacer):
 
     n_posted = n_skipped = n_resolved = n_updated = 0
     failures, rows, no_thread, to_resolve = [], [], [], []
-    redacted = Counter()
-    for f in rec["findings"]:
-        fid = f["id"]
+    phase, redacted = ar.redact(rec["phase"])
+    rec = dict(rec, phase=phase)
+    for finding in rec["findings"]:
+        fid = finding["id"]
+        f = ar.postable_finding(finding, self_authored)
+        if f is None:
+            rows.append({"id": fid, "severity": finding["severity"], "origin": finding.get("origin"),
+                         "outcome": "withheld", "new": False, "thread": None, "note": None})
+            continue
         opener = openers.get(fid)
         note = None
         # "new" means the thread was opened in this round, so a rerun of the same
@@ -691,6 +714,7 @@ def post_round(rec, args, pacer):
         else:
             for idx, event in enumerate(f["events"], start=1):
                 mark = ar.marker(rec["run_id"], fid, rec["round"], idx)
+                # A posted placeholder keeps its marker, even if a later run trusts this PR.
                 if mark in posted_markers:
                     n_skipped += 1
                     continue
@@ -839,6 +863,7 @@ def cmd_record(args):
         return 2
     findings = []
     for f in report.get("findings", []):
+        # This is synthesize's merged report. It assigns origins at the input boundary.
         origin = f.get("origin")
         if origin == "claude":
             judge = args.adversary
@@ -852,8 +877,12 @@ def cmd_record(args):
         if args.adversary != "claude-only" and verdict not in (None, ""):
             norm = VERDICT_ALIASES.get(str(verdict).strip().lower())
             if norm:
-                events.append({"by": judge, "kind": "verdict", "verdict": norm,
-                               "text": f.get("verdict_reason") or f.get("kill_reason") or ""})
+                # Older reports stored a refutation's reason in kill_reason. On
+                # a confirmation that field can still contain the finder's input.
+                reason = f.get("verdict_reason")
+                if not reason and norm == "refute":
+                    reason = f.get("kill_reason")
+                events.append({"by": judge, "kind": "verdict", "verdict": norm, "text": reason or ""})
             else:
                 print(f"pr-audit: warning: {f.get('id')}: verdict '{verdict}' was not recognised; "
                       "no verdict event written", file=sys.stderr)
@@ -862,12 +891,14 @@ def cmd_record(args):
         if line is None and f.get("line") not in (None, ""):
             rationale = f"(line '{f.get('line')}' was not a line number) " + rationale
         severity, rationale = normalize_severity(f.get("severity"), rationale)
-        findings.append({
+        finding = {
             "id": f.get("id"), "origin": origin, "path": f.get("path") or None,
             "line": line, "severity": severity,
             "category": f.get("category") or "other", "title": f.get("title") or "(no title)",
             "rationale": rationale, "status": f.get("status"), "events": events,
-        })
+        }
+        finding["claude_confirmed"] = ar.claude_confirmed(finding)
+        findings.append(finding)
     rec = {"schema": ar.SCHEMA, "run_id": args.run_id, "skill": args.skill, "phase": args.phase,
            "round": args.round, "adversary": args.adversary, "head_sha": args.head_sha,
            "prev_head_sha": args.prev_head_sha, "findings": findings}
@@ -882,7 +913,8 @@ def cmd_record(args):
     return 0
 
 
-RECHECK_KEEP = ("id", "origin", "path", "line", "severity", "category", "title", "rationale", "status")
+RECHECK_KEEP = ("id", "origin", "path", "line", "severity", "category", "title", "rationale", "status",
+                "claude_confirmed")
 
 
 # Origins a Gemini re-check may close: its own and Claude's, never Codex's.
@@ -969,6 +1001,8 @@ def cmd_recheck(args):
     findings, unchecked = [], []
     for fid, old in earlier.items():
         f = {k: old.get(k) for k in RECHECK_KEEP}
+        # Older records can carry the only proof in this round's verdict event.
+        f["claude_confirmed"] = ar.claude_confirmed(old)
         f["events"] = events.get(fid, [])
         if fid not in events:
             unchecked.append(fid)
@@ -998,13 +1032,13 @@ def cmd_recheck(args):
             rationale = f"(path {path!r} was not a string) " + rationale
         severity, rationale = normalize_severity(nf.get("severity"), rationale)
         findings.append({
-            "id": nf.get("id"), "origin": nf.get("origin") or by,
+            "id": nf.get("id"), "origin": "gemini" if args.gemini_sweep else by,
             "path": path if isinstance(path, str) and path else None,
             "line": _as_line(nf.get("line")), "severity": severity,
             "category": nf["category"] if isinstance(nf.get("category"), str)
             and nf["category"].strip() else "other",
             "title": _as_text(nf.get("title"), "(no title)"),
-            "rationale": rationale, "status": "unconfirmed", "events": [],
+            "rationale": rationale, "status": "unconfirmed", "claude_confirmed": False, "events": [],
         })
     rec = {"schema": ar.SCHEMA, "run_id": prior["run_id"], "skill": prior["skill"],
            "phase": args.phase, "round": args.round, "adversary": by,
