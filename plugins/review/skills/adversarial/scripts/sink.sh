@@ -45,7 +45,8 @@ pr mode behavior:
 local mode behavior:
   Prints the report AND writes <branch>.adversarial-review.md in the repo root,
   then appends the exchange from --record if given. Ensures
-  *.adversarial-review.md is gitignored.
+  *.adversarial-review.md is gitignored. If the output path is unsafe, the
+  report remains at --report-md and the script exits 4.
 
 Exit codes:
   0  Success
@@ -137,15 +138,14 @@ ensure_gitignored() {
   local gitignore="$repo_root/.gitignore"
   local pattern="*.adversarial-review.md"
 
-  if [[ -f "$gitignore" ]] && grep -qxF -e "$pattern" -e "$pattern"$'\r' "$gitignore"; then
+  if [[ ! -L "$gitignore" && -f "$gitignore" ]] && grep -qxF -e "$pattern" -e "$pattern"$'\r' "$gitignore"; then
     return 0
   fi
   local text="$pattern"$'\n'
-  if [[ -f "$gitignore" && -s "$gitignore" && -n "$(tail -c 1 "$gitignore")" ]]; then
+  if [[ ! -L "$gitignore" && -f "$gitignore" && -s "$gitignore" && -n "$(tail -c 1 "$gitignore")" ]]; then
     text=$'\n'"$text"
   fi
-  # One simple command: bash 3.2 does not report a failed redirect on a { } group.
-  if ! printf '%s' "$text" 2>/dev/null >>"$gitignore"; then
+  if ! printf '%s' "$text" | python3 "$SCRIPT_DIR/safe_write.py" append "$gitignore" 2>/dev/null; then
     echo "WARNING: could not add '$pattern' to $gitignore; add it by hand so the local report is not committed." >&2
     return 0
   fi
@@ -157,11 +157,16 @@ write_local_artifact() {
   local repo_root="$1"
   local branch="$2"
   local report_md="$3"
-  local out_file
+  local out_file code=0
   out_file="$(local_out_file "$branch")"
 
   ensure_gitignored "$repo_root"
-  cp "$report_md" "$out_file"
+  python3 "$SCRIPT_DIR/safe_write.py" write -- "$out_file" "$report_md" || code=$?
+  if [[ "$code" == "3" ]]; then
+    echo "WARNING: refused to write the local report to $out_file; the report is at $report_md." >&2
+    return 4
+  fi
+  [[ "$code" == "0" ]] || return 1
   echo ""
   echo "Report written to: $out_file"
 }
@@ -197,7 +202,7 @@ deliver_local() {
   cat "$REPORT_MD"
   echo "=========================================="
 
-  write_local_artifact "$repo_root" "$output_branch" "$REPORT_MD"
+  write_local_artifact "$repo_root" "$output_branch" "$REPORT_MD" || return $?
   if [[ -n "$RECORD" ]]; then
     python3 "$SCRIPT_DIR/pr-audit.py" local --record "$RECORD" \
       --out "$(local_out_file "$output_branch")" || code=$?

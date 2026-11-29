@@ -79,6 +79,11 @@ class Harness:
         return subprocess.run([sys.executable, str(PR_AUDIT), *map(str, args)],
                               capture_output=True, text=True, env=self.env, cwd=self.dir, **kw)
 
+    def make_repo(self):
+        repo = self.dir.resolve() / "repo"
+        subprocess.run(["git", "init", "-q", repo], check=True, env=self.env)
+        return repo
+
     def post(self, rec, name="round.json", **kw):
         return self.run("post", "--pr", "7", "--repo", "octo/demo",
                         "--record", self.write(rec, name), "--fallback-out", self.fallback, **kw)
@@ -135,6 +140,68 @@ class InputTests(unittest.TestCase):
 
 
 class LocalTests(unittest.TestCase):
+    def assert_local_recovery(self, run, expected_success, **state):
+        h = Harness(self, **state)
+        out = h.make_repo() / "branch.adversarial-review.md"
+        sentinel = h.dir / "sentinel"
+        sentinel.write_bytes(b"sentinel\x00\xff")
+        out.symlink_to(sentinel)
+        rec = h.write(record([finding()]))
+        res = run(h, rec, out)
+        recovered = rec.with_name(out.name)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn(f"pr-audit: refusing to write through a symlink or non-regular file: {out}",
+                      res.stderr)
+        self.assertIn(f"saved the audit trail to {recovered}", res.stderr)
+        self.assertTrue(out.is_symlink())
+        self.assertEqual(sentinel.read_bytes(), b"sentinel\x00\xff")
+        self.assertIn("Retry loop never resets the backoff", recovered.read_text())
+
+        out.unlink()
+        out.write_text("# existing report\n")
+        res = run(h, rec, out)
+        self.assertEqual(res.returncode, expected_success, res.stderr)
+        self.assertTrue(out.read_text().startswith("# existing report\n"))
+        self.assertIn("Retry loop never resets the backoff", out.read_text())
+
+    def test_local_recovers_from_symlinked_out(self):
+        self.assert_local_recovery(
+            lambda h, rec, out: h.run("local", "--record", rec, "--out", out), 0)
+
+    def test_post_recovers_from_symlinked_fallback_out(self):
+        self.assert_local_recovery(
+            lambda h, rec, out: h.run("post", "--pr", "7", "--record", rec,
+                                      "--fallback-out", out), 1, auth=False)
+
+    def test_local_refuses_a_symlink_at_the_run_dir_destination_too(self):
+        h = Harness(self)
+        out = h.make_repo() / "trail.md"
+        rec = h.write(record([finding()]))
+        out.symlink_to(rec)
+        rec.with_name(out.name).symlink_to(rec)
+        original = rec.read_bytes()
+        res = h.run("local", "--record", rec, "--out", out)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn(f"could not save the audit trail to {rec.with_name(out.name)}", res.stderr)
+        self.assertEqual(rec.read_bytes(), original)
+
+    def test_local_refusal_does_not_append_to_the_input_record(self):
+        h = Harness(self)
+        rec = h.write(record([finding()]))
+        out = h.make_repo() / rec.name
+        out.symlink_to(rec)
+        original = rec.read_bytes()
+        res = h.run("local", "--record", rec, "--out", out)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("it is the input record", res.stderr)
+        self.assertEqual(rec.read_bytes(), original)
+
+    def test_local_refusal_without_a_basename_is_incomplete(self):
+        h = Harness(self)
+        res = h.run("local", "--record", h.write(record([finding()])), "--out", ".")
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("without a basename", res.stderr)
+
     def test_local_appends_markdown_without_markers(self):
         h = Harness(self)
         out = h.dir / "branch.adversarial-review.md"
@@ -205,6 +272,59 @@ class LocalTests(unittest.TestCase):
         text = h.fallback.read_text()
         self.assertNotIn(FAKE_GH, text)
         self.assertIn("[REDACTED:github-token]", text)
+
+
+class SinkTests(unittest.TestCase):
+    def run_local(self, h, repo, report):
+        return subprocess.run(
+            ["bash", HERE / "sink.sh", "--mode", "local", "--branch", "feature/test",
+             "--report-md", report, "--report-json", h.write({"findings": []}, "report.json")],
+            cwd=repo, env=h.env, capture_output=True, text=True)
+
+    def test_local_sink_refuses_symlinked_report(self):
+        h = Harness(self)
+        repo = h.make_repo()
+        report = h.write("# report\n", "report.md")
+        sentinel = h.dir / "sentinel"
+        sentinel.write_bytes(b"sentinel\x00\xff")
+        out = repo / "feature-test.adversarial-review.md"
+        out.symlink_to(sentinel)
+        res = self.run_local(h, repo, report)
+        self.assertEqual(res.returncode, 4, res.stderr)
+        self.assertIn("# report", res.stdout)
+        self.assertIn(f"WARNING: refused to write the local report to {out}", res.stderr)
+        self.assertIn(f"the report is at {report}", res.stderr)
+        self.assertTrue(out.is_symlink())
+        self.assertEqual(sentinel.read_bytes(), b"sentinel\x00\xff")
+
+        out.unlink()
+        out.write_text("old, longer report\n")
+        res = self.run_local(h, repo, report)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(out.read_bytes(), report.read_bytes())
+
+    def test_local_sink_warns_for_symlinked_gitignore_and_succeeds(self):
+        h = Harness(self)
+        repo = h.make_repo()
+        report = h.write("# report\n", "report.md")
+        sentinel = h.dir / "sentinel"
+        sentinel.write_bytes(b"sentinel\x00\xff")
+        gitignore = repo / ".gitignore"
+        gitignore.symlink_to(sentinel)
+        res = self.run_local(h, repo, report)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn(f"WARNING: could not add '*.adversarial-review.md' to {gitignore}",
+                      res.stderr)
+        self.assertEqual(sentinel.read_bytes(), b"sentinel\x00\xff")
+        self.assertTrue(gitignore.is_symlink())
+        self.assertEqual((repo / "feature-test.adversarial-review.md").read_bytes(),
+                         report.read_bytes())
+
+        gitignore.unlink()
+        gitignore.write_bytes(b"node_modules")
+        res = self.run_local(h, repo, report)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(gitignore.read_bytes(), b"node_modules\n*.adversarial-review.md\n")
 
 
 class PostTests(unittest.TestCase):
@@ -390,16 +510,14 @@ class PostTests(unittest.TestCase):
         self.assertTrue(h.fallback.exists(), "fallback file was not written")
 
     def test_unexpected_crash_exits_3_without_traceback(self):
-        # The fallback path is a directory, so writing the local file raises
-        # IsADirectoryError, which nothing inside main() expects.
+        # A missing parent is an I/O error outside the unsafe-path recovery.
         h = Harness(self, auth=False)
-        h.fallback = h.dir / "fallback-dir.md"
-        h.fallback.mkdir()
+        h.fallback = h.dir / "missing" / "fallback.md"
         res = h.post(record([finding()]))
         self.assertEqual(res.returncode, 3, res.stderr)
         self.assertNotIn("Traceback", res.stderr)
         last = res.stderr.strip().splitlines()[-1]
-        self.assertTrue(last.startswith("pr-audit: unexpected error: IsADirectoryError: "), last)
+        self.assertTrue(last.startswith("pr-audit: unexpected error: FileNotFoundError: "), last)
         self.assertIn("audit trail may be partial", last)
         self.assertNotIn("no audit trail", res.stderr)
 
@@ -917,6 +1035,25 @@ class RateLimitTests(unittest.TestCase):
         self.assert_spaced(h.writes(), 0.3)
         self.assertGreaterEqual(json.loads(state.read_text())["last_write"], h.writes()[-1]["t"])
 
+    def test_pacing_refuses_symlinks_in_repo_state_dir(self):
+        for name in ("write-pace.lock", "write-pace.tmp", "write-pace.json"):
+            with self.subTest(name=name):
+                h = Harness(self)
+                pace = h.make_repo() / "pace"
+                pace.mkdir()
+                h.env["PR_AUDIT_STATE_DIR"] = str(pace)
+                sentinel = h.dir / "sentinel"
+                sentinel.write_bytes(b"sentinel")
+                path = pace / name
+                path.symlink_to(sentinel)
+                res = h.post(record([finding()]))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertIn(f"refusing to write through a symlink or non-regular file: {path}",
+                              res.stderr)
+                self.assertEqual(sentinel.read_bytes(), b"sentinel")
+                self.assertTrue(path.is_symlink())
+                self.assertEqual(len(h.posted("review")), 1)
+
     def test_regular_file_as_state_dir_falls_back_to_local_pacing(self):
         h = Harness(self, rate_limit=[self.limit(retry_after=0.4)])
         h.env["PR_AUDIT_WRITE_GAP"] = "0.2"
@@ -1063,9 +1200,9 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(by_id["C-003"]["severity"], "important")
         self.assertEqual(by_id["C-003"]["rationale"], "(severity was 'weird') r3")
 
-    def run_record(self, h, report, adversary="gemini"):
+    def run_record(self, h, report, adversary="gemini", out=None):
         report_path = h.write(json.dumps(report), "extra-report.json")
-        out = h.dir / "extra-round.json"
+        out = out if out is not None else h.dir / "extra-round.json"
         res = h.run("record", "--report-json", report_path, "--run-id", "ar-x-1",
                     "--skill", "adversarial-review", "--phase", "review", "--round", "1",
                     "--adversary", adversary, "--head-sha", SHA1, "--out", out)
@@ -1168,6 +1305,25 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(len(h.posted("thread")), 2)
         self.assertEqual(len(h.posted("review")), 1)
 
+    def test_record_refuses_symlinked_out(self):
+        h = Harness(self)
+        out = h.make_repo() / "round.json"
+        sentinel = h.dir / "sentinel"
+        sentinel.write_bytes(b"sentinel")
+        out.symlink_to(sentinel)
+        res, _ = self.run_record(h, REPORT, out=out)
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertIn(f"cannot write --out {out}", res.stderr)
+        self.assertIn("refusing to write through a symlink", res.stderr)
+        self.assertEqual(sentinel.read_bytes(), b"sentinel")
+        self.assertTrue(out.is_symlink())
+
+        out.unlink()
+        out.write_bytes(b"old record")
+        res, _ = self.run_record(h, REPORT, out=out)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(out.read_text())["schema"], "audit-round/v1")
+
 
 class GitignoreTests(unittest.TestCase):
     """write_local (used by `local` and the post-fallback path) must gitignore its
@@ -1212,6 +1368,27 @@ class GitignoreTests(unittest.TestCase):
         self.assertNotIn("Traceback", res.stderr)
         self.assertIn("could not update", res.stderr)
         self.assertTrue(out.exists())
+
+    def test_symlinked_gitignore_is_reported_not_fatal(self):
+        h = Harness(self)
+        repo = h.make_repo()
+        gitignore = repo / ".gitignore"
+        sentinel = h.dir / "sentinel"
+        sentinel.write_bytes(b"node_modules")
+        gitignore.symlink_to(sentinel)
+        out = repo / "branch.adversarial-review.md"
+        res = h.run("local", "--record", h.write(record([finding()])), "--out", out)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn(f"could not update {gitignore}", res.stderr)
+        self.assertEqual(sentinel.read_bytes(), b"node_modules")
+        self.assertTrue(gitignore.is_symlink())
+        self.assertTrue(out.exists())
+
+        gitignore.unlink()
+        gitignore.write_bytes(b"node_modules")
+        res = h.run("local", "--record", h.write(record([finding()])), "--out", out)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(gitignore.read_bytes(), b"node_modules\n*.adversarial-review.md\n")
 
     def test_no_gitignore_write_outside_a_git_repo(self):
         h = Harness(self)
