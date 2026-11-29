@@ -210,10 +210,9 @@ def test_comments_and_code_are_stripped_as_plan_week_does(body, expected):
 
 
 def test_many_unclosed_comments_are_stripped_quickly():
-    pattern = load_focus().NON_TEXT_RE
     body = "<!--" * 16000
     start = time.perf_counter()
-    stripped = pattern.sub(" ", body)
+    stripped = load_focus().strip_non_text(body)
     elapsed = time.perf_counter() - start
     assert elapsed < 0.5
     assert stripped == " "
@@ -525,3 +524,53 @@ def test_milestone_report_empty_issue_read_is_an_error(tmp_path):
                  overrides=[{"match": ["--state all"], "stdout": ""}])
     assert (result.returncode, result.stdout) == (1, "")
     assert "could not read issues" in result.stderr
+
+
+# What GitHub shows, measured with `gh api markdown -f mode=gfm` on 2026-11-29 (#400). A `<!--`
+# that starts a line (up to 3 spaces) opens an HTML block that hides everything up to the line
+# with `-->`, or to the end. A mid-line `<!--` is a comment only if `-->` closes it within its
+# paragraph; otherwise GitHub shows it as text, and the text after it.
+@pytest.mark.parametrize("body, expected", [
+    ("Text <!-- mid\nCloses #5", {5}),
+    ("<!-- start\nCloses #5", set()),
+    ("   <!-- indented\nCloses #5", set()),
+    ("- item <!-- x\nCloses #5", {5}),
+    ("\t<!-- tab\nCloses #5", {5}),
+    ("para\n<!-- x\nCloses #5", set()),
+    ("a <!-- b\n\nCloses #5\n\n<!-- t -->", {5}),
+    ("a <!-- b\nCloses #5 -->", set()),
+    ("<!-- x\n\nCloses #5\n\n-->", set()),
+    ("a <!-- b\n\nCloses #5", {5}),
+    ("a <!-- b\nc --> Closes #6", {6}),
+    ("a <!-- b\n\nCloses #5 <!-- c --> Fixes #6", {5, 6}),
+    # PR bodies from the web editor use CRLF; a blank line is "\r\n\r\n".
+    ("a <!-- b\r\n\r\nCloses #5 -->", {5}),
+    ("a <!-- b\r\n<!-- c\r\nCloses #5", set()),
+])
+def test_unclosed_comment_hides_what_github_hides(body, expected):
+    pr = dict(number=1, body=body, closingIssuesReferences=[])
+    assert load_focus().closing_issues(REPO, [pr]) == expected
+    wf = gbtest.load_weekly_focus()
+    assert wf.strip_non_text(body) == load_focus().strip_non_text(body)
+
+
+@pytest.mark.parametrize("body", [
+    "x" + "<!--" * 16000,
+    "x<!--\n" * 10922,
+    ("x <!--\n\n" * 8000) + "-->",
+    "x" + "<!-- " * 13000 + "\n\n" + "-->" * 100,
+])
+def test_mid_line_unclosed_comments_are_read_quickly(body):
+    start = time.perf_counter()
+    load_focus().strip_non_text(body)
+    assert time.perf_counter() - start < 0.5
+
+
+def test_strip_non_text_stays_identical_to_plan_weeks():
+    import inspect
+    wf = gbtest.load_weekly_focus()
+    focus = load_focus()
+    for name in ("strip_non_text", "_unclosed_mid_line_openers"):
+        assert inspect.getsource(getattr(focus, name)) == inspect.getsource(getattr(wf, name))
+    for name in ("PARAGRAPH_END_RE",):
+        assert getattr(focus, name).pattern == getattr(wf, name).pattern

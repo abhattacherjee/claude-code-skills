@@ -9,6 +9,7 @@ Known blind spots:
 - Values with quoted spaces, or a single-quoted "$var": the value check sees only the first word.
 - A flag split by a line continuation inside the flag name.
 - Python files: they are not scanned.
+- A quoted flag name, such as '-F' num=1 or "--field" num=1 (Codex X-038, #400).
 """
 import re
 
@@ -61,6 +62,12 @@ def test_field_pattern_self_test():
                  'gh api x -F n="${num}"', "gh api x -F num=12", "gh api x -F 'num=1'"):
         assert not _bad_values(line), line
     for line in ("gh api x -f num=1", "gh api x --raw-field num=1", "gh api x -fnum=1"):
+        assert _keys(line) == [], line
+
+
+def test_quoted_flag_name_is_a_known_blind_spot():
+    # Pins the docstring's X-038 line: if this starts finding keys, update the blind-spot list.
+    for line in ("gh api x '-F' num=1", 'gh api x "--field" num=1'):
         assert _keys(line) == [], line
 
 

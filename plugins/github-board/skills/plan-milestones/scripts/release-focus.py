@@ -96,15 +96,51 @@ def release_history(repo, branch):
 # Copied from plan-week's weekly-focus.py so both read PR bodies the same way;
 # test_release_focus.py checks they stay identical. The signal is a hint, never a refusal.
 #
-# Known limits: a stripped region becomes a space, so "Fixes `#1` #44" marks #44.
-# An unclosed <!-- hides the rest of the body. GitHub does the same when it
-# starts a line. After a mid-line unclosed <!--, GitHub still shows later text.
-# We miss a Closes #N there.
+# Comments, as GitHub renders them (checked with `gh api markdown`, #400): a <!-- that starts
+# a line (up to 3 spaces) hides everything up to the next -->, or to the end. A mid-line <!--
+# is a comment only when --> closes it in the same paragraph; otherwise GitHub shows it as
+# text, and a Closes #N after it counts.
+# Known limits: a stripped region becomes a space, so "Fixes `#1` #44" marks #44. Only a
+# blank line or a line-start <!-- ends a paragraph here; GitHub also ends one at a heading,
+# list item or fence. A <!-- that opens a list item or block quote ("- <!-- x") hides the
+# rest on GitHub but is read as mid-line here.
 CLOSING_RE = re.compile(
     r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[ \t]*:?[ \t]+"
     r"(?:(?:([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+))?#|"
     r"https?://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/issues/)(\d+)\b")
 NON_TEXT_RE = re.compile(r"<!--.*?(?:-->|\Z)|```.*?```|~~~.*?~~~|`[^`\n]*`", re.S)
+PARAGRAPH_END_RE = re.compile(r"\n[ \t\r]*\n|\n(?= {0,3}<!--)")
+
+
+def _unclosed_mid_line_openers(text):
+    """Offsets of each mid-line <!-- that no --> closes within its paragraph. Linear time."""
+    found = []
+    start = 0
+    ends = [m.start() for m in PARAGRAPH_END_RE.finditer(text)] + [len(text)]
+    for end in ends:
+        last_close = text.rfind("-->", start, end)
+        at = text.find("<!--", start, end)
+        while at != -1:
+            before = at
+            while before > start and at - before < 3 and text[before - 1] == " ":
+                before -= 1
+            line_start = before == 0 or text[before - 1] == "\n"
+            if not line_start and at + 4 > last_close:
+                found.append(at)
+            at = text.find("<!--", at + 4, end)
+        start = end
+    return found
+
+
+def strip_non_text(body):
+    """The body with comments and code replaced by a space, as text GitHub would not show."""
+    text = body or ""
+    parts, done = [], 0
+    for at in _unclosed_mid_line_openers(text):
+        # GitHub shows this <!-- as text: break it so NON_TEXT_RE does not hide the rest.
+        parts += [text[done:at], "<!- -"]
+        done = at + 4
+    return NON_TEXT_RE.sub(" ", "".join(parts) + text[done:])
 
 
 def closing_issues(repo, prs):
@@ -120,7 +156,7 @@ def closing_issues(repo, prs):
                 same_repo = ref["url"].casefold() == issue_url.casefold()
             if same_repo:
                 numbers.add(ref["number"])
-        text = NON_TEXT_RE.sub(" ", pr["body"] or "")
+        text = strip_non_text(pr["body"])
         for m in CLOSING_RE.finditer(text):
             owner, name = (m.group(1), m.group(2)) if m.group(2) else (m.group(3), m.group(4))
             if not name or f"{owner}/{name}".casefold() == repo.casefold():
