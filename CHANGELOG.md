@@ -7,6 +7,8 @@ Format: Monorepo-level events only. For per-skill change details, see `plugins/<
 
 ## [Unreleased]
 
+## [4.5.0] - 2026-11-28
+
 ### Added
 
 - **review:deep runs no code from someone else's change before a yes, and every agent declares its tools (#360, #361).** review 1.6.0, context 1.2.0, demo-video 1.1.0, github-board 1.7.0, ui-design 1.1.0, skill-kit 1.3.1. `validate-plugin.sh` now fails an agent without a `tools:` line.
