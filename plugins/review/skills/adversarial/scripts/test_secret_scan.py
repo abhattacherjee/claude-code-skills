@@ -440,6 +440,12 @@ class UnescapeAtTests(Base):
                                        ).returncode, 4)
 
 
+def diff_header(escaped):
+    """A diff entry for one path written C-quoted, as git writes it, with a one-line hunk."""
+    return ('diff --git "a/%s" "b/%s"\nnew file mode 100644\n--- /dev/null\n+++ "b/%s"\n@@ -0,0 +1 @@\n+x\n'
+            % (escaped, escaped, escaped))
+
+
 class ListFilesTests(Base):
     def test_a_spoofed_header_inside_a_hunk_is_not_a_path(self):
         text = ("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,1 +1,3 @@\n ctx\n"
@@ -463,6 +469,13 @@ class ListFilesTests(Base):
         res = self.run_scan("--list-files", self.put(name, text))
         self.assertEqual(res.returncode, 0, res.stderr)
         return res.stdout
+
+    def test_a_newline_path_and_a_backslash_n_path_list_as_different_lines(self):
+        # git quotes both: "x\\nz" is a real newline, "x\\\\nz" is a backslash then n.
+        text = (diff_header("x\\nz") + diff_header("x\\\\nz"))
+        lines = self.list_files("esc.diff", text).splitlines()
+        self.assertEqual(lines, ["x\\nz", "x\\\\nz"])
+        self.assertEqual(len(set(lines)), 2)
 
     def test_a_removed_and_an_added_line_that_look_like_headers_are_not_paths(self):
         # The removed line "-- a/evil" shows as "--- a/evil" next to the added "++ b/evil"

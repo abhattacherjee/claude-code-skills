@@ -21,7 +21,7 @@ This is PR B of `docs/plans/363-364-373-377-review-hardening-2.md` (its Tasks 3 
 - **Exit codes:** `pr_trust.py post` exits 0 = self, 3 = other, 2 = usage. `pr-audit.py` reads only exit 0 as self. `detect-mode.sh` keeps its documented exits; a `--list-files` failure exits 1 after cleanup. Tests.
 - **Date boundaries:** none. No dates are read or compared.
 - **Doc counts:** SKILL.md and README text names no counts. The CHANGELOG lists items, not numbers.
-- **Broken Markdown:** the posted body gets U+200B only outside inline code and fenced blocks. A test round-trips a fenced block and an inline span unchanged. Docs are checked by `test_skill_docs.py` and the validators.
+- **Broken Markdown:** the posted body gets U+200B after `@` everywhere, inline code and fenced blocks included. A test checks that a fenced block and an inline span get it too. Docs are checked by `test_skill_docs.py` and the validators.
 - **Unrelated changes:** only the files listed per task. `cx` reports out-of-scope files; read every one before `cx apply`.
 - **Inputs:** `pr-audit.py post` reads the local record (written by `cmd_record` or `cmd_recheck`, source of truth for `origin`, `status` and events) and GitHub's REST API (source of truth for trust). `detect-mode.sh` reads the diff it fetched. `gemini-review.sh` reads Gemini's stderr and the validator's output. A missing record file already fails in `load_record` (test exists). A stale record (from an earlier run) is posted under the trust computed now, never a stored one.
 
@@ -33,7 +33,7 @@ Delegate: codex — self-contained: `pr_trust.py`, `pr-audit.py`, `audit_record.
 - `pr-audit.py post` runs it once and prints `pr-audit: trust=self` or `pr-audit: trust=other (<reason>)`.
 - With "other": an adversary finding (origin not exactly `claude`) posts only when `status == survivor` and it has a `by: claude`, `kind: verdict`, `verdict: confirm` event. Otherwise no thread, and its summary row shows only id, severity, origin and `withheld: not confirmed by Claude`. Non-Claude event text is replaced with `(adversary text not posted on a PR you did not write)`.
 - `synthesize.py` and `cmd_recheck` set `origin` in code.
-- `redact()` masks encoded runs. `finalize()` writes `@` + U+200B before login-shaped names outside code.
+- `redact()` masks encoded runs. `finalize()` writes `@` + U+200B before login-shaped names everywhere, code included.
 
 ## Task 2 (#377 rest)
 

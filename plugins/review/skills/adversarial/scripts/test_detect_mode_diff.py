@@ -110,6 +110,60 @@ class DeterministicDiffTests(unittest.TestCase):
                 self.assertIn("Could not list changed files", res.stderr)
                 self.assertNotIn("FILES_FILE=", res.stdout)
 
+    def test_a_failed_untracked_path_check_fails_closed_in_local_mode(self):
+        repo = self.hostile_repo()
+        self.stub_gh("exit 1")
+        real_git = shutil.which("git")
+        wrapper = self.bin / "git"
+        # Fails only the call that lists the diff's file names; every other call is the real git.
+        wrapper.write_text('#!/bin/sh\ncase " $* " in\n  *" diff "*" --name-only"*" -z "*) exit 1 ;;\nesac\n'
+                           'exec %s "$@"\n' % shlex.quote(real_git))
+        wrapper.chmod(0o755)
+        res = subprocess.run(["bash", str(DETECT), "--base", "main"], cwd=str(repo), env=self.env(),
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("Could not verify the untracked paths in the diff", res.stderr)
+        self.assertNotIn("DIFF_FILE=", res.stdout)
+        self.assertNotIn("FILES_FILE=", res.stdout)
+
+    def oversized_repo(self):
+        repo = self.hostile_repo()
+        (repo / "big.txt").write_text("".join("line %d\n" % n for n in range(4100)))
+        git(repo, "add", "big.txt")
+        return repo
+
+    def python_wrapper(self):
+        log = self.dir / "python3.log"
+        wrapper = self.bin / "python3"
+        wrapper.write_text('#!/bin/sh\nprintf \'%%s\\n\' "$*" >> %s\nexec %s "$@"\n'
+                           % (shlex.quote(str(log)), shlex.quote(sys.executable)))
+        wrapper.chmod(0o755)
+        return log
+
+    def test_an_oversized_diff_exits_before_the_file_list_is_built(self):
+        repo = self.oversized_repo()
+        self.stub_gh("exit 1")
+        log = self.python_wrapper()
+        res = subprocess.run(["bash", str(DETECT), "--base", "main"], cwd=str(repo), env=self.env(),
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertIn("cap: 4000", res.stderr)
+        self.assertNotIn("FILES_FILE=", res.stdout)
+        self.assertNotIn("--list-files", log.read_text() if log.exists() else "")
+
+    def test_the_file_list_is_built_when_the_cap_is_passed(self):
+        # Positive control for the test above: the wrapper does see a --list-files call.
+        repo = self.oversized_repo()
+        self.stub_gh("exit 1")
+        log = self.python_wrapper()
+        res = subprocess.run(["bash", str(DETECT), "--base", "main", "--force"], cwd=str(repo), env=self.env(),
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("--list-files", log.read_text())
+        vals = dict(line.split("=", 1) for line in res.stdout.splitlines() if "=" in line)
+        self.addCleanup(lambda: [os.path.exists(vals[k]) and os.remove(vals[k]) for k in ("DIFF_FILE", "FILES_FILE")])
+        self.assertIn("big.txt", Path(vals["FILES_FILE"]).read_text().split())
+
     def test_pr_mode_asks_gh_for_no_color(self):
         self.stub_gh('case "$*" in\n'
                      '  *"pr list"*|*"pr view"*) echo 7 ;;\n'

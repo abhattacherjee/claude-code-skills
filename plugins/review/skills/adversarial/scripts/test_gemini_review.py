@@ -715,7 +715,7 @@ class RunnerFailureTests(unittest.TestCase):
 
     def test_cli_errors_redact_keys_before_capping_diagnostics(self):
         for prefix, reason in (("401 ", "authentication error"), ("oops ", "non-zero exit")):
-            with self.subTest(reason=reason):
+            with self.subTest(reason=reason, where="early"):
                 h = GeminiHarness(self, [])
                 h.env.update(GEMINI_STUB_EXIT="1", GEMINI_STUB_STDERR=prefix + FAKE_AWS + " x" * 2000)
                 res = h.run("--diff", h.diff, "--mode", "find")
@@ -725,6 +725,20 @@ class RunnerFailureTests(unittest.TestCase):
                 self.assertIn("[REDACTED:aws-key-id]", message)
                 self.assertTrue(message.endswith("… (truncated)"))
                 self.assertEqual(len(message), 2000)
+            with self.subTest(reason=reason, where="straddles the cap"):
+                # The key starts 10 characters before the 2000-character cap. A diagnostic that
+                # cuts the text first would leave a 10-character piece of the key that no pattern
+                # matches; redacting first masks it whole.
+                h = GeminiHarness(self, [])
+                lead = prefix + "x" * (1990 - len(prefix))
+                h.env.update(GEMINI_STUB_EXIT="1", GEMINI_STUB_STDERR=lead + FAKE_AWS + " x" * 2000)
+                res = h.run("--diff", h.diff, "--mode", "find")
+                self.assertEqual(res.returncode, 3, res.stderr)
+                message = res.stderr.split(reason + ": ")[1].rstrip()
+                self.assertTrue(message.endswith("… (truncated)"))
+                self.assertEqual(len(message), 2000)
+                for n in range(0, len(FAKE_AWS) - 8):
+                    self.assertNotIn(FAKE_AWS[n:n + 9], res.stderr)
 
     def test_redaction_helper_failure_prints_only_fixed_diagnostic(self):
         h = GeminiHarness(self, [])
@@ -737,6 +751,34 @@ class RunnerFailureTests(unittest.TestCase):
         self.assertEqual(res.returncode, 3)
         self.assertIn("Diagnostic unavailable", res.stderr)
         self.assertNotIn(FAKE_AWS, res.stdout + res.stderr)
+
+    def test_the_launchers_stderr_is_redacted(self):
+        h = GeminiHarness(self, [FOUND])
+        script = patched_copy(self, h, [], [("set -eu\n\nSCRIPT_DIR=",
+                                             "set -eu\ncase \"${1:-}\" in --check-lockdown) ;; *) echo 'launcher note %s' >&2 ;; esac\n\nSCRIPT_DIR="
+                                             % FAKE_AWS)])
+        res = self.run_copy(h, script)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("launcher note", res.stderr)
+        self.assertIn("[REDACTED:aws-key-id]", res.stderr)
+        self.assertNotIn(FAKE_AWS, res.stderr)
+
+    def test_a_validator_failure_redacts_keys_in_both_modes(self):
+        cases = (("judge", {"verdicts": "no"}, "'verdicts must be a list'", "--findings"),
+                 ("find", {"findings": "no"}, "'findings must be a list'", None))
+        for mode, reply, old, findings in cases:
+            with self.subTest(mode=mode):
+                h = GeminiHarness(self, [reply])
+                new = old[:-1] + " " + FAKE_AWS + "'"
+                script = patched_copy(self, h, [(old, new)])
+                args = ["--diff", h.diff, "--mode", mode]
+                if findings:
+                    args += [findings, h.findings]
+                res = h.run(*args, script=script)
+                self.assertEqual(res.returncode, 3, res.stderr)
+                self.assertIn("missing required fields", res.stderr)
+                self.assertIn("[REDACTED:aws-key-id]", res.stderr)
+                self.assertNotIn(FAKE_AWS, res.stderr)
 
     def test_a_retry_never_shows_the_first_calls_stderr(self):
         # Call 1 writes stderr and an answer that does not parse; call 2 fails

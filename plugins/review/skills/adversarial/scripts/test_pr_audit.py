@@ -428,6 +428,46 @@ class PostingTrustTests(unittest.TestCase):
         self.assertIn(prior_reply, h.state()["comments"])
         self.assertIn("full reply", h.state()["comments"][-1]["body"])
 
+    def fix_record(self, confirmed):
+        # The shape review:deep writes by hand for phase2-fix: only a resolution event, so the
+        # only proof that Claude confirmed the adversary's finding is the flag.
+        f = finding(events=[ev("resolution", resolution="fixed", sha=SHA2, text="added a cap")])
+        if confirmed:
+            f["claude_confirmed"] = True
+        return record([f], rnd=4, head=SHA2, phase="phase2-fix")
+
+    def test_a_confirmed_fix_record_posts_its_resolution_on_someone_elses_pr(self):
+        h = Harness(self, pr_author="someone-else")
+        res = h.post(self.fix_record(True))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("pr-audit: trust=other (author-differs)", res.stdout.splitlines())
+        self.assertEqual(len(h.posted("thread")), 1)
+        reply, = h.posted("reply")
+        self.assertIn("added a cap", json.dumps(reply))
+        self.assertNotIn("withheld", h.state()["reviews"][0]["body"])
+
+    def test_the_same_fix_record_without_the_flag_is_withheld(self):
+        h = Harness(self, pr_author="someone-else")
+        res = h.post(self.fix_record(False))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(h.posted("thread") + h.posted("reply"), [])
+        self.assertIn("withheld: not confirmed by Claude", h.state()["reviews"][0]["body"])
+        self.assertNotIn("added a cap", json.dumps(h.writes()))
+
+    def test_recheck_from_a_confirmed_fix_record_keeps_the_flag(self):
+        for confirmed in (True, False):
+            with self.subTest(confirmed=confirmed):
+                h = Harness(self)
+                prior = h.write(self.fix_record(confirmed), "round-4.json")
+                checks = h.write({"adversary": "codex", "findings": [],
+                                  "rechecks": [{"id": "X-001", "result": "resolved", "reason": "ok"}]},
+                                 "recheck-codex.json")
+                out = h.dir / "round-5.json"
+                res = h.run("recheck", "--prior", prior, "--rechecks", checks, "--round", 5,
+                            "--head-sha", SHA3, "--out", out)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertIs(json.loads(out.read_text())["findings"][0]["claude_confirmed"], confirmed)
+
     def test_trust_checked_once_before_writes_with_discovered_repo(self):
         h = Harness(self, repo="Org/Project")
         res = h.run("post", "--pr", 23, "--record", h.write(record([finding()])))

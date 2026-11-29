@@ -352,6 +352,13 @@ class DeepReviewDocTests(unittest.TestCase):
         self.assertTrue((DEEP / "SKILL.md").is_file())
         self.assertTrue((DEEP / "references" / "audit-trail.md").is_file())
 
+    def test_audit_trail_tells_the_orchestrator_to_set_claude_confirmed(self):
+        text = norm(self.read("references/audit-trail.md"))
+        self.assertIn('"claude_confirmed": true | false', text)
+        self.assertIn('set `"claude_confirmed": true` in that round\'s record and in every later record', text)
+        self.assertIn("`phase2-fix`", text)
+        self.assertIn("Never set it on a finding Claude did not confirm.", text)
+
     def test_named_adversarial_review_scripts_exist(self):
         text = (self.read("SKILL.md") + self.read("references/audit-trail.md")
                 + self.read("references/untrusted-input.md") + self.read("references/tiered-lane.md"))
@@ -1870,6 +1877,37 @@ class TrustGateDocTests(unittest.TestCase):
         self.assertIn("Commit emails can be forged", n)
         self.assertIn("Review someone else's PR to this repo from a separate worktree", n)
         self.assertIn("4. **Anything the run executes.**", self.untrusted)
+
+
+class InstallHintsArePinnedTests(unittest.TestCase):
+    """Every global npm install hint under plugins/review names an exact version."""
+
+    INSTALL = re.compile(r"npm (?:i|install) -g\s+(\S+)")
+    PINNED = re.compile(r"^@?[^@\s]+@\d+\.\d+\.\d+")
+
+    def hints(self):
+        found = []
+        for path in sorted(PLUGIN.rglob("*")):
+            if (not path.is_file() or "__pycache__" in path.parts
+                    or path.suffix not in (".md", ".sh", ".py", ".json", ".toml")):
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for m in self.INSTALL.finditer(text):
+                found.append((path, m.group(1).strip("`'\"")))
+        return found
+
+    def test_the_walk_finds_install_lines(self):
+        self.assertGreaterEqual(len(self.hints()), 1)
+
+    def test_every_global_npm_install_names_a_version(self):
+        for path, pkg in self.hints():
+            self.assertRegex(pkg, self.PINNED, "%s: unpinned install of %s" % (path, pkg))
+
+    def test_the_pattern_flags_an_unpinned_hint(self):
+        line = "npm" + " i -g @google/gemini-cli"
+        m = self.INSTALL.search(line)
+        self.assertIsNotNone(m)
+        self.assertIsNone(self.PINNED.match(m.group(1)))
 
 
 if __name__ == "__main__":

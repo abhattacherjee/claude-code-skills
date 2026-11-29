@@ -272,11 +272,6 @@ else
   done < "$FILES_FILE"
 fi
 
-if ! python3 -I "$SCRIPT_DIR/secret_scan.py" --list-files "$DIFF_FILE" >"$FILES_FILE"; then
-  rm -f "$DIFF_FILE" "$FILES_FILE"
-  die "Could not list changed files from the diff"
-fi
-
 # ---- large-diff cap ----
 # Use grep -c '' to count lines correctly even when the file lacks a trailing newline
 DIFF_LINES="$(grep -c '' "$DIFF_FILE" || true)"
@@ -284,6 +279,12 @@ if [[ "$DIFF_LINES" -gt 4000 ]] && [[ "$FORCE" == "false" ]]; then
   echo "Warning: diff is $DIFF_LINES lines (cap: 4000). Use --force to proceed anyway." >&2
   rm -f "$DIFF_FILE" "$FILES_FILE"
   exit 2
+fi
+
+# The file list is built after the cap, so an oversized diff never reaches the parser.
+if ! python3 -I "$SCRIPT_DIR/secret_scan.py" --list-files "$DIFF_FILE" >"$FILES_FILE"; then
+  rm -f "$DIFF_FILE" "$FILES_FILE"
+  die "Could not list changed files from the diff"
 fi
 
 # ---- emit output ----

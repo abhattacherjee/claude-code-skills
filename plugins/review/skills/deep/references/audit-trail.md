@@ -51,6 +51,7 @@ Keep these values in your notes for the whole run:
     "severity": "critical | important | minor", "category": "bug",
     "title": "...", "rationale": "...",
     "status": "survivor | rejected | unconfirmed",
+    "claude_confirmed": true | false,
     "events": [ only THIS round's events, in order ]
   }]
 }
@@ -60,6 +61,15 @@ Keep these values in your notes for the whole run:
    `{"by": ..., "kind": "counter", "text": "..."}`,
    `{"by": ..., "kind": "resolution", "resolution": "fixed|pushback|deferred", "sha": "<40 hex, only once committed>", "text": "..."}`,
    `{"by": ..., "kind": "recheck", "result": "resolved|partly|missed", "text": "..."}`.
+
+   `claude_confirmed`: for a finding raised by an adversary (`origin` is `codex` or `gemini`) that
+   Claude confirmed, set `"claude_confirmed": true` in that round's record and in every later
+   record you write by hand for that finding (`phase2-r3`, `phase2-fix`). Claude confirmed it when
+   its R2 verdict was `confirm`, or when it became a survivor in R3 because Claude backed down. On a
+   PR you did not write, a record without the flag withholds the adversary's text, because a
+   `phase2-fix` record holds only resolution events. Everywhere else leave the key out or set it to
+   `false`. Never set it on a finding Claude did not confirm. The `recheck` mode of `pr-audit.py`
+   carries it forward, so do not add it to a re-check record by hand.
 
 3. Post it. In PR mode, unless `NO_POST` is true:
 

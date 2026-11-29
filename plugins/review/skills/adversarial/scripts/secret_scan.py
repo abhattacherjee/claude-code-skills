@@ -89,8 +89,12 @@ def find_secrets(text):
 
 def show(path):
     """A path from the untrusted diff, safe to print on one line: control and other
-    non-printable characters are written as escapes, so a newline cannot forge a hit."""
-    return path if path.isprintable() else path.encode("unicode_escape").decode("ascii")
+    non-printable characters are written as escapes, so a newline cannot forge a hit. A
+    backslash is escaped too, so a real newline (`\\n` once escaped) and a backslash followed
+    by `n` (`\\\\n`) never print the same."""
+    if path.isprintable() and "\\" not in path:
+        return path
+    return path.encode("unicode_escape").decode("ascii")
 HIT_NAME_RE = re.compile(r":\d+ (\S+)(?: \(removed line\))?$")
 HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 QUOTED_HEADER_RE = re.compile(r'^("(?:[^"\\]|\\.)*"|\S+) ("(?:[^"\\]|\\.)*"|\S+)$')

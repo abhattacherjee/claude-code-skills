@@ -182,7 +182,7 @@ that is not usable. Tell the user `ADVERSARY_REASON` in one line.
   `codex-review.sh`. It numbers its ids `G-001…` itself.
   **Interactive Google login is NOT sufficient** — headless calls need an API key.
 - `ADVERSARY=claude-only`: **PROMPT THE USER at runtime** (this skill's chosen policy): offer to
-  (a) set up Codex (install it, then `codex login`) or Gemini (`npm i -g @google/gemini-cli`; add
+  (a) set up Codex (install it, then `codex login`) or Gemini (`npm i -g @google/gemini-cli@0.46.0`; add
   `GEMINI_API_KEY=<key>` to `~/.gemini/.env`), then run the Step 2.0 command again, or (b) proceed
   Claude-only (self-cross-examination: a second independent Claude agent judges the first's
   findings) with a loud banner that cross-model confirmation was skipped. Do not decide silently.
