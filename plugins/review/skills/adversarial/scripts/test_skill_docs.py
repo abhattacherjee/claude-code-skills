@@ -512,12 +512,14 @@ class DeepReviewDocTests(unittest.TestCase):
             self.assertIn("never fall back", part.lower(), start)
 
 
-# A direct gemini call is bounded by run_bounded.py, which kills Gemini's whole
-# process group (#53). perl's alarm killed only the first process, and the Gemini
-# CLI relaunches itself as a child node process that outlived it.
-RUN_BOUNDED_PREFIX = re.compile(
-    r'python3 "<SCRIPTS_DIR>/run_bounded\.py" 540 '
-    r'"<RUN_DIR>/r2-gemini-prompt\.txt" "[^"]+" "[^"]+" "\$MARK" ')
+# The one direct Gemini call goes through gemini-launch.sh, which checks the pinned
+# policy and settings, uses a minimal env and bounds the call with run_bounded.py (#53, #363).
+FALLBACK_LINE = (
+    'set -e; RC=0; MARK="$(mktemp /tmp/deep-gemini-timeout.XXXXXX)"; trap \'rm -f "$MARK"\' EXIT; '
+    '"<SCRIPTS_DIR>/gemini-launch.sh" 540 "<RUN_DIR>/r2-gemini-prompt.txt" "<RUN_DIR>/r2-gemini-raw.json" '
+    '"<RUN_DIR>/r2-gemini-stderr.txt" "$MARK" gemini-2.5-pro '
+    '"Follow the instructions block at the start of this input." || RC=$?; '
+    'echo "exit=$RC marker=$(cat "$MARK")"; exit "$RC"')
 PERL_ALARM = "perl -e 'alarm 540; exec @ARGV' "
 REVIEW_SCRIPT_CALL = re.compile(r'"\$\{CLAUDE_(?:SKILL_DIR|PLUGIN_ROOT)\}[^"]*/(?:codex|gemini)-review\.sh"')
 
@@ -689,8 +691,8 @@ class TimeoutFlagDocTests(unittest.TestCase):
     def test_every_loose_review_command_passes_timeout(self):
         for name, path, _ in self.all_docs():
             for cmd in self.loose_commands(path.read_text(encoding="utf-8").replace("\\\n", " ")):
-                # Skip the self-test, lockdown check, and overview diagram.
-                if "--self-test" in cmd or "--check-lockdown" in cmd or "\u2192" in cmd:
+                # Skip the self-test and overview diagram.
+                if "--self-test" in cmd or "\u2192" in cmd:
                     continue
                 with self.subTest(doc=name, cmd=cmd[:120]):
                     self.assertRegex(cmd, r"--timeout 540\b")
@@ -746,43 +748,30 @@ class UntrustedInputDocTests(unittest.TestCase):
                     self.assertNotRegex(cmd, r'-p\s+"<')
                     if " -p " in cmd:
                         self.assertRegex(cmd, r"\s<\s*\S")
-        # The one direct call takes its prompt file as run_bounded.py's stdin file.
-        runs = [line for line in self.ref.splitlines() if RUN_BOUNDED_PREFIX.search(line)]
-        self.assertEqual(len(runs), 1, runs)
+        # The one direct call takes its prompt file as the launcher's input file.
+        runs = [line for line in self.ref.splitlines() if "gemini-launch.sh" in line and "540" in line]
+        self.assertEqual(runs, [FALLBACK_LINE])
         self.assertNotIn("-p \"<", runs[0])
 
     def test_every_direct_gemini_call_is_bounded(self):
         # #53: a direct gemini call has no wrapper script to time it out, and macOS
-        # has no `timeout`. It runs through run_bounded.py, which kills the group.
+        # has no `timeout`. The launcher runs it through run_bounded.py, which kills the group.
         for name, text in (("deep", self.deep), ("untrusted-input.md", self.ref)):
             with self.subTest(doc=name):
                 self.assertNotIn("perl -e", text)
                 self.assertNotIn("alarm 540", text)
                 self.assertNotRegex(text, r"\b142\b")
-        # Every line that runs gemini with a model (not a mention like `gemini -p`).
-        runs = [line for line in (self.deep + "\n" + self.ref).splitlines()
-                if re.search(r"\bgemini (?:[^;]*? )?-m ", line)]
-        self.assertEqual(len(runs), 1, runs)
-        for cmd in runs:
-            with self.subTest(cmd=cmd):
-                self.assertRegex(cmd, RUN_BOUNDED_PREFIX)
-                setup = cmd[:RUN_BOUNDED_PREFIX.search(cmd).start()]
-                self.assertLess(setup.index('EMPTY_DIR="$(mktemp -d "$HOME/.cache/'), setup.index('cd -P "$EMPTY_DIR"'))
-                self.assertIn('"$MARK" gemini --approval-mode plan --admin-policy "<SCRIPTS_DIR>/gemini-review-policy.toml" ',
-                              cmd)
-                self.assertIn('MARK="$(mktemp ', cmd)
-                self.assertIn('rm -f "$MARK"', cmd)
+                # #363: gemini-launch.sh is the only launch site; no doc starts gemini itself.
+                self.assertNotIn("--approval-mode", text)
+                self.assertNotIn("run_bounded.py\" 540", text)
         ref = norm(self.ref)
         self.assertRegex(ref, r"124[^.]*marker[^.]*timed out")
         self.assertIn("process group", ref)
 
-    def test_the_direct_gemini_fallback_checks_lockdown_and_uses_a_per_run_mcp_name(self):
-        step = section(self.ref, "3. Run this single Bash command", "`run_bounded.py` feeds")
+    def test_the_direct_gemini_fallback_is_the_pinned_launcher_line(self):
+        step = section(self.ref, "3. Run this single Bash command", "The launcher passes")
         lines = fenced_code(step).strip().splitlines()
-        self.assertEqual(len(lines), 1, lines)
-        cmd = lines[0]
-        self.assertTrue(cmd.startswith('set -e; "<SCRIPTS_DIR>/gemini-review.sh" --check-lockdown; '), cmd)
-        self.assertIn('--allowed-mcp-server-names "review-no-mcp-${EMPTY_DIR##*.}" -m ', cmd)
+        self.assertEqual(lines, [FALLBACK_LINE])
 
     def test_the_old_argument_forms_are_gone(self):
         for text in (self.deep, self.ref, self.adv):

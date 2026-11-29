@@ -629,14 +629,15 @@ run_capture GEMINI_PRIOR_OUT GEMINI_PRIOR_EXIT \
   --findings "$FIXTURES_DIR/r1_claude_findings.json"
 assert_exit_code "--prior with judge mode -> exit 2" "2" "$GEMINI_PRIOR_EXIT"
 
-cat >"$STUB_BIN_DIR/gemini" <<'STUB'
+# The launcher runs gemini under env -i, so the stub gets its capture path baked in.
+cat >"$STUB_BIN_DIR/gemini" <<STUB
 #!/usr/bin/env bash
-cat >"$GEMINI_PRIOR_CAPTURE"
+cat >"$TMP_DIR/gemini-prior-prompt"
 printf '{"findings":[],"prior_status":{"G-001":"resolved"}}\n'
 STUB
 chmod +x "$STUB_BIN_DIR/gemini"
 run_capture GEMINI_PRIOR_OUT GEMINI_PRIOR_EXIT \
-  env PATH="$STUB_BIN_DIR:$PATH" GEMINI_PRIOR_CAPTURE="$TMP_DIR/gemini-prior-prompt" \
+  env PATH="$STUB_BIN_DIR:$PATH" \
   bash "$GEMINI_REVIEW" --mode find --prior "$GEMINI_PRIOR_FILE" \
   --diff "$FIXTURES_DIR/r1_claude_findings.json"
 assert_exit_code "--prior with find mode -> exit 0" "0" "$GEMINI_PRIOR_EXIT"

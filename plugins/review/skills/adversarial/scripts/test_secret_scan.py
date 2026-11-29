@@ -406,6 +406,31 @@ class UnescapeAtTests(Base):
                                        ).returncode, 4)
 
 
+class ListFilesTests(Base):
+    def test_a_spoofed_header_inside_a_hunk_is_not_a_path(self):
+        text = ("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,1 +1,3 @@\n ctx\n"
+                "+++ b/evil\n+diff --git a/z b/z\n")
+        res = self.run_scan("--list-files", self.put("spoof.diff", text))
+        self.assertEqual((res.returncode, res.stdout), (0, "x\n"), res.stderr)
+
+    def test_a_quoted_path_is_decoded(self):
+        text = ('diff --git "a/q\\303\\251" "b/q\\303\\251"\n--- "a/q\\303\\251"\n+++ "b/q\\303\\251"\n'
+                "@@ -1 +1 @@\n-a\n+b\n")
+        res = self.run_scan("--list-files", self.put("quoted.diff", text))
+        self.assertEqual((res.returncode, res.stdout), (0, "q\u00e9\n"), res.stderr)
+
+    def test_a_deletion_lists_the_old_path_and_each_file_once(self):
+        text = ("diff --git a/gone b/gone\ndeleted file mode 100644\n--- a/gone\n+++ /dev/null\n"
+                "@@ -1,1 +0,0 @@\n-x\n" + diff("src/new.py", "y = 1"))
+        res = self.run_scan("--list-files", self.put("del.diff", text))
+        self.assertEqual((res.returncode, res.stdout), (0, "gone\nsrc/new.py\n"), res.stderr)
+
+    def test_an_unreadable_input_exits_2(self):
+        res = self.run_scan("--list-files", self.dir / "missing.diff")
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("cannot read", res.stderr)
+
+
 class SharedPatternTests(unittest.TestCase):
     def test_one_pattern_list_shared_with_redaction(self):
         import audit_record

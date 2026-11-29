@@ -7,7 +7,8 @@
 #        gemini-review.sh --check-lockdown
 # Exit codes: 0=ok, 1=error, 2=usage, 3=adversary-unavailable, 4=secret-suspected
 #
-# Each gemini call runs through run_bounded.py in its own process group, with a
+# Each gemini call goes through gemini-launch.sh (the only gemini launch site: a
+# minimal env, Gemini hooks off, the pinned deny-all policy) and run_bounded.py in its own process group, with a
 # time limit: --timeout, else GEMINI_REVIEW_TIMEOUT, else 540 s. A call that runs
 # past it is killed with its whole group, and the script exits 3 without a retry.
 # SIGTERM, SIGINT or SIGHUP to this script stops the runner, which kills gemini's
@@ -39,7 +40,7 @@ DEFAULT_TIMEOUT=540
 TIMEOUT=""
 ID_START=""
 CHECK_LOCKDOWN=false
-REVIEW_POLICY="$SCRIPT_DIR/gemini-review-policy.toml"
+LAUNCHER="$SCRIPT_DIR/gemini-launch.sh"
 
 # A whole number of 1 or more, leading zeros dropped; prints nothing otherwise.
 positive_int() {
@@ -196,84 +197,14 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# The launcher owns the lockdown check, so --check-lockdown and a real call run
+# the same code.
 check_lockdown() {
-  local SYSTEM_POLICIES
-
-  # Gemini splits --admin-policy paths at commas and ignores missing policies.
-  if [[ ! -f "$REVIEW_POLICY" || ! -r "$REVIEW_POLICY" || ! -s "$REVIEW_POLICY" || "$REVIEW_POLICY" == *,* ]]; then
-    echo "gemini-review: cannot load the review policy at $REVIEW_POLICY" >&2
+  if [[ ! -f "$LAUNCHER" ]]; then
+    echo "gemini-review: internal error: $LAUNCHER is missing; reinstall the review plugin. Nothing was sent." >&2
     return 1
   fi
-  if ! python3 -I - "$REVIEW_POLICY" <<'PYEOF'
-import re
-import sys
-
-try:
-    import tomllib
-except ImportError:
-    tomllib = None
-
-
-def read_rules(policy):
-    if tomllib is not None:
-        return tomllib.load(policy).get("rule", [])
-    # Older Python accepts only the simple TOML used by the bundled policy.
-    rules = []
-    for raw in policy:
-        line = raw.decode("utf-8").removesuffix("\r\n").removesuffix("\n")
-        if re.search(r"[\x00-\x08\x0a-\x1f\x7f]", line):
-            raise ValueError("invalid control character")
-        line = line.partition("#")[0].strip(" \t")
-        if not line:
-            continue
-        if line == "[[rule]]":
-            rules.append({})
-            continue
-        key, sep, value = (part.strip(" \t") for part in line.partition("="))
-        if not rules or not sep or not re.fullmatch(r"[A-Za-z0-9_-]+", key) or key in rules[-1]:
-            raise ValueError("invalid rule key")
-        if re.fullmatch(r"""(?:"[^"\\]*"|'[^']*')""", value):
-            rules[-1][key] = value[1:-1]
-        elif re.fullmatch(r"[+-]?(?:0|[1-9](?:_?[0-9])*)", value):
-            rules[-1][key] = int(value)
-        else:
-            raise ValueError("unsupported rule value")
-    return rules
-
-
-try:
-    with open(sys.argv[1], "rb") as policy:
-        rules = read_rules(policy)
-except (OSError, ValueError):
-    sys.exit(1)
-valid_priorities = isinstance(rules, list) and all(
-    isinstance(rule, dict)
-    and type(rule.get("priority")) is int
-    and 0 <= rule["priority"] <= 999
-    for rule in rules
-)
-deny_all = valid_priorities and any(
-    rule.keys() == {"toolName", "decision", "priority"}
-    and rule["toolName"] == "*"
-    and rule["decision"] == "deny"
-    for rule in rules
-)
-sys.exit(0 if deny_all else 1)
-PYEOF
-  then
-    echo "gemini-review: invalid review policy at $REVIEW_POLICY (expected a wildcard deny rule with integer priority)" >&2
-    return 1
-  fi
-  # Gemini ignores --admin-policy when the system policy directory contains TOML.
-  case "$(uname -s)" in
-    Darwin) SYSTEM_POLICIES="/Library/Application Support/GeminiCli/policies" ;;
-    MINGW*|MSYS*|CYGWIN*) SYSTEM_POLICIES="C:/ProgramData/gemini-cli/policies" ;;
-    *) SYSTEM_POLICIES="/etc/gemini-cli/policies" ;;
-  esac
-  if (shopt -s nullglob dotglob; policies=("$SYSTEM_POLICIES"/*.toml); (( ${#policies[@]} > 0 ))); then
-    echo "gemini-review: Gemini's system policies in $SYSTEM_POLICIES prevent loading $REVIEW_POLICY" >&2
-    return 1
-  fi
+  bash "$LAUNCHER" --check-lockdown
 }
 
 if $CHECK_LOCKDOWN; then
@@ -320,6 +251,22 @@ if [[ -z "$DIFF_FILE" ]]; then
   exit 2
 fi
 [[ -f "$DIFF_FILE" ]] || { echo "Error: diff file not found: $DIFF_FILE" >&2; exit 1; }
+
+# A diff that changes Gemini config is reviewed as text only: Gemini starts outside
+# the checkout, so it never loads those files. Say so; never refuse.
+gemini_config_paths=()
+while IFS= read -r changed_path; do
+  case "$changed_path" in
+    .gemini/*|*/.gemini/*|GEMINI.md|*/GEMINI.md) gemini_config_paths+=("$changed_path") ;;
+  esac
+done < <(python3 "$SCRIPT_DIR/secret_scan.py" --list-files "$DIFF_FILE" 2>/dev/null || true)
+if (( ${#gemini_config_paths[@]} > 0 )); then
+  shown=""
+  for changed_path in "${gemini_config_paths[@]:0:5}"; do
+    shown="${shown:+$shown, }$changed_path"
+  done
+  echo "gemini-review: note: this diff changes Gemini config ($shown); Gemini runs outside the checkout, so it does not load them." >&2
+fi
 
 if [[ "$MODE" == "judge" ]]; then
   if [[ -z "$FINDINGS_FILE" ]]; then
@@ -717,10 +664,9 @@ VALIDATE_ERR_FILE="$(mktemp /tmp/adversarial-validate-err.XXXXXX)"
 # only when it kills a call for running too long. It is our own mktemp file, not a
 # name derived from another one, so no other local user can plant it.
 TIMEOUT_MARKER_FILE="$(mktemp /tmp/adversarial-gemini-timeout.XXXXXX)"
-EMPTY_DIR=""
+LAUNCH_ERR_FILE="$(mktemp /tmp/adversarial-gemini-launch-err.XXXXXX)"
 
-trap 'rm -f "$SENT_FINDINGS_FILE" "$SENT_PRIOR_FILE" "$BRIEF_FILE" "$COMBINED_INPUT_FILE" "$RAW_OUTPUT_FILE" "$EXTRACTED_JSON_FILE" "$GEMINI_STDERR_FILE" "$VALIDATE_ERR_FILE" "$TIMEOUT_MARKER_FILE"
-      rm -rf "$EMPTY_DIR"' EXIT
+trap 'rm -f "$SENT_FINDINGS_FILE" "$SENT_PRIOR_FILE" "$BRIEF_FILE" "$COMBINED_INPUT_FILE" "$RAW_OUTPUT_FILE" "$EXTRACTED_JSON_FILE" "$GEMINI_STDERR_FILE" "$VALIDATE_ERR_FILE" "$TIMEOUT_MARKER_FILE" "$LAUNCH_ERR_FILE"' EXIT
 
 # A signal to this script alone (a harness kill sends SIGTERM to one pid) must
 # not leave the runner and gemini running until the time limit. The runner runs
@@ -798,35 +744,26 @@ call_gemini() {
   # first call left in them.
   : > "$TIMEOUT_MARKER_FILE"
   : > "$GEMINI_STDERR_FILE"
+  : > "$LAUNCH_ERR_FILE"
   : > "$RAW_OUTPUT_FILE"
-  # Start each attempt outside the checkout so Gemini cannot load its project settings.
-  # The empty directory sits under $HOME: from a directory outside it (such as /tmp),
-  # Gemini does not load ~/.gemini/.env and fails with no API key (measured on 0.46.0).
-  mkdir -p "$HOME/.cache" || exit 1
-  EMPTY_DIR="$(mktemp -d "$HOME/.cache/adversarial-gemini-cwd.XXXXXX")" || exit 1
-  local empty_path repo_top
-  empty_path="$(cd "$EMPTY_DIR" && pwd -P)" || exit 1
-  EMPTY_DIR="$empty_path"
-  if repo_top="$(git rev-parse --show-toplevel 2>/dev/null)"; then
-    repo_top="$(cd "$repo_top" && pwd -P)" || exit 1
-    if [[ "$EMPTY_DIR/" == "${repo_top%/}/"* ]]; then
-      echo "gemini-review: working directory $EMPTY_DIR is inside the checkout at $repo_top" >&2
-      exit 1
-    fi
-  fi
+  # gemini-launch.sh checks the lockdown again, starts gemini from an empty directory
+  # outside the checkout with a minimal environment, and passes the runner's exit
+  # code and the timeout marker through. It is the one child this script waits on.
   RUNNER_STARTING=1
-  (
-    cd "$EMPTY_DIR" && exec python3 "$SCRIPT_DIR/run_bounded.py" "$TIMEOUT" \
-      "$COMBINED_INPUT_FILE" "$RAW_OUTPUT_FILE" "$GEMINI_STDERR_FILE" "$TIMEOUT_MARKER_FILE" \
-      gemini --approval-mode plan --admin-policy "$REVIEW_POLICY" \
-        --allowed-mcp-server-names "review-no-mcp-${EMPTY_DIR##*.}" \
-        -p "$GEMINI_P_CONSTANT" -o json -m "$MODEL"
-  ) &
+  bash "$LAUNCHER" "$TIMEOUT" "$COMBINED_INPUT_FILE" "$RAW_OUTPUT_FILE" "$GEMINI_STDERR_FILE" \
+    "$TIMEOUT_MARKER_FILE" "$MODEL" "$GEMINI_P_CONSTANT" 2>"$LAUNCH_ERR_FILE" &
   RUNNER_PID=$!
   wait "$RUNNER_PID" || gemini_rc=$?
   PREV_RUNNER_PID="$RUNNER_PID"
   RUNNER_PID=""
   RUNNER_STARTING=0
+  # The launcher's own messages (lockdown refused, directory inside the checkout) go
+  # to LAUNCH_ERR_FILE; gemini's stderr goes to GEMINI_STDERR_FILE. Any launcher
+  # message with exit 1 is a refusal, not "Gemini is down".
+  if [[ -s "$LAUNCH_ERR_FILE" ]]; then
+    cat "$LAUNCH_ERR_FILE" >&2
+    [[ "$gemini_rc" -ne 1 ]] || exit 1
+  fi
   # 125 is the runner's own usage error: an install bug, not Gemini being down.
   if [[ "$gemini_rc" -eq 125 ]]; then
     echo "gemini-review: internal error: run_bounded.py could not run the call (exit 125); nothing was reviewed" >&2
@@ -863,7 +800,6 @@ call_gemini() {
 if ! call_gemini "$FORCE_STRICT"; then
   # Retry with strict prompt (always true on retry)
   echo "Warning: Failed to parse Gemini output, retrying with stricter prompt..." >&2
-  rm -rf "$EMPTY_DIR"
   if ! call_gemini "true"; then
     echo "ADVERSARY_UNAVAILABLE: Could not extract valid JSON from Gemini output after retry" >&2
     exit 3
