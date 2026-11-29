@@ -2095,6 +2095,15 @@ class SignOffEvidenceDocTests(unittest.TestCase):
         self.assertIn("never clears it", t5)
         self.assertIn("(confirm-rate guard fired in T2: <direction> <confirm_rate> over <judged>)", t5)
 
+    def test_a_resolved_recheck_with_no_reason_is_not_a_sign_off(self):
+        t5 = norm(section(self.tiered, "### T5 Re-check and sign-off", "### T6 Fallbacks"))
+        self.assertIn("A `resolved` re-check with no reason is not evidence", t5)
+        self.assertIn("`Not signed off: re-check gave no reasons`", t5)
+        t6 = norm(section(self.tiered, "### T6 Fallbacks", "\n## "))
+        self.assertIn("every re-checked finding resolved with a reason) is a sign-off", t6)
+        step26 = norm(section(self.skill, "### Step 2.6", "## Tiered lane"))
+        self.assertIn("marked `resolved` with no reason (also listed in `pr-audit: no_reason=`)", step26)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -405,8 +405,8 @@ after writing the `phase2-fix` record, note these values and write them into the
      user, and leave the remaining threads open — do not retry with guessed flags.
 4. After a Gemini sweep (step 2), use only this step's judging and cites check, and never repeat from 1.
    Read the `pr-audit: unchecked=<N> (<ids>)` line that `recheck` prints on stderr. Each id in it
-   is a finding Codex gave no re-check for. `recheck` carries it into the record unchanged with no
-   events, so its thread stays open. Count every unchecked finding as not resolved.
+   is a finding Codex gave no re-check for, or marked `resolved` with no reason (also listed in `pr-audit: no_reason=`).
+   `recheck` carries it into the record unchanged with no events, so its thread stays open. Count every unchecked finding as not resolved.
    `partly` or `missed`: set `REVIEWED_SHA` to the value of `FIX_SHA`, then fix again (Step 2.5) — this keeps the
    next fix range to only what changed since *this* re-check, not every earlier fix stacked
    together. Step 2.5 writes a new `phase2-fix` record; set `FIX_K` to its round and `FIX_SHA` to

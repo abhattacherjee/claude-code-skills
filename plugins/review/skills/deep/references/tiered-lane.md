@@ -156,7 +156,9 @@ Codex, run Step 2.6 as written, including its exit-code rules. With Gemini, T6 g
 The re-check is the sign-off:
 
 - Clean means signed off: every finding the adversary can check is `resolved`, `unchecked=0`, and
-  there are no new survivors. The final report names the sign-off model (Codex or Gemini) and the
+  there are no new survivors. A `resolved` re-check with no reason is not evidence: `recheck` counts
+  it as unchecked and lists it in `pr-audit: no_reason=` (#388). Re-check those once more; if the
+  adversary again gives no reason, the first line is `Not signed off: re-check gave no reasons`. The final report names the sign-off model (Codex or Gemini) and the
   `FIX_SHA` it checked.
 - A fired confirm-rate guard goes on the report's first line. Step 2.4's `synthesize.py` appends a
   line to `<RUN_DIR>/guard-log.jsonl` each time a guard fires, and never clears it, so a later T2
@@ -188,7 +190,7 @@ more on the fix range.
   Gemini closes resolved threads for findings with `origin` `gemini` or `claude`, the way a Codex
   re-check closes Codex's and Claude's. It never closes a Codex finding: those threads stay open for
   a person to resolve; list them in the final report. A clean Gemini re-check (no new survivors,
-  every re-checked finding resolved) is a sign-off, and the report names Gemini.
+  every re-checked finding resolved with a reason) is a sign-off, and the report names Gemini.
 - **Codex becomes unavailable during the re-check.** Stop the re-check loop at once, as Step 2.6
   says for any other exit 3, and leave the remaining threads open. Do not retry, and do not switch
   to Gemini mid-loop; the one exception is Step 2.6's own `ADVERSARY_REFUSED:` sweep. Post the
