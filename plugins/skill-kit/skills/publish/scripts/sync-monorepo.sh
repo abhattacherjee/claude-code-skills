@@ -362,9 +362,9 @@ copy_build_into() {
     cp "$dst/README.md" "$preserved"
   fi
   mkdir -p "$dst"
-  # --delete-excluded also removes excluded files (secrets) an older copy left.
+  # purge_excluded also removes excluded files (secrets) an older copy left.
   # The README is not excluded and is restored from the copy kept above.
-  rsync -a --delete --delete-excluded "${PUBLISH_EXCLUDES[@]}" "$PLUGIN_BUILD/" "$dst/" || { rm -f "$preserved"; return 1; }
+  { rsync -a --delete "${PUBLISH_EXCLUDES[@]}" "$PLUGIN_BUILD/" "$dst/" && purge_excluded "$dst"; } || { rm -f "$preserved"; return 1; }
   # Restore preserved README (overwrite auto-generated template)
   if [[ -n "$preserved" ]]; then
     cp "$preserved" "$dst/README.md"
@@ -1843,9 +1843,10 @@ if [[ -x "$PREPARE_SCRIPT" ]]; then
             fi
 
             mkdir -p "$_PLUGIN_DST"
-            # --delete-excluded also removes excluded files (secrets) an older
+            # purge_excluded also removes excluded files (secrets) an older
             # copy left. The README is restored from the copy kept above.
-            rsync -a --delete --delete-excluded "${PUBLISH_EXCLUDES[@]}" "$_BUILD_DIR/" "$_PLUGIN_DST/"
+            rsync -a --delete "${PUBLISH_EXCLUDES[@]}" "$_BUILD_DIR/" "$_PLUGIN_DST/"
+            purge_excluded "$_PLUGIN_DST"
 
             # Restore preserved README
             _PRESERVED_MSG=""
@@ -1969,7 +1970,7 @@ publish_dirs_differ() {
 publish_section_differs() {
   local plugin_dir="$1" source_dir="$2" left
   if [[ -d "$plugin_dir" && -d "$source_dir" ]]; then
-    if left=$(find "$plugin_dir" \( -name '.env*' -o -name '*.pem' -o -name '*.key' \) -print -quit) \
+    if left=$(find "$plugin_dir" \( -iname '.env*' -o -iname '*.pem' -o -iname '*.key' \) -print -quit) \
         && [[ -n "$left" ]]; then
       return 0
     fi
@@ -1985,6 +1986,17 @@ if [[ -d "$MONOREPO_DIR/plugins" ]]; then
     [[ ! -d "$_PLUGIN_DIR" ]] && continue
     _PLUGIN_NAME=$(basename "$_PLUGIN_DIR")
     _PLUGIN_DRIFTED=false
+
+    # Excluded secret-like files at the plugin root (left by an older release)
+    # are removed on every sync, even when nothing else changed.
+    while IFS= read -r -d '' _STALE; do
+      if $DRY_RUN; then
+        echo "  WOULD REMOVE  plugins/$_PLUGIN_NAME/${_STALE##*/}"
+      else
+        rm -f -- "$_STALE"
+        echo "  REMOVED  plugins/$_PLUGIN_NAME/${_STALE##*/} (excluded secret-like file)"
+      fi
+    done < <(find "$_PLUGIN_DIR" -maxdepth 1 ! -type d \( -iname '.env*' -o -iname '*.pem' -o -iname '*.key' \) -print0)
 
     # Every copy below resolves its source through the same local-first
     # skill_source_dir() the main loop refused, so without this the resync

@@ -1425,6 +1425,8 @@ check_refused_source() {
         secret-env) printf 'Fixture entry.\n' > "$pack/.env.local"; source=.env.local ;;
         secret-pem) printf 'Fixture entry.\n' > "$pack/entry.pem"; source=entry.pem ;;
         secret-key) printf '%s\n' '---' 'tools: Read' '---' 'Fixture entry.' > "$pack/entry.key"; source=entry.key ;;
+        secret-env-upper) printf 'Fixture entry.\n' > "$pack/.ENV"; source=.ENV ;;
+        secret-pem-upper) printf '%s\n' '---' 'tools: Read' '---' 'Fixture entry.' > "$pack/x.PEM"; source=x.PEM ;;
         secret-env-agent) printf '%s\n' '---' 'tools: Read' '---' 'Fixture entry.' > "$pack/.env"; source=.env ;;
         git-dir|git-alias)
             mkdir -p "$pack/.git"
@@ -1434,7 +1436,7 @@ check_refused_source() {
                 source=".Git/entry.md"
                 if [[ ! -f "$pack/$source" ]]; then
                     # A case-sensitive volume cannot reach the Git directory through .Git.
-                    echo "SKIP: git-alias $field on this case-sensitive volume" | tee "$SCRATCH_DIR/git-alias.skip"
+                    echo "SKIP: git-alias $field on this case-sensitive volume" | tee "$SCRATCH_DIR/$kind.skip"
                     return 0
                 fi
             fi ;;
@@ -1469,6 +1471,7 @@ check_refused_source() {
             assert_eq "$entry $mode preserves all fixture files for $kind" "$before" "$(tree_digest "$root")"
         done
     done
+    echo ran > "$SCRATCH_DIR/refused-$kind.ran"
 }
 check_refused_source skill skills "outside the allowed roots"
 check_refused_source command commands "outside the allowed roots"
@@ -1478,6 +1481,14 @@ check_refused_source linked-file agents "outside the allowed roots"
 check_refused_source linked-dir skills "outside the allowed roots"
 check_refused_source git-dir commands "in a .git directory"
 check_refused_source git-alias commands "in a .git directory on a case-insensitive volume"
+for kind396 in git-dir git-alias; do
+    if [[ -f "$SCRATCH_DIR/refused-$kind396.ran" ]] || [[ -f "$SCRATCH_DIR/$kind396.skip" ]]; then
+        echo "PASS: the $kind396 check ran or reported a skip"
+    else
+        echo "FAIL: the $kind396 check neither ran nor reported a skip"
+        FAIL_COUNT=$((FAIL_COUNT + 1))
+    fi
+done
 
 check_refused_source command-file commands "symlinks" "refusing to copy a symlink"
 check_refused_source agent-file agents "symlinks" "refusing to copy a symlink"
@@ -8436,7 +8447,19 @@ run_sync "$rf396/x1/skills" "$rf396/x1/repo" "$SCRATCH_DIR/rf.out" "$SCRATCH_DIR
 assert_eq "X-001 a sync with only a planted plugin secret succeeds" 0 "$rc396"
 assert_eq "X-001 a planted plugin secret counts as drift and is removed" absent \
     "$([[ -e "$x1_plugin/skills/seed-skill/scripts/.env.only" ]] && echo present || echo absent)"
-# A full plugin rebuild (the skill's SKILL.md changed) also clears the plugin root.
+# A normal sync with nothing else changed still clears a stale secret at the plugin root.
+touch "$x1_plugin/.env.stale" "$x1_plugin/stale.KEY"
+rc396=0
+run_sync "$rf396/x1/skills" "$rf396/x1/repo" "$SCRATCH_DIR/rf.out" "$SCRATCH_DIR/rf.err" || rc396=$?
+assert_eq "X-001 a normal sync with a stale root secret succeeds" 0 "$rc396"
+assert_eq "X-001 a normal sync removes stale secret-like files from the plugin root" "" \
+    "$(find "$x1_plugin" -maxdepth 1 \( -iname '.env*' -o -iname '*.pem' -o -iname '*.key' \) -print)"
+assert_contains "X-001 the root cleanup keeps the hand-written README" "Hand-written README line." "$(cat "$x1_plugin/README.md")"
+# A full plugin rebuild (the skill's SKILL.md changed) also clears the plugin root,
+# and keeps .git, .claude and .DS_Store in the destination.
+mkdir -p "$x1_plugin/.git" "$x1_plugin/.claude"
+printf 'ref\n' > "$x1_plugin/.git/HEAD"
+touch "$x1_plugin/.claude/keepme" "$x1_plugin/.DS_Store"
 touch "$x1_plugin/.env.root" "$x1_plugin/root.pem"
 printf '\nAn added line.\n' >> "$x1_skill/SKILL.md"
 rc396=0
@@ -8445,6 +8468,20 @@ assert_eq "X-001 a full rebuild with planted root secrets succeeds" 0 "$rc396"
 assert_eq "X-001 a full rebuild removes excluded files from the plugin root" "" \
     "$(find "$x1_plugin" -maxdepth 1 \( -name '.env*' -o -name '*.pem' \) -print)"
 assert_contains "X-001 the hand-written plugin README survives a full rebuild" "Hand-written README line." "$(cat "$x1_plugin/README.md")"
+assert_file_exists "protect: a destination .git/HEAD survives a rebuild" "$x1_plugin/.git/HEAD"
+assert_file_exists "protect: a destination .claude file survives a rebuild" "$x1_plugin/.claude/keepme"
+assert_file_exists "protect: a destination .DS_Store survives a rebuild" "$x1_plugin/.DS_Store"
+protect396="$rf396/protect"
+mkdir -p "$protect396/src" "$protect396/dst/.git" "$protect396/dst/.claude" "$protect396/dst/__pycache__"
+printf 'new\n' > "$protect396/src/keep"
+printf 'ref\n' > "$protect396/dst/.git/HEAD"
+touch "$protect396/dst/.claude/x" "$protect396/dst/.DS_Store" "$protect396/dst/.env.old" "$protect396/dst/.ENV" "$protect396/dst/__pycache__/f" "$protect396/dst/stale.pyc"
+( source "$rf396_lib"; DRY_RUN=false; copy_dir "$protect396/src" "$protect396/dst" fixture/ ) >/dev/null
+assert_file_exists "protect: copy_dir keeps a destination .git/HEAD" "$protect396/dst/.git/HEAD"
+assert_file_exists "protect: copy_dir keeps a destination .claude file" "$protect396/dst/.claude/x"
+assert_file_exists "protect: copy_dir keeps a destination .DS_Store" "$protect396/dst/.DS_Store"
+assert_eq "protect: copy_dir still purges secret-like and cache files" "" \
+    "$(find "$protect396/dst" \( -iname '.env*' -o -name '__pycache__' -o -name '*.pyc' \) -print)"
 
 # X-007: adding or removing the references directory resyncs the plugin.
 mkdir -p "$rf396/x7/skills" "$rf396/x7/repo"
@@ -8484,6 +8521,9 @@ mkdir -p "$x6_skill/scripts/node_modules/.bin" "$x6_skill/scripts/__pycache__"
 printf 'one\n' > "$x6_skill/scripts/keep"
 ln -s ../keep "$x6_skill/scripts/node_modules/.bin/tool"
 ln -s ../keep "$x6_skill/scripts/__pycache__/link"
+mkdir -p "$x6_skill/scripts/.env.local" "$x6_skill/scripts/vendor.pem"
+ln -s ../keep "$x6_skill/scripts/.env.local/link"
+ln -s ../keep "$x6_skill/scripts/vendor.pem/link"
 rc396=0
 run_sync "$rf396/x6/skills" "$rf396/x6/repo" "$SCRATCH_DIR/rf.out" "$SCRATCH_DIR/rf.err" || rc396=$?
 assert_eq "X-006 sync accepts links inside excluded directories" 0 "$rc396"
@@ -8508,6 +8548,8 @@ check_refused_source secret-env commands "a secret-like filename" "refusing a se
 check_refused_source secret-pem commands "a secret-like filename" "refusing a secret-like filename"
 check_refused_source secret-key agents "a secret-like filename" "refusing a secret-like filename"
 check_refused_source secret-env-agent agents "a secret-like filename" "refusing a secret-like filename"
+check_refused_source secret-env-upper commands "an upper-case secret-like filename" "refusing a secret-like filename"
+check_refused_source secret-pem-upper agents "an upper-case secret-like filename" "refusing a secret-like filename"
 
 # C-006: the .Git alias case reports a skip when the volume is case-sensitive.
 mkdir -p "$rf396/case"
@@ -8543,7 +8585,8 @@ printf '%s\n' "$sk_token" > "$rf_scan/sk.txt"
 printf '%s\n' 'harmless text' > "$rf_scan/clean.txt"
 git -C "$rf_scan" add -A
 rf_hits=$(cd "$rf_scan" && source "$rf396_lib" && staged_secret_hits) || rf_hits="scan failed"
-assert_contains "C-007 a content hit in a path with a space, quote and accent names the path" 'we ird\"' "$rf_hits"
+assert_line_present "C-007 a content hit in a path with a space, quote and accent names the full path" \
+    '"we ird\"\303\251.md" (secret content)' "$rf_hits"
 assert_contains "C-007 the quoted path is reported with its finding" "(secret content)" "$(grep 'we ird' <<< "$rf_hits")"
 assert_contains "C-007 a content hit in a path with a newline is found" 'line\nbreak.md" (secret content)' "$rf_hits"
 assert_contains "C-007 a GitHub token is found" "gh.txt (secret content)" "$rf_hits"

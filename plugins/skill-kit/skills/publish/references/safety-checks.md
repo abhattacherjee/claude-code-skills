@@ -24,7 +24,7 @@ If a source does not exist, `prepare-plugin.sh` stops before it clears the outpu
 
 ## Excluded files
 
-Every build and sync leaves out `.git`, `.claude`, `.DS_Store`, `.env*`, `*.pem`, `*.key`, `__pycache__`, `*.pyc` and `node_modules`. One list in `_lib.sh` (`PUBLISH_EXCLUDES`) serves every copy, and the drift check ignores the same files. A resync also removes such files an older release left in a destination. A command or agent source file with a `.env*`, `*.pem` or `*.key` name is refused with exit 1 before anything is written. Symlinks inside the excluded directories are not copied and do not block a run.
+Every build and sync leaves out `.git`, `.claude`, `.DS_Store`, `.env*`, `*.pem`, `*.key`, `__pycache__`, `*.pyc` and `node_modules`. One list in `_lib.sh` (`PUBLISH_EXCLUDES`) serves every copy, and the drift check ignores the same files. Every sync removes such files an older release left in a destination (`.git`, `.claude` and `.DS_Store` there are kept). A command or agent source file with a `.env*`, `*.pem` or `*.key` name, in any letter case, is refused with exit 1 before anything is written. Symlinks inside the excluded directories are not copied and do not block a run.
 
 ## Names
 

@@ -607,9 +607,20 @@ render_individual_contributing() {
 # Both rsync and recursive diff accept these basename patterns.
 PUBLISH_EXCLUDES=(
   --exclude='.git' --exclude='.claude' --exclude='.DS_Store'
-  --exclude='.env*' --exclude='*.pem' --exclude='*.key'
+  --exclude='.[eE][nN][vV]*' --exclude='*.[pP][eE][mM]' --exclude='*.[kK][eE][yY]'
   --exclude='__pycache__' --exclude='*.pyc' --exclude='node_modules'
 )
+
+# rsync --delete keeps excluded files in a destination, so a secret an older
+# release copied would survive. --delete-excluded would also remove .git,
+# .claude and .DS_Store, and macOS openrsync ignores protect filters. So
+# purge_excluded removes the secret-like and cache names after the copy and
+# leaves .git, .claude and .DS_Store alone.
+purge_excluded() {
+  find "$1" -mindepth 1 \( -name .git -o -name .claude \) -prune -o \
+    \( -iname '.env*' -o -iname '*.pem' -o -iname '*.key' -o -name __pycache__ \
+       -o -name '*.pyc' -o -name node_modules \) -prune -exec rm -rf {} +
+}
 
 # Count regular files with the same filters as the copy.
 publish_file_count() (
@@ -618,9 +629,12 @@ publish_file_count() (
 )
 
 # True when a file name matches the secret-like patterns in PUBLISH_EXCLUDES
-# (.env*, *.pem, *.key). Keep this in step with that list.
+# (.env*, *.pem, *.key), in any letter case: the default macOS volume treats
+# .ENV and .env as one file. Keep this in step with that list.
 secret_like_name() {
-  case "${1##*/}" in
+  local name
+  name=$(printf '%s' "${1##*/}" | tr '[:upper:]' '[:lower:]')
+  case "$name" in
     .env*|*.pem|*.key) return 0 ;;
   esac
   return 1
@@ -630,10 +644,11 @@ secret_like_name() {
 # Skip the directories PUBLISH_EXCLUDES leaves out, since they are not copied,
 # but check every other entry, including dangling links.
 check_copy_links() {
-  local label="$1" src="$2" kind="$3" link
+  local label="$1" src="$2" kind="$3" link ex prune=()
+  # Prune every excluded name (from PUBLISH_EXCLUDES): those are not copied.
+  for ex in "${PUBLISH_EXCLUDES[@]}"; do prune+=(-o -name "${ex#--exclude=}"); done
   if [[ "$kind" == directory && -d "$src" ]]; then
-    if ! link=$(find "$src/" -mindepth 1 \( -type d \( -name .git -o -name .claude \
-        -o -name node_modules -o -name __pycache__ \) \) -prune -o -type l -print -quit); then
+    if ! link=$(find "$src/" -mindepth 1 -type d \( -false "${prune[@]}" \) -prune -o -type l -print -quit); then
       printf '%s: could not scan the source directory\n' "$label"
       return 1
     fi
@@ -728,8 +743,9 @@ copy_dir() {
     echo "  WOULD COPY    $label ($count files)"
   else
     mkdir -p "$dst"
-    # --delete-excluded also removes excluded files an older copy left behind.
-    rsync -a --delete --delete-excluded "${PUBLISH_EXCLUDES[@]}" "$src/" "$dst/"
+    rsync -a --delete "${PUBLISH_EXCLUDES[@]}" "$src/" "$dst/"
+    # Also remove excluded files an older copy left behind.
+    purge_excluded "$dst"
     echo "  SYNCED  $label"
   fi
 }

@@ -449,24 +449,39 @@ rm -rf "$INSTALL_DST"
 mkdir -p "$INSTALL_DST"
 printf 'Other plugin skill\n' > "$INSTALL_DST/SKILL.md"
 printf 'other-plugin\n' > "$INSTALL_DST/.installed-by"
+printf 'Old other file\n' > "$INSTALL_DST/other-only.txt"
 run_in "$PROJ" "$INSTALLER" --force "$INSTALL_FIXTURE"
 check "forced install replaces a skill owned by another plugin" 0 'INSTALLED  skills/tiny/'
+if cmp -s "$INSTALL_FIXTURE/skills/tiny/SKILL.md" "$INSTALL_DST/SKILL.md" && [[ ! -e "$INSTALL_DST/other-only.txt" ]]; then
+  ok "forced install replaces the other plugin's files"
+else
+  bad "forced install replaces the other plugin's files" "old content or file still present"
+fi
 [[ "$(cat "$INSTALL_DST/.installed-by")" == tiny-plugin ]] \
   && ok "the receipt names the new owner" || bad "the receipt names the new owner" "$(cat "$INSTALL_DST/.installed-by")"
 
 # A read-only source directory (mode 0555) must not stop the receipt being written.
 rm -rf "$INSTALL_DST"
-chmod 555 "$INSTALL_FIXTURE/skills/tiny"
+mkdir -p "$INSTALL_FIXTURE/skills/tiny/nested/deeper"
+printf 'Nested file\n' > "$INSTALL_FIXTURE/skills/tiny/nested/deeper/file.txt"
+chmod 555 "$INSTALL_FIXTURE/skills/tiny/nested/deeper" "$INSTALL_FIXTURE/skills/tiny/nested" "$INSTALL_FIXTURE/skills/tiny"
 run_in "$PROJ" "$INSTALLER" "$INSTALL_FIXTURE"
 check "install copes with a read-only source skill directory" 0 'INSTALLED  skills/tiny/'
 [[ "$(cat "$INSTALL_DST/.installed-by" 2>/dev/null)" == tiny-plugin ]] \
   && ok "a read-only source skill still gets its receipt" || bad "a read-only source skill still gets its receipt" "receipt missing"
+if touch "$INSTALL_DST/nested/deeper/probe" "$INSTALL_DST/nested/probe"; then
+  ok "nested directories of a read-only source are writable in the copy"
+else
+  bad "nested directories of a read-only source are writable in the copy" "a nested directory is still read-only"
+fi
+rm -f "$INSTALL_DST/nested/deeper/probe" "$INSTALL_DST/nested/probe"
 run_in "$PROJ" "$INSTALLER" "$INSTALL_FIXTURE"
 check "reinstall over a read-only copy works" 0 'INSTALLED  skills/tiny/'
 run_in "$PROJ" "$INSTALLER" --uninstall "$INSTALL_FIXTURE"
 check "uninstall removes a read-only copy" 0 'REMOVED  skills/tiny/'
 [[ ! -e "$INSTALL_DST" ]] && ok "the read-only copy is gone" || bad "the read-only copy is gone" "directory still exists"
-chmod 755 "$INSTALL_FIXTURE/skills/tiny"
+chmod -R u+w "$INSTALL_FIXTURE/skills/tiny"
+rm -rf "$INSTALL_FIXTURE/skills/tiny/nested"
 
 echo "bad input and --help, one case per publish script"
 run_in "$PROJ" "$PUBLISH/prepare-plugin.sh" "$TMP/no-such-manifest.json"
