@@ -9,15 +9,17 @@ Known blind spots:
 - Values with quoted spaces, or a single-quoted "$var": the value check sees only the first word.
 - A flag split by a line continuation inside the flag name.
 - Python files: they are not scanned.
-- A quoted flag name, such as '-F' num=1 or "--field" num=1 (Codex X-038, #400).
+
+A quoted flag name, such as '-F' num=1 or "--field" num=1, is matched (#400).
 """
 import re
 
 from gbtest import PLUGIN, SKILLS_DIR
 
-# -F key=v, -Fkey=v, -F'key=v', -F "key=v", --field key=v, --field=key=v
+# -F key=v, -Fkey=v, -F'key=v', -F "key=v", --field key=v, --field=key=v, and a quoted
+# flag name: '-F' key=v, "--field" key=v
 FIELD_RE = re.compile(
-    r"""(?<![\w-])(?:-F|--field)(?:=|\s*)\s*["']?([^\s="'=]+)=([^\s)|;&]*)""")
+    r"""(?<![\w-])["']?(?:-F|--field)["']?(?:=|\s*)\s*["']?([^\s="'=]+)=([^\s)|;&]*)""")
 ALLOWED = {"num", "number", "p", "milestone"}
 # A value is all digits or one shell variable expansion, quoted or not.
 VALUE_RE = re.compile(r"""^["']?(?:\d+|\$\w+|\$\{\w+\})["']?$""")
@@ -65,10 +67,14 @@ def test_field_pattern_self_test():
         assert _keys(line) == [], line
 
 
-def test_quoted_flag_name_is_a_known_blind_spot():
-    # Pins the docstring's X-038 line: if this starts finding keys, update the blind-spot list.
-    for line in ("gh api x '-F' num=1", 'gh api x "--field" num=1'):
-        assert _keys(line) == [], line
+def test_a_quoted_flag_name_is_matched():
+    for line in ("gh api x '-F' num=1", 'gh api x "-F" num=1', "gh api x '--field' num=1",
+                 'gh api x "--field" num=1'):
+        assert _keys(line) == ["num"], line
+    assert _keys("gh api x '-F' num=1") == ["num"]
+    assert _bad_values("gh api x '-F' num=true"), "a bad value after a quoted flag must be found"
+    assert _bad_values('gh api x "--field" milestone=@x')
+    assert not _bad_values("gh api x '-F' num=12")
 
 
 def test_typed_fields_use_only_numeric_keys():

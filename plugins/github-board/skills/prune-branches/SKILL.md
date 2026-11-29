@@ -27,13 +27,13 @@ Git Flow workflows and Dependabot generate many branches. After squash-merges, h
 
 Always show the user the `=== Plan ===` lines and get a yes before step 2. Never use a token unless the user has seen the plan it belongs to. If step 2 exits 4, show the new plan and ask again.
 
-The repo is always origin's: the script asks gh about origin's URL (`gh repo view <origin url>`, with any `user[:password]@` removed) and passes `--repo <its url>` to every `gh pr` and `gh issue` call. gh's default repo (`gh repo set-default`, `GH_REPO`) is never used, so in a fork whose default is upstream, an upstream PR does not count. If gh cannot read origin as a GitHub repo (a local path, an SSH host alias such as `git@work:owner/repo.git`), the run exits 1 before the audit; use a `github.com` URL for origin. If a push URL resolves to a different repo than the fetch URL, `--delete` exits 2 before any write (`Refusing to delete: origin pushes to a different repo than it fetches from.`), and the dry run warns.
+The repo is always origin's: the script asks gh about origin's URL (`gh repo view <origin url>`, with any `user[:password]@` removed) and passes `--repo <its url>` to every `gh pr` and `gh issue` call. gh's default repo (`gh repo set-default`, `GH_REPO`) is never used, so in a fork whose default is upstream, an upstream PR does not count. Origin must be a remote URL (https, ssh or `user@host:owner/repo`), never a local path or a `file://` URL: gh would read a relative path such as `octo/app` as a GitHub slug, while git reads it as a directory. If origin is a local path, or gh cannot read it as a GitHub repo (an SSH host alias such as `git@work:owner/repo.git`), the run exits 1 before the audit and before any gh call; use a `github.com` URL for origin. Each push URL is held to the same rules, and gh's repo url (host included) must equal origin's. If a push URL is a local path, resolves to a different repo or host than the fetch URL, or gh cannot read it, `--delete` exits 2 before any write (`Refusing to delete: origin pushes to a different repo than it fetches from.`), and the dry run warns.
 
 The dry run prints the audit, then `=== Plan ===`. The first plan line is `repo <owner/name>`. Next come one `push <url>` line per push URL, as git resolves it (`git remote get-url --push --all origin`, so `insteadOf`, `pushInsteadOf` and an empty `pushurl` reset count), with any `user[:password]@` part removed. The token also hashes the repo's `gh repo view` url and the raw push URLs, which are never printed, so a token only works for the repo and push URLs it was made for. If the repo url lookup or the push URL lookup fails, the run exits 1 before the plan. `--delete` needs one push URL: with more than one it exits 2 (`Refusing to delete: origin has more than one push URL.`) before any write, and the dry run warns. One sorted line per action follows. The line formats are `push <url>`, `local <branch> <sha>`, `remote <branch> <sha>`, `close <pr> superseded-by <newer>`, and `close <pr> tracked`. The last line is `Plan token: <token>`. Step 2 rebuilds the plan and applies it only if the token matches. A missing or different token prints the plan and changes no branch, PR or issue.
 
 - `0` OK.
-- `1` Not a git repo, `gh` or `jq` is missing, or the run could not read origin's URL, its GitHub repo or its push URLs; nothing was changed.
-- `2` Usage error (an argument is unknown or `--confirm` has no value), or `--delete` with more than one push URL or with a push URL for another repo.
+- `1` Not a git repo, `gh` or `jq` is missing, or the run could not read origin's URL, its GitHub repo or its push URLs, or origin is a local path rather than a remote URL; nothing was changed.
+- `2` Usage error (an argument is unknown or `--confirm` has no value), or `--delete` with more than one push URL, or with a push URL that resolves to another repo or host or that gh cannot read.
 - `3` A lookup failed. The affected branches were left alone. With `--delete`, the run still applies the planned actions and leaves the UNKNOWN branches alone.
 - `4` No token was provided or the plan changed.
 - `5` At least one planned action was not applied: a remote delete was refused or the branch moved, a PR close failed, or a local delete was skipped (for example the branch changed, is checked out in a worktree, or was not verified merged). A branch that is already gone is not a skip. 5 wins over 3.
@@ -73,6 +73,7 @@ Because the branches were squash-merged, `git merge-base --is-ancestor origin/<b
 
 ```bash
 (
+  set -o pipefail
   export GIT_NO_REPLACE_OBJECTS=1
   git fetch --prune origin '+refs/heads/*:refs/remotes/origin/*' || { printf '%s\n' 'UNKNOWN (fetch failed)'; exit 1; }
   branches=$(git for-each-ref --format='%(refname:strip=3)' \
@@ -80,8 +81,19 @@ Because the branches were squash-merged, `git merge-base --is-ancestor origin/<b
     'refs/remotes/origin/hotfix/') || { printf '%s\n' 'UNKNOWN (branch lookup failed)'; exit 1; }
   # Ask about origin's repo, not gh's default (an upstream in a fork).
   # Drop any user[:password]@ first: argv shows in ps.
-  origin_url=$(git remote get-url origin | sed -E 's,^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@,\1,') \
+  origin_url=$(git remote get-url origin | sed -E 's,^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@,\1,; s,^([^/@:]+):[^/@]*@,\1@,') \
     || { printf '%s\n' 'UNKNOWN (origin lookup failed)'; exit 1; }
+  [[ -n "$origin_url" ]] || { printf '%s\n' 'UNKNOWN (origin lookup failed)'; exit 1; }
+  # gh reads a bare owner/name as a GitHub slug, git reads it as a local path: only a remote URL
+  # (scheme://, not file; or scp-style host:path with no / before the first :) goes to gh.
+  host_part=${origin_url%%:*}
+  case "$origin_url" in
+    [Ff][Ii][Ll][Ee]://*) remote=no ;;
+    [A-Za-z]*://*) remote=yes ;;
+    *) if [[ "$origin_url" == *:* && -n "$host_part" && "$host_part" != */* && "${origin_url#*:}" != :* ]]; then
+         remote=yes; else remote=no; fi ;;
+  esac
+  [[ "$remote" == yes ]] || { printf '%s\n' 'UNKNOWN (origin is a local path, not a remote URL)'; exit 1; }
   repo_url=$(gh repo view "$origin_url" --json url -q .url 2>/dev/null)
   [[ -n "$repo_url" ]] || { printf '%s\n' 'UNKNOWN (origin is not a GitHub repo gh can read)'; exit 1; }
 

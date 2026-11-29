@@ -529,13 +529,27 @@ def test_milestone_report_empty_issue_read_is_an_error(tmp_path):
 # What GitHub shows, measured with `gh api markdown -f mode=gfm` on 2026-11-29 (#400). A `<!--`
 # that starts a line (up to 3 spaces) opens an HTML block that hides everything up to the line
 # with `-->`, or to the end. A mid-line `<!--` is a comment only if `-->` closes it within its
-# paragraph; otherwise GitHub shows it as text, and the text after it.
+# paragraph; otherwise GitHub shows it as text, and the text after it. Block quote and list
+# markers before a `<!--` do not make it mid-line ("> <!-- x" hides the rest). Indented code
+# (a tab, or 4 spaces) is never stripped.
 @pytest.mark.parametrize("body, expected", [
     ("Text <!-- mid\nCloses #5", {5}),
     ("<!-- start\nCloses #5", set()),
     ("   <!-- indented\nCloses #5", set()),
     ("- item <!-- x\nCloses #5", {5}),
     ("\t<!-- tab\nCloses #5", {5}),
+    ("    <!-- four spaces\nCloses #5", {5}),
+    ("> <!-- hidden\n> Closes #5", set()),
+    (">> <!-- x\n>> Closes #5", set()),
+    ("- <!-- x\nCloses #5", set()),
+    ("1. <!-- x\nCloses #5", set()),
+    ("10) <!-- x\nCloses #5", set()),
+    ("  - > <!-- x\nCloses #5", set()),
+    ("> a <!-- b\n> Closes #5", {5}),
+    ("1.5 <!-- x\nCloses #5", {5}),
+    ("-- <!-- x\nCloses #5", {5}),
+    ("text\n> <!-- x\n> Closes #5", set()),
+    ("> <!-- closed -->\n> Closes #5", {5}),
     ("para\n<!-- x\nCloses #5", set()),
     ("a <!-- b\n\nCloses #5\n\n<!-- t -->", {5}),
     ("a <!-- b\nCloses #5 -->", set()),
@@ -559,6 +573,14 @@ def test_unclosed_comment_hides_what_github_hides(body, expected):
     "x<!--\n" * 10922,
     ("x <!--\n\n" * 8000) + "-->",
     "x" + "<!-- " * 13000 + "\n\n" + "-->" * 100,
+    # Long runs of block quote and list markers before the openers.
+    ">" * 200000 + "<!--",
+    "> " * 100000 + "x <!--",
+    ("-" * 5000 + "<!--") * 400,
+    ("- " * 2500 + "x <!--\n") * 400,
+    (">" * 2000 + " <!--\n") * 1000,
+    ("1. " * 1000 + "x\n") * 2000,
+    ("> " * 50 + "x\n") * 20000,
 ])
 def test_mid_line_unclosed_comments_are_read_quickly(body):
     start = time.perf_counter()
@@ -572,5 +594,6 @@ def test_strip_non_text_stays_identical_to_plan_weeks():
     focus = load_focus()
     for name in ("strip_non_text", "_unclosed_mid_line_openers"):
         assert inspect.getsource(getattr(focus, name)) == inspect.getsource(getattr(wf, name))
-    for name in ("PARAGRAPH_END_RE",):
+    for name in ("PARAGRAPH_END_RE", "LINE_PREFIX_RE"):
         assert getattr(focus, name).pattern == getattr(wf, name).pattern
+    assert focus.LINE_PREFIX == wf.LINE_PREFIX and focus.PREFIX_CHARS == wf.PREFIX_CHARS

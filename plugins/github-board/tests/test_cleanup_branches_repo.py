@@ -3,7 +3,13 @@
 In a fork whose gh default is upstream, an upstream PR with the same branch name and tip
 must not count as proof, and PR closes must go to origin's repo.
 """
+import json
+import os
 import re
+import shutil
+import subprocess
+
+import pytest
 
 from test_cleanup_branches_safety import (SCRIPT, _git, _merged_pr, _origin_tip, _run, _setup,
                                           _token, _unmerged_temp, pytestmark)
@@ -90,11 +96,10 @@ def test_origin_gh_cannot_resolve_stops_before_any_change(tmp_path):
 
 def test_push_url_for_another_repo_refuses_delete(tmp_path):
     repo = _setup(tmp_path)
-    other = tmp_path / "other.git"
-    _git("init", "-q", "--bare", "-b", "main", str(other))
+    other = "git@github.com:evil/app.git"
     _confirm_action(repo)
-    _git("remote", "set-url", "--push", "origin", str(other), cwd=repo)
-    env = dict(PUSH_REPO="evil/app", PUSH_URL_MATCH=str(other))
+    _git("remote", "set-url", "--push", "origin", other, cwd=repo)
+    env = dict(PUSH_REPO="evil/app", PUSH_URL_MATCH=other)
     dry, _ = _run(tmp_path, repo, dry_run=True, **env)
     assert "WARN: origin pushes to a different repo than it fetches from; --delete will refuse." \
         in dry.stdout, dry.stdout + dry.stderr
@@ -106,15 +111,243 @@ def test_push_url_for_another_repo_refuses_delete(tmp_path):
     assert _origin_tip(tmp_path, "temp-confirm") is not None
 
 
-def test_every_gh_pr_and_issue_call_names_origins_repo():
-    text = re.sub(r"\\\n\s*", " ", SCRIPT.read_text())
+# A push URL that gh resolves to origin's own repo (the control for the refusals below).
+SAME_REPO_PUSH = "ssh://git@github.com/octo/app.git"
+
+
+def _push_url_run(tmp_path, **env):
+    repo = _setup(tmp_path)
+    _confirm_action(repo)
+    _git("remote", "set-url", "--push", "origin", SAME_REPO_PUSH, cwd=repo)
+    dry, _ = _run(tmp_path, repo, dry_run=True, **env)
+    done, calls = _run(tmp_path, repo, token=_token(dry), **env)
+    return dry, done, calls
+
+
+def test_a_push_url_gh_resolves_to_the_same_repo_still_deletes(tmp_path):
+    # The stub sees the URL with its user@ removed.
+    dry, done, _ = _push_url_run(tmp_path, KNOWN_URLS="ssh://github.com/octo/app.git")
+    assert "will refuse" not in dry.stdout, dry.stdout + dry.stderr
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _origin_tip(tmp_path, "temp-confirm") is None
+
+
+def test_a_push_url_on_another_host_with_the_same_owner_and_name_refuses_delete(tmp_path):
+    # Same owner/name, another host: another repo. gh's url tells them apart, nameWithOwner does not.
+    dry, done, _ = _push_url_run(tmp_path, PUSH_URL_MATCH="ssh://github.com/octo/app.git",
+                                 PUSH_REPO="octo/app", PUSH_HOST="ghe.example.invalid")
+    assert "WARN: origin pushes to a different repo than it fetches from; --delete will refuse." \
+        in dry.stdout, dry.stdout + dry.stderr
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert "Refusing to delete: origin pushes to a different repo than it fetches from." \
+        in done.stderr
+    assert _origin_tip(tmp_path, "temp-confirm") is not None
+
+
+def test_a_push_url_gh_cannot_read_refuses_delete(tmp_path):
+    # The stub answers "not found" (exit 1) for a URL it does not know.
+    dry, done, _ = _push_url_run(tmp_path)
+    assert "WARN: origin pushes to a different repo than it fetches from; --delete will refuse." \
+        in dry.stdout, dry.stdout + dry.stderr
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert _origin_tip(tmp_path, "temp-confirm") is not None
+
+
+def _argv_calls(tmp_path):
+    """Every gh call as its argument list (argument boundaries kept), in order."""
+    log = tmp_path / "gh.log.argv"
+    if not log.exists():
+        return []
+    return [call.split("\x1f")[:-1] for call in log.read_text().split("\x1e")[:-1]]
+
+
+def _repo_args(call):
+    return [call[i + 1] if i + 1 < len(call) else None for i, a in enumerate(call) if a == "--repo"]
+
+
+def test_an_origin_on_another_host_puts_that_host_in_every_pr_and_issue_call(tmp_path):
+    repo = _setup(tmp_path)
+    ghe = "https://ghe.example.invalid/octo/app"
+    _git("remote", "set-url", "origin", ghe + ".git", cwd=repo)
+    prs = ("12|dependabot/npm_and_yarn/lodash-4.17.21|old\n"
+           "13|dependabot/npm_and_yarn/lodash-4.17.22|new")
+    # git must not try to fetch from the invented host.
+    done, _ = _run(tmp_path, repo, dry_run=True, PRS=prs, ORIGIN_HOST="ghe.example.invalid",
+                   GIT_ALLOW_PROTOCOL="ssh")
+    assert "SUPERSEDED: PR #12" in done.stdout, done.stdout + done.stderr
+    calls = [c for c in _argv_calls(tmp_path) if c[0] in ("pr", "issue")]
+    assert calls, "no pr or issue call was logged"
+    assert all(_repo_args(c) == [ghe] for c in calls), calls
+    views = [c[2] for c in _argv_calls(tmp_path) if c[:2] == ["repo", "view"]]
+    assert views and all(v == ghe + ".git" for v in views), views
+
+
+def test_a_credential_in_origin_s_fetch_url_never_reaches_gh_or_the_output(tmp_path):
+    repo = _setup(tmp_path)
+    secret = "SECRETVALUE"
+    # Built from parts: the source holds no user:password@ literal.
+    _git("remote", "set-url", "origin", "https://" + "bob:" + secret + "@github.com/octo/app.git",
+         cwd=repo)
+    # The gh lookups run before the fetch. git must not try the network for this URL.
+    done, calls = _run(tmp_path, repo, dry_run=True, GIT_ALLOW_PROTOCOL="ssh")
+    assert done.returncode == 0, done.stdout + done.stderr
+    argv = (tmp_path / "gh.log.argv").read_text()
+    for seen in (*calls, argv, done.stdout, done.stderr):
+        assert secret not in seen and "bob" not in seen, seen
+    views = [c[2] for c in _argv_calls(tmp_path) if c[:2] == ["repo", "view"]]
+    assert views and set(views) == {"https://github.com/octo/app.git"}, views
+
+
+def test_a_password_in_an_scp_push_url_never_reaches_gh(tmp_path):
+    repo = _setup(tmp_path)
+    secret = "SECRETVALUE"
+    _git("remote", "set-url", "--push", "origin", "bob:" + secret + "@github.com:octo/app.git",
+         cwd=repo)
+    # gh must see the URL with the password removed.
+    done, calls = _run(tmp_path, repo, dry_run=True, KNOWN_URLS="bob@github.com:octo/app.git")
+    assert "will refuse" not in done.stdout, done.stdout + done.stderr
+    argv = (tmp_path / "gh.log.argv").read_text()
+    for seen in (*calls, argv, done.stdout, done.stderr):
+        assert secret not in seen, seen
+
+
+def _flag(call, name):
+    return call[call.index(name) + 1] if name in call else None
+
+
+def test_every_pr_and_issue_call_carries_origins_url_as_its_own_argument(tmp_path):
+    repo = _setup(tmp_path)
+    main = _git("rev-parse", "main", cwd=repo)
+    _git("push", "-q", "origin", "main:hotfix/h", cwd=repo)  # Category 2
+    _unmerged_temp(repo)  # Category 3: temp-x has an open-PR lookup, then a merged-PR lookup
+    prs = ("12|dependabot/npm_and_yarn/lodash-4.17.21|old\n"
+           "13|dependabot/npm_and_yarn/lodash-4.17.22|new\n"
+           "14|dependabot/npm_and_yarn/other-1.0.0|Bump other")
+    issue = {"number": 5, "title": "t", "body": "Tracks PR #14", "state": "OPEN",
+             "author": {"login": "octo", "is_bot": False}}
+    done, _ = _run(tmp_path, repo, PRS=prs, PR_ISSUES=json.dumps([issue]), ALL_JSON=_merged_pr(main),
+                   **FORK)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "STALE (merged to main): hotfix/h" in done.stdout
+    assert "Closed PR #12 (superseded by #13)" in done.stdout
+    assert "Closed PR #14 (tracked via issues)" in done.stdout
+    calls = [c for c in _argv_calls(tmp_path) if c[0] in ("pr", "issue")]
+    # Every kind of call site was reached ...
+    assert {_flag(c, "--head") for c in calls if _flag(c, "--state") == "all"} >= {
+        "hotfix/h", "release/merged", "temp-x"}, calls
+    assert any(c[:2] == ["pr", "list"] and _flag(c, "--state") == "open"
+               and _flag(c, "--head") == "temp-x" for c in calls), calls
+    assert any(_flag(c, "--author") == "app/dependabot" for c in calls), calls
+    assert any(c[:2] == ["issue", "list"] for c in calls), calls
+    assert {c[2] for c in calls if c[:2] == ["pr", "close"]} == {"12", "14"}, calls
+    # ... and each one named origin's url right after --repo, as its own argument.
+    assert all(_repo_args(c) == [ORIGIN_URL] for c in calls), calls
+
+
+def _gh_pr_issue_calls(text):
+    """Each `gh pr ...` / `gh issue ...` call in script text, with any trailing comment removed."""
+    text = re.sub(r"\\\n\s*", " ", text)
     # Comments and echoed messages name gh commands without running them.
     code = [line for line in text.splitlines()
             if not line.lstrip().startswith(("#", "echo ", 'echo "'))]
-    calls = [m.group(0) for line in code for m in re.finditer(r"\bgh (?:pr|issue) \w+[^\n]*", line)]
-    assert len(calls) == 6, calls
+    return [_strip_comment(m.group(0)) for line in code
+            for m in re.finditer(r"\bgh\s+(?:pr|issue)\s+\w+[^\n]*", line)]
+
+
+def _strip_comment(text):
+    """Cut a trailing `# ...` comment: a `#` after whitespace, outside quotes."""
+    quote = None
+    for i, ch in enumerate(text):
+        if quote:
+            quote = None if ch == quote else quote
+        elif ch in "\"'":
+            quote = ch
+        elif ch == "#" and (i == 0 or text[i - 1].isspace()):
+            return text[:i]
+    return text
+
+
+def test_the_static_scan_reads_spacing_and_comments_the_way_the_shell_does():
+    ok = ['gh pr list --repo "$GH_URL"',
+          'gh  pr  list --state all --repo "$GH_URL" # a note',
+          'gh\tissue list --search "PR #$n" --repo "$GH_URL" 2>/dev/null)']
+    found = _gh_pr_issue_calls("\n".join(ok))
+    assert len(found) == 3 and all('--repo "$GH_URL"' in c for c in found), found
+    # A --repo that only appears in a trailing comment does not count.
+    bad = _gh_pr_issue_calls('gh pr list --head x # --repo "$GH_URL"')
+    assert len(bad) == 1 and '--repo "$GH_URL"' not in bad[0], bad
+    # Any spacing between gh and pr still counts as a call.
+    assert len(_gh_pr_issue_calls("gh   pr close 1")) == 1
+    assert len(_gh_pr_issue_calls("gh\tpr close 1")) == 1
+
+
+def test_every_gh_pr_and_issue_call_names_origins_repo():
+    text = SCRIPT.read_text()
+    calls = _gh_pr_issue_calls(text)
+    assert len(calls) >= 6, calls  # positive control: the scan found the call sites
     missing = [c for c in calls if '--repo "$GH_URL"' not in c]
     assert not missing, missing
-    views = [m.group(0) for line in code for m in re.finditer(r"\bgh repo view [^\n]*", line)]
+    code = [line for line in re.sub(r"\\\n\s*", " ", text).splitlines()
+            if not line.lstrip().startswith(("#", "echo ", 'echo "'))]
+    views = [m.group(0) for line in code for m in re.finditer(r"\bgh\s+repo\s+view\s[^\n]*", line)]
     # Each repo view names a repo (origin's fetch or push URL), so gh's default never answers.
-    assert len(views) == 3 and all(re.match(r'gh repo view "\$', v) for v in views), views
+    assert len(views) == 3 and all(re.match(r'gh\s+repo\s+view\s+"\$', v) for v in views), views
+
+
+SKILL_MD = SCRIPT.parent.parent / "SKILL.md"
+
+
+def _recipe():
+    """The fenced bash block of SKILL.md that holds the manual recipe (it sets repo_url=)."""
+    blocks = re.findall(r"```bash\n(.*?)\n```", SKILL_MD.read_text(), re.S)
+    found = [b for b in blocks if "repo_url=" in b]
+    assert len(found) == 1, found
+    return found[0]
+
+
+def _run_recipe(tmp_path, origin=None):
+    """Run the SKILL.md recipe in a repo (with `origin` as its URL, or no origin) with a stub gh.
+
+    git's fetch is a no-op, so the recipe reaches its origin lookup even with no origin to fetch.
+    """
+    repo = tmp_path / "repo"
+    _git("init", "-q", "-b", "main", str(repo))
+    if origin:
+        _git("remote", "add", "origin", origin, cwd=repo)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    real_git = shutil.which("git")
+    (bindir / "git").write_text(f'#!/bin/sh\n[ "$1" = fetch ] && exit 0\nexec {real_git} "$@"\n')
+    (bindir / "git").chmod(0o755)
+    log = tmp_path / "gh.log"
+    (bindir / "gh").write_text(
+        '#!/bin/sh\necho "$*" >> "$GH_LOG"\n'
+        'case "$*" in "repo view"*) echo https://github.com/octo/app; exit 0 ;; esac\n'
+        "exit 0\n")
+    (bindir / "gh").chmod(0o755)
+    env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", GH_LOG=str(log))
+    done = subprocess.run(["bash", "-c", _recipe()], capture_output=True, text=True, env=env,
+                          cwd=repo, timeout=60)
+    return done, (log.read_text().splitlines() if log.exists() else [])
+
+
+def test_the_manual_recipe_stops_when_origin_cannot_be_read(tmp_path):
+    done, calls = _run_recipe(tmp_path)
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "UNKNOWN (origin lookup failed)" in done.stdout
+    assert calls == [], calls
+
+
+@pytest.mark.parametrize("origin", ["../origin.git", "octo/app", "file:///tmp/x.git"])
+def test_the_manual_recipe_never_gives_gh_a_local_path(tmp_path, origin):
+    done, calls = _run_recipe(tmp_path, origin)
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "not a remote URL" in done.stdout
+    assert calls == [], calls
+
+
+def test_the_manual_recipe_still_reaches_gh_for_a_remote_origin(tmp_path):
+    # Control: the refusals above are not a recipe that always stops.
+    done, calls = _run_recipe(tmp_path, "git@github.com:octo/app.git")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert calls == ["repo view git@github.com:octo/app.git --json url -q .url"], calls

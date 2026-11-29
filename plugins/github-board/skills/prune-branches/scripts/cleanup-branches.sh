@@ -34,6 +34,9 @@ Categories detected:
   4. Superseded Dependabot PRs (older version replaced by newer)
   5. Issue-tracked Dependabot PRs (triaged into GitHub issues)
 
+Origin must be a remote URL (https, ssh or user@host:path), not a local path. A push URL that is a local
+path, that gh cannot read, or that gh resolves to another repo or host makes --delete refuse.
+
 Every run starts with a `git fetch --prune` of origin that ignores the configured fetch mapping and writes only remote-tracking refs.
 
 Examples:
@@ -87,12 +90,27 @@ PUSH_COUNT=$(printf '%s\n' "$PUSH_URLS" | grep -c . || true)
 # defaults to upstream, an upstream PR with the same branch name and tip is not proof (#400).
 # Every gh pr / gh issue call below passes --repo "$GH_URL". gh is given origin's URL with any
 # user[:password]@ removed (argv shows in ps), and its stderr is dropped: it echoes the URL.
-strip_userinfo() { sed -E 's#^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@#\1#'; }
-ORIGIN_FETCH=$(git remote get-url origin 2>/dev/null | strip_userinfo) && [[ -n "$ORIGIN_FETCH" ]] || {
+strip_userinfo() {
+  sed -E 's#^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@#\1#; s#^([^/@:]+):[^/@]*@#\1@#'
+}
+# gh reads a bare `owner/name` as a GitHub slug, while git reads the same text as a local path. So
+# gh only sees a URL that is certainly remote: scheme://... (not file) or scp-style [user@]host:path
+# (no `/` before the first `:`, and not a `::` transport helper). Anything else is a local path.
+is_remote_url() {
+  local url=$1
+  [[ "$url" =~ ^[Ff][Ii][Ll][Ee]:// ]] && return 1
+  [[ "$url" =~ ^[A-Za-z][A-Za-z0-9+.-]*:// ]] && return 0
+  [[ "$url" =~ ^[^/:]+:: ]] && return 1
+  [[ "$url" =~ ^[^/:]+: ]]
+}
+lowercase() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+NOT_GITHUB="ERROR: origin is not a GitHub repo gh can read (a local path or an SSH host alias?), or gh is not logged in. Nothing was changed."
+ORIGIN_RAW=$(git remote get-url origin 2>/dev/null) && [[ -n "$ORIGIN_RAW" ]] || {
   echo "ERROR: Could not read origin's URL. Nothing was changed." >&2
   exit 1
 }
-NOT_GITHUB="ERROR: origin is not a GitHub repo gh can read (a local path or an SSH host alias?), or gh is not logged in. Nothing was changed."
+is_remote_url "$ORIGIN_RAW" || { echo "$NOT_GITHUB" >&2; exit 1; }
+ORIGIN_FETCH=$(printf '%s\n' "$ORIGIN_RAW" | strip_userinfo)
 REPO=$(gh repo view "$ORIGIN_FETCH" --json nameWithOwner -q '.nameWithOwner' 2>/dev/null) \
   && [[ -n "$REPO" ]] || { echo "$NOT_GITHUB" >&2; exit 1; }
 REPO_OWNER="${REPO%%/*}"
@@ -103,13 +121,20 @@ GH_URL=$(gh repo view "$ORIGIN_FETCH" --json url -q '.url' 2>/dev/null) && [[ -n
   exit 1
 }
 # The merge proof comes from the repo origin fetches from; a delete goes to its push URLs. A push
-# URL gh resolves to another repo, or cannot resolve, makes --delete refuse (dry run: a warning).
+# URL that is not a remote URL, that gh cannot read, or that gh resolves to another repo or host
+# makes --delete refuse (dry run: a warning). The url is compared, not owner/name: the same
+# owner/name on another host is another repo.
 PUSH_ELSEWHERE=false
+GH_URL_LC=$(lowercase "$GH_URL")
 while IFS= read -r push_url; do
-  [[ -n "$push_url" && "$push_url" != "$(git remote get-url origin 2>/dev/null)" ]] || continue
-  push_repo=$(gh repo view "$(printf '%s\n' "$push_url" | strip_userinfo)" --json nameWithOwner \
-    -q '.nameWithOwner' 2>/dev/null) || push_repo=""
-  [[ -n "$push_repo" && "$push_repo" == "$REPO" ]] || PUSH_ELSEWHERE=true
+  [[ -n "$push_url" && "$push_url" != "$ORIGIN_RAW" ]] || continue
+  if ! is_remote_url "$push_url"; then
+    PUSH_ELSEWHERE=true
+    continue
+  fi
+  push_gh_url=$(gh repo view "$(printf '%s\n' "$push_url" | strip_userinfo)" --json url \
+    -q '.url' 2>/dev/null) || push_gh_url=""
+  [[ -n "$push_gh_url" && "$(lowercase "$push_gh_url")" == "$GH_URL_LC" ]] || PUSH_ELSEWHERE=true
 done <<< "$PUSH_URLS"
 # Who may write a tracking issue: the repo owner, plus the logins in the optional config list
 # prune_branches.tracking_issue_authors (e.g. a triage bot). No config means owner only. A

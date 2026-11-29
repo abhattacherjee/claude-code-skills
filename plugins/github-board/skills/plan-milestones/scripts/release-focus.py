@@ -100,16 +100,22 @@ def release_history(repo, branch):
 # a line (up to 3 spaces) hides everything up to the next -->, or to the end. A mid-line <!--
 # is a comment only when --> closes it in the same paragraph; otherwise GitHub shows it as
 # text, and a Closes #N after it counts.
+# A line-start <!-- may follow block quote and list markers ("> <!-- x", "- <!-- x",
+# "1. <!-- x"): up to 3 spaces, any run of markers, up to 3 spaces.
 # Known limits: a stripped region becomes a space, so "Fixes `#1` #44" marks #44. Only a
 # blank line or a line-start <!-- ends a paragraph here; GitHub also ends one at a heading,
-# list item or fence. A <!-- that opens a list item or block quote ("- <!-- x") hides the
-# rest on GitHub but is read as mid-line here.
+# list item or fence. Indented code (4 spaces or a tab) is never stripped.
 CLOSING_RE = re.compile(
     r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[ \t]*:?[ \t]+"
     r"(?:(?:([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+))?#|"
     r"https?://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/issues/)(\d+)\b")
 NON_TEXT_RE = re.compile(r"<!--.*?(?:-->|\Z)|```.*?```|~~~.*?~~~|`[^`\n]*`", re.S)
-PARAGRAPH_END_RE = re.compile(r"\n[ \t\r]*\n|\n(?= {0,3}<!--)")
+# Each marker is followed by its own run of up to 3 spaces, so the pattern cannot match the same
+# text two ways (no backtracking blow-up).
+LINE_PREFIX = r" {0,3}(?:(?:>|[-*+](?= )|\d{1,9}[.)](?= )) {0,3})*"
+LINE_PREFIX_RE = re.compile(LINE_PREFIX)
+PREFIX_CHARS = frozenset(" >-*+0123456789.)")
+PARAGRAPH_END_RE = re.compile(r"\n[ \t\r]*\n|\n(?=" + LINE_PREFIX + r"<!--)")
 
 
 def _unclosed_mid_line_openers(text):
@@ -121,10 +127,12 @@ def _unclosed_mid_line_openers(text):
         last_close = text.rfind("-->", start, end)
         at = text.find("<!--", start, end)
         while at != -1:
+            # Walk back over the characters a line prefix can hold, then match that run.
             before = at
-            while before > start and at - before < 3 and text[before - 1] == " ":
+            while before > start and text[before - 1] in PREFIX_CHARS:
                 before -= 1
-            line_start = before == 0 or text[before - 1] == "\n"
+            line_start = ((before == 0 or text[before - 1] == "\n")
+                          and LINE_PREFIX_RE.fullmatch(text, before, at) is not None)
             if not line_start and at + 4 > last_close:
                 found.append(at)
             at = text.find("<!--", at + 4, end)
