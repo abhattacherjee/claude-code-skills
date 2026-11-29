@@ -464,7 +464,9 @@ while IFS=$'\037' read -r ITEM_ID NUMBER TITLE STATUS URL REPO PCLASS MERGE_SHA 
           CUR_NUM=$(echo "$CUR_JSON" | jq -r 'if type == "object" then (.number // "" | tostring) else "" end')
           CUR_LABEL=$(echo "$CUR_JSON" | jq -r 'if type == "object" then (.title // "untitled")
                                                 elif . == null then "none" else "unknown" end')
-          if [ -n "$CUR_NUM" ] && [ "$CUR_NUM" = "$MS_NUM" ]; then
+          if ! [[ "$MS_NUM" =~ ^[0-9]+$ ]]; then
+            MS_ACTION="fail"; MS_NOTE="FAILED — milestone number is not numeric"
+          elif [ -n "$CUR_NUM" ] && [ "$CUR_NUM" = "$MS_NUM" ]; then
             MS_ACTION="same"
           else
             MS_ACTION="set"
