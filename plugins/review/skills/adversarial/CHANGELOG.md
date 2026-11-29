@@ -4,6 +4,10 @@ All notable changes to the **adversarial** skill (was `adversarial-review`) are 
 
 ## [Unreleased]
 
+### Fixed
+
+- `pr_trust.py author` no longer calls your own PR foreign because its commits carry a `Co-Authored-By: Claude` trailer (#391). It now trusts each commit by its git author only (the first entry in GitHub's `authors` list) and ignores co-author trailers. It reads `gh pr view --json commits` as JSON, and malformed commit data still gives `foreign-commit-author`.
+
 ## [1.5.0] - 2026-11-28
 
 ### Added

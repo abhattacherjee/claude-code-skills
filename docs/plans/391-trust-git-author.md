@@ -42,8 +42,9 @@ Delegate: claude — a few lines of prose across three docs; wording needs judgm
 
 - `plugins/review/skills/deep/references/untrusted-input.md:144`: the git author of every reported
   commit must match; `Co-authored-by` trailers do not count either way.
-- `plugins/review/skills/adversarial/CHANGELOG.md` and `plugins/review/CHANGELOG.md`: a new
-  `[Unreleased]` `### Fixed` entry (#391). Do not edit the #360 line.
+- `plugins/review/skills/adversarial/CHANGELOG.md`, `plugins/review/skills/deep/CHANGELOG.md` and
+  `plugins/review/CHANGELOG.md`: a new `[Unreleased]` `### Fixed` entry (#391). Do not edit the
+  #360 line.
 
 ## Failure modes
 
