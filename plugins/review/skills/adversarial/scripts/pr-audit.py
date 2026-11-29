@@ -55,11 +55,13 @@ When gh is missing, not logged in, or cannot read the PR, `post` says why on
 stderr and exits 1. It writes the same content to a local markdown file only
 when --fallback-out is given; otherwise it writes nothing. A gh call that
 fails, or returns output that cannot be parsed, is a failed post.
+If a `local` or `post` output is a symlink or non-regular file, the command
+tries to save the trail under the same basename next to --record and exits 1.
 
 Exit codes:
-  0  everything was posted (or `local`/`record` succeeded)
-  1  the trail is incomplete: some posts failed, or `post` could not reach the PR
-     (the trail went to --fallback-out if given, else nowhere)
+  0  everything was posted (or `local`/`record`/`recheck` succeeded)
+  1  the trail is incomplete: some posts failed, `post` could not reach the PR,
+     or the requested local path was refused
   2  usage error (including a bad PR_AUDIT_* setting), invalid record, or invalid report, or `record`/`recheck` could
      not write --out
   3  unexpected error (one line on stderr, no traceback); the trail may be partial
@@ -79,6 +81,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import audit_record as ar  # noqa: E402
+import safe_write  # noqa: E402
 
 LOCAL_SUFFIX = ".adversarial-review.md"
 
@@ -236,7 +239,7 @@ def ensure_gitignored(out):
     without going through sink.sh's own gitignore step, so this covers that path."""
     if not str(out).endswith(LOCAL_SUFFIX):
         return
-    folder = Path(out).resolve().parent
+    folder = Path(out).parent
     try:
         proc = subprocess.run(["git", "-C", str(folder), "rev-parse", "--show-toplevel"],
                               capture_output=True, text=True, timeout=10)
@@ -248,23 +251,46 @@ def ensure_gitignored(out):
         return
     gitignore = Path(proc.stdout.strip()) / ".gitignore"
     try:
-        existing = gitignore.read_text(encoding="utf-8") if gitignore.exists() else ""
+        try:
+            existing = safe_write.read_text(gitignore)
+        except FileNotFoundError:
+            existing = ""
         if GITIGNORE_PATTERN in existing.splitlines():
             return
-        with open(gitignore, "a", encoding="utf-8") as fh:
-            if existing and not existing.endswith("\n"):
-                fh.write("\n")
-            fh.write(GITIGNORE_PATTERN + "\n")
-    except OSError as exc:
+        prefix = "\n" if existing and not existing.endswith("\n") else ""
+        safe_write.write_text(gitignore, prefix + GITIGNORE_PATTERN + "\n", append=True)
+    except (OSError, UnicodeError) as exc:
         print(f"pr-audit: could not update {gitignore}: {exc}", file=sys.stderr)
         return
     print(f"pr-audit: added '{GITIGNORE_PATTERN}' to {gitignore}")
 
 
-def write_local(rec, out):
+def write_local(rec, out, record_path):
+    """Return redaction counts on normal delivery, or None on refusal."""
     text, counts = ar.markdown(rec)
-    with open(out, "a", encoding="utf-8") as fh:
-        fh.write("\n" + text + "\n")
+    trail = "\n" + text + "\n"
+    try:
+        safe_write.write_text(out, trail, append=True)
+    except safe_write.UnsafePath as exc:
+        print(f"pr-audit: {exc}", file=sys.stderr)
+        basename = Path(out).name
+        if not basename:
+            print("pr-audit: cannot save the audit trail next to --record without a basename.",
+                  file=sys.stderr)
+            return None
+        record_path = Path(record_path)
+        backup = record_path.with_name(basename)
+        if backup == record_path:
+            print(f"pr-audit: cannot save the audit trail to {backup}: it is the input record.",
+                  file=sys.stderr)
+            return None
+        try:
+            safe_write.write_text(backup, trail, append=True)
+        except OSError as exc:
+            print(f"pr-audit: could not save the audit trail to {backup}: {exc}", file=sys.stderr)
+        else:
+            print(f"pr-audit: saved the audit trail to {backup} instead.", file=sys.stderr)
+        return None
     ensure_gitignored(out)
     return counts
 
@@ -273,8 +299,7 @@ def write_record(rec, out):
     """Write a built record to --out. On failure say why and return False; the
     caller exits 2, since no usable record was made."""
     try:
-        with open(out, "w", encoding="utf-8") as fh:
-            json.dump(rec, fh, indent=2)
+        safe_write.write_text(out, json.dumps(rec, indent=2))
     except OSError as exc:
         print(f"pr-audit: cannot write --out {out}: {exc}", file=sys.stderr)
         return False
@@ -295,24 +320,26 @@ def default_local_out():
 
 def cmd_local(args):
     rec = load_record(args.record)
-    counts = write_local(rec, args.out)
+    counts = write_local(rec, args.out, args.record)
+    if counts is None:
+        return 1
     print(f"pr-audit: wrote round {rec['round']} to {args.out} "
           f"(redacted {sum(counts.values())})")
     return 0
 
 
-def local_fallback_or_note(rec, reason, out):
+def local_fallback_or_note(rec, reason, args):
     """The post paths' failure sink. An explicit --fallback-out gets the audit
     trail written there; without one, only the error is printed — inventing an
     unknown-branch file next to an unusable run made a failed post look
     recorded (#266)."""
-    if out is None:
+    if args.fallback_out is None:
         print(f"pr-audit: {reason}; pass --fallback-out to keep a local copy.",
               file=sys.stderr)
         return
-    print(f"pr-audit: {reason}; writing the audit trail to {out} instead.",
+    print(f"pr-audit: {reason}; writing the audit trail to {args.fallback_out} instead.",
           file=sys.stderr)
-    write_local(rec, out)
+    write_local(rec, args.fallback_out, args.record)
 
 
 def pacing_number(name, default):
@@ -351,7 +378,7 @@ class WritePacer:
 
     def _read_state(self):
         try:
-            state = json.loads((self.directory / "write-pace.json").read_text(encoding="utf-8"))
+            state = json.loads(safe_write.read_text(self.directory / "write-pace.json"))
         except (FileNotFoundError, ValueError, RecursionError):
             return
         if isinstance(state, dict):
@@ -384,7 +411,9 @@ class WritePacer:
             return True
         try:
             self.directory.mkdir(parents=True, exist_ok=True)
-            lock = files.enter_context((self.directory / "write-pace.lock").open("a"))
+            lock_path = self.directory / "write-pace.lock"
+            lock_fd = safe_write.open_regular(lock_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+            lock = files.enter_context(os.fdopen(lock_fd, "a"))
             if not self._flock(lock):
                 return False
             self._read_state()
@@ -398,8 +427,8 @@ class WritePacer:
             # The exclusive lock also protects the temporary file.
             tmp = self.directory / "write-pace.tmp"
             try:
-                tmp.write_text(json.dumps({"last_write": self.last_write,
-                                           "blocked_until": self.blocked_until}), encoding="utf-8")
+                safe_write.write_text(tmp, json.dumps({"last_write": self.last_write,
+                                                       "blocked_until": self.blocked_until}))
                 os.replace(tmp, self.directory / "write-pace.json")
             except OSError as exc:
                 self._use_local_state(exc)
@@ -475,7 +504,7 @@ def cmd_post(args):
     rec = load_record(args.record)
     ready, reason = gh_ready()
     if not ready:
-        local_fallback_or_note(rec, reason, args.fallback_out)
+        local_fallback_or_note(rec, reason, args)
         return 1
     return post_round(rec, args, pacer)
 
@@ -618,8 +647,7 @@ def post_round(rec, args, pacer):
         existing = hub.comments()
         reviews = hub.reviews()
     except POST_ERRORS as exc:
-        local_fallback_or_note(rec, f"could not read PR #{args.pr}: {exc}",
-                               args.fallback_out)
+        local_fallback_or_note(rec, f"could not read PR #{args.pr}: {exc}", args)
         return 1
 
     posted_markers, openers = set(), {}
