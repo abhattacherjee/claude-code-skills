@@ -11,6 +11,10 @@ Format: Monorepo-level events only. For per-skill change details, see `plugins/<
 
 - **Skills pass untrusted text to the shell by file, and installs are pinned and asked for (#366, #371).** review:deep works out branch names in the shell; context:shield takes `--summary-file`/`--reason-file`; demo-video's curator returns a URL that the new `fetch-music.sh` checks against an allow-list, and its narrator runs `generate-voiceover.sh`. demo-video pins every package and installs nothing without `--install`; figma serves with `python3 -m http.server` on 127.0.0.1. review 1.7.0, context 1.4.0, demo-video 1.2.0, ui-design 1.1.2.
 
+### Fixed
+
+- **review:deep no longer treats your own PR as someone else's because of a `Co-Authored-By: Claude` trailer (#391).** The trust check reads each commit's git author only. review 1.7.2
+
 ### Security
 
 - **review 1.7.1: one locked-down way to start Gemini, and no review file written when the file itself is a symlink (#363, #373).** New `gemini-launch.sh` is the only place that starts `gemini` for a review. It runs Gemini with a minimal environment and your own Gemini hooks turned off, and stops when the bundled policy or settings bytes differ from their pinned SHA-256 values. New `safe_write.py` refuses to write the local report, the fallback audit file or `.gitignore` when the file itself is a symlink or not a regular file (parent folders are not checked). See `plugins/review/CHANGELOG.md`.

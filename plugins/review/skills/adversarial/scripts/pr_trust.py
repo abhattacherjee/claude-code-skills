@@ -21,6 +21,7 @@ Security gate: anything unclear, failing or unexpected ends as TRUST=other
 Runs `gh` and `git` from PATH in the current directory's repo.
 """
 import argparse
+import json
 import os
 import posixpath
 import re
@@ -36,11 +37,17 @@ class CmdError(Exception):
     """A gh or git call failed, timed out or could not start."""
 
 
+def gh_env():
+    """Environment for gh: forced color wraps --json output in ANSI escapes."""
+    return {k: v for k, v in os.environ.items()
+            if k not in ("CLICOLOR_FORCE", "GH_FORCE_TTY")}
+
+
 def run(argv):
     """Run an argument list (never a shell); return stdout text or raise."""
     try:
         p = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                           timeout=TIMEOUT)
+                           timeout=TIMEOUT, env=gh_env())
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         raise CmdError("%s: %s" % (argv[0], exc))
     if p.returncode != 0:
@@ -51,7 +58,7 @@ def run(argv):
 def run_bytes(argv):
     try:
         p = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                           timeout=TIMEOUT)
+                           timeout=TIMEOUT, env=gh_env())
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         raise CmdError("%s: %s" % (argv[0], exc))
     if p.returncode != 0:
@@ -83,25 +90,46 @@ class Untrusted(Exception):
 
 def verified_commit_oids(pr, me, head):
     try:
-        commits = run(["gh", "pr", "view", pr, "--json", "commits", "--jq",
-                       '.commits[] | [.oid, (.authors | map(.login) | join(","))] | @tsv'])
+        raw = run(["gh", "pr", "view", pr, "--json", "commits"])
     except CmdError as exc:
         sys.stderr.write("pr_trust: %s\n" % exc)
         raise Untrusted("foreign-commit-author")
-    if not commits:
+
+    def reject_constant(value):
+        # Python's JSON decoder otherwise accepts NaN and infinities.
         raise Untrusted("foreign-commit-author")
-    rows = [row.partition("\t") for row in commits.removesuffix("\n").split("\n")]
+
+    try:
+        data = json.loads(raw, parse_constant=reject_constant)
+    except (ValueError, RecursionError):
+        raise Untrusted("foreign-commit-author")
+    if not isinstance(data, dict):
+        raise Untrusted("foreign-commit-author")
+    commits = data.get("commits")
+    if not isinstance(commits, list) or not commits:
+        raise Untrusted("foreign-commit-author")
     # gh caps this field at 100. A full page cannot prove the list is complete.
-    if len(rows) >= 100:
+    if len(commits) >= 100:
         raise Untrusted("too-many-commits")
-    if rows[-1][0].lower() != head.lower():
+
+    def commit_oid(commit):
+        if not isinstance(commit, dict) or not isinstance(commit.get("oid"), str):
+            raise Untrusted("foreign-commit-author")
+        return commit["oid"].lower()
+
+    if commit_oid(commits[-1]) != head.lower():
         raise Untrusted("head-mismatch")
     oids = set()
-    for oid, _, authors in rows:
-        for login in authors.split(","):
-            if not login or not single_line(login) or login.lower() != me.lower():
-                raise Untrusted("foreign-commit-author")
-        oid = oid.lower()
+    for commit in commits:
+        oid = commit_oid(commit)
+        # GitHub lists the git author first. Co-author trailers do not count toward trust.
+        authors = commit.get("authors")
+        if not isinstance(authors, list) or not authors or not isinstance(authors[0], dict):
+            raise Untrusted("foreign-commit-author")
+        login = authors[0].get("login")
+        if (not isinstance(login, str) or not login or not single_line(login)
+                or login.lower() != me.lower()):
+            raise Untrusted("foreign-commit-author")
         if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid):
             raise Untrusted("commit-range-mismatch")
         oids.add(oid)

@@ -5,6 +5,7 @@ Set PR_TRUST_SCRIPT to point the tests at another copy of the script.
 """
 import contextlib
 import io
+import json
 import os
 import runpy
 import shutil
@@ -29,9 +30,11 @@ if fail and fail in joined:
 if args[:2] == ["pr", "view"]:
     if "author" in args:
         sys.stdout.write(os.environ.get("STUB_PR_LOGIN", "") + "\n")
-    elif args[3:] == ["--json", "commits", "--jq",
-                      '.commits[] | [.oid, (.authors | map(.login) | join(","))] | @tsv']:
-        sys.stdout.write(os.environ.get("STUB_COMMITS_" + args[2], ""))
+    elif args[3:] == ["--json", "commits"]:
+        out = os.environ.get("STUB_COMMITS_" + args[2], "")
+        if os.environ.get("CLICOLOR_FORCE") or os.environ.get("GH_FORCE_TTY"):
+            out = "\x1b[1;37m" + out + "\x1b[m"
+        sys.stdout.write(out)
     elif args[3:] == ["--json", "headRefOid,baseRefName", "--jq", "[.headRefOid, .baseRefName] | @tsv"]:
         sys.stdout.write(os.environ.get("STUB_HEAD", "") + "\t" + os.environ.get("STUB_BASE", "main") + "\n")
     else:
@@ -49,6 +52,17 @@ elif args and args[0] == "api" and "/pulls" in joined:
 else:
     sys.exit(1)
 '''
+
+
+def commits_json(*rows):
+    commits = []
+    for oid, logins in rows:
+        authors = [{"email": "me@x", "id": "MDQ6", "login": login, "name": "A"}
+                   for login in logins]
+        commits.append({"oid": oid, "authors": authors, "messageHeadline": "A change",
+                        "authoredDate": "2025-01-01T00:00:00Z",
+                        "committedDate": "2025-01-01T00:00:00Z", "messageBody": ""})
+    return json.dumps({"commits": commits})
 
 
 def run(cmd, cwd, env=None, check=True):
@@ -122,6 +136,15 @@ class Base(unittest.TestCase):
         self.assertIn("REASON=" + reason, p.stdout.splitlines())
         self.assertNotIn("TRUST=self", p.stdout.splitlines())
 
+    def assertGitAuthorCases(self, run_with_authors):
+        for authors in (["alice", "claude"], ["alice", "mallory"], ["alice", None]):
+            with self.subTest(authors=authors):
+                self.assertResult(run_with_authors(authors), 0, "TRUST=self")
+        for authors in (["mallory", "alice"], ["mallory"], [], [None, "alice"],
+                        ["", "alice"], ["alice\ralice"]):
+            with self.subTest(authors=authors):
+                self.assertOther(run_with_authors(authors), "foreign-commit-author")
+
 
 class AuthorPrTests(Base):
     def setUp(self):
@@ -136,7 +159,8 @@ class AuthorPrTests(Base):
     def pr(self, **env):
         head = self.head()
         base = {"STUB_PR_LOGIN": "alice", "STUB_ME": "alice",
-                "STUB_HEAD": head, "STUB_COMMITS_7": self.first + "\tAlice\n" + head.upper() + "\tALICE,alice\n"}
+                "STUB_HEAD": head, "STUB_COMMITS_7": commits_json(
+                    (self.first, ["Alice"]), (head.upper(), ["ALICE", "alice"]))}
         base.update(env)
         return self.tool("author", "--pr", "7", **base)
 
@@ -148,34 +172,30 @@ class AuthorPrTests(Base):
 
     def test_02_different_login(self):
         p = self.pr(STUB_PR_LOGIN="mallory")
-        self.assertResult(p, 3, "TRUST=other")
-        self.assertIn("REASON=author-differs", p.stdout.splitlines())
+        self.assertOther(p, "author-differs")
 
     def test_03_case_only_difference(self):
         self.assertResult(self.pr(STUB_PR_LOGIN="Alice"), 0, "TRUST=self")
 
     def test_04_pr_login_empty(self):
         p = self.pr(STUB_PR_LOGIN="")
-        self.assertResult(p, 3, "REASON=login-empty")
-        self.assertIn("TRUST=other", p.stdout.splitlines())
+        self.assertOther(p, "login-empty")
 
     def test_05_both_empty(self):
         p = self.pr(STUB_PR_LOGIN="", STUB_ME="")
-        self.assertResult(p, 3, "REASON=login-empty")
-        self.assertIn("TRUST=other", p.stdout.splitlines())
+        self.assertOther(p, "login-empty")
 
     def test_05b_me_empty_only(self):
         p = self.pr(STUB_ME="")
-        self.assertResult(p, 3, "REASON=login-empty")
+        self.assertOther(p, "login-empty")
 
     def test_06_api_user_fails(self):
         p = self.pr(STUB_FAIL="api user")
-        self.assertResult(p, 3, "REASON=gh-failed")
-        self.assertIn("TRUST=other", p.stdout.splitlines())
+        self.assertOther(p, "gh-failed")
 
     def test_06b_pr_view_fails(self):
         p = self.pr(STUB_FAIL="pr view")
-        self.assertResult(p, 3, "REASON=gh-failed")
+        self.assertOther(p, "gh-failed")
 
     def test_06c_gh_missing(self):
         os.remove(os.path.join(self.bin, "gh"))
@@ -183,18 +203,15 @@ class AuthorPrTests(Base):
         e["PATH"] = self.bin  # no gh, no git either: cannot start
         p = run([sys.executable, SCRIPT, "author", "--pr", "7"], self.repo, e,
                 check=False)
-        self.assertResult(p, 3, "REASON=gh-failed")
-        self.assertNotIn("TRUST=self", p.stdout)
+        self.assertOther(p, "gh-failed")
 
     def test_07_head_mismatch(self):
         p = self.pr(STUB_HEAD="0" * 40)
-        self.assertResult(p, 3, "REASON=head-mismatch")
-        self.assertIn("TRUST=other", p.stdout.splitlines())
+        self.assertOther(p, "head-mismatch")
 
     def test_07b_head_empty_is_not_a_match(self):
         p = self.pr(STUB_HEAD="")
-        self.assertEqual(p.returncode, 3, p.stdout)
-        self.assertNotIn("TRUST=self", p.stdout)
+        self.assertOther(p, "head-mismatch")
 
     def test_07c_empty_repo_no_local_head(self):
         empty = os.path.join(self.tmp, "empty")
@@ -206,8 +223,7 @@ class AuthorPrTests(Base):
                   "STUB_HEAD": ""})
         p = run([sys.executable, SCRIPT, "author", "--pr", "7"], empty, e,
                 check=False)
-        self.assertEqual(p.returncode, 3, p.stdout)
-        self.assertNotIn("TRUST=self", p.stdout)
+        self.assertOther(p, "gh-failed")
 
     def test_07d_not_a_git_repo(self):
         plain = os.path.join(self.tmp, "plain")
@@ -219,7 +235,7 @@ class AuthorPrTests(Base):
                   "STUB_HEAD": ""})
         p = run([sys.executable, SCRIPT, "author", "--pr", "7"], plain, e,
                 check=False)
-        self.assertResult(p, 3, "REASON=gh-failed")
+        self.assertOther(p, "gh-failed")
 
     def test_07e_both_heads_empty_after_successful_lookup(self):
         git = os.path.join(self.bin, "git")
@@ -228,31 +244,74 @@ class AuthorPrTests(Base):
         os.chmod(git, 0o755)
         self.assertOther(self.pr(STUB_HEAD=""), "head-mismatch")
 
-    def test_07f_all_commit_logins_must_match(self):
-        for authors in ("alice,mallory", "alice,", "", "alice\ralice"):
-            with self.subTest(authors=authors):
-                rows = self.first + "\t" + authors + "\n" + self.head() + "\talice\n"
+    def test_07f_only_each_commits_git_author_must_match(self):
+        head_row = (self.head(), ["alice"])
+
+        def run_with_authors(authors):
+            return self.pr(STUB_COMMITS_7=commits_json((self.first, authors), head_row))
+
+        self.assertGitAuthorCases(run_with_authors)
+
+    def test_forced_color_env_does_not_break_trusted_pr(self):
+        for var in ("CLICOLOR_FORCE", "GH_FORCE_TTY"):
+            with self.subTest(var=var):
+                self.assertResult(self.pr(**{var: "1"}), 0, "TRUST=self")
+
+    def test_foreign_author_on_middle_or_last_of_three_commits(self):
+        self.write("change", "third\n")
+        self.commit("third PR commit")
+        head = self.head()
+        mid = self.git("rev-parse", "HEAD~1").stdout.strip()
+        first = self.first
+        for logins in (("alice", "mallory", "alice"), ("alice", "alice", "mallory"),
+                       ("mallory", "alice", "alice")):
+            with self.subTest(logins=logins):
+                rows = commits_json((first, [logins[0]]), (mid, [logins[1]]),
+                                    (head, [logins[2]]))
                 self.assertOther(self.pr(STUB_COMMITS_7=rows), "foreign-commit-author")
-        self.assertOther(self.pr(STUB_COMMITS_7=""), "foreign-commit-author")
+        ok = commits_json((first, ["alice"]), (mid, ["alice"]), (head, ["alice"]))
+        self.assertResult(self.pr(STUB_COMMITS_7=ok), 0, "TRUST=self")
+
+    def test_malformed_commit_responses_are_untrusted(self):
+        head = self.head()
+        head_row = {"oid": head, "authors": [{"login": "alice"}]}
+        for raw in ("", "not json", "[]", "{}", '{"commits": {}}',
+                    '{"commits": {"x": 1}}', "[" * 100000, '{"commits": []}',
+                    '{"commits": ["x"]}', json.dumps({"commits": ["x", head_row]}),
+                    json.dumps({"commits": [head_row], "invalid": float("nan")}),
+                    commits_json((head, [123])), commits_json((123, ["alice"])),
+                    commits_json((123, ["alice"]), (head, ["alice"]))):
+            with self.subTest(raw=raw):
+                self.assertOther(self.pr(STUB_COMMITS_7=raw), "foreign-commit-author")
+        for commit in ({"oid": head}, {"oid": head, "authors": {}},
+                       {"oid": head, "authors": {"login": "alice"}},
+                       {"oid": head, "authors": ["alice"]}, {"oid": head, "authors": [{}]},
+                       {"authors": [{"login": "alice"}]}):
+            with self.subTest(commit=commit):
+                raw = json.dumps({"commits": [commit]})
+                self.assertOther(self.pr(STUB_COMMITS_7=raw), "foreign-commit-author")
 
     def test_07g_commits_gh_failure(self):
-        self.assertOther(self.pr(STUB_FAIL="--json commits"), "foreign-commit-author")
+        p = self.pr(STUB_FAIL="--json commits")
+        self.assertOther(p, "foreign-commit-author")
+        self.assertIn("pr_trust: gh pr view exited 1", p.stderr.splitlines())
 
     def test_full_commit_page_is_untrusted(self):
         for count in (100, 101):
             with self.subTest(count=count):
-                rows = "".join("%040x\talice\n" % n for n in range(count - 1))
-                self.assertOther(self.pr(STUB_COMMITS_7=rows + self.head() + "\talice\n"), "too-many-commits")
+                rows = [("%040x" % n, ["alice"]) for n in range(count - 1)]
+                rows.append((self.head(), ["alice"]))
+                self.assertOther(self.pr(STUB_COMMITS_7=commits_json(*rows)), "too-many-commits")
 
     def test_commit_list_head_must_match_even_when_oids_match(self):
-        rows = self.head() + "\talice\n" + self.first + "\talice\n"
-        self.assertOther(self.pr(STUB_COMMITS_7=rows), "head-mismatch")
+        commits = commits_json((self.head(), ["alice"]), (self.first, ["alice"]))
+        self.assertOther(self.pr(STUB_COMMITS_7=commits), "head-mismatch")
 
     def test_reported_commit_set_must_match_git(self):
-        head_row = self.head() + "\talice\n"
-        for rows in (head_row, "0" * 40 + "\talice\n" + self.first + "\talice\n" + head_row):
+        head_row = (self.head(), ["alice"])
+        for rows in ([head_row], [("0" * 40, ["alice"]), (self.first, ["alice"]), head_row]):
             with self.subTest(rows=rows):
-                self.assertOther(self.pr(STUB_COMMITS_7=rows), "commit-range-mismatch")
+                self.assertOther(self.pr(STUB_COMMITS_7=commits_json(*rows)), "commit-range-mismatch")
 
     def test_missing_origin_base_is_untrusted_even_if_a_local_branch_matches(self):
         self.git("branch", "origin/other", self.first + "^")
@@ -276,9 +335,7 @@ class AuthorPrTests(Base):
     def test_08c_login_with_newline_cannot_inject(self):
         # A login that smuggles a second line must not forge a TRUST line.
         p = self.pr(STUB_PR_LOGIN="alice\nTRUST=self", STUB_ME="alice")
-        self.assertEqual(p.returncode, 3, p.stdout)
-        self.assertEqual(p.stdout.splitlines().count("TRUST=self"), 0,
-                         p.stdout)
+        self.assertOther(p, "gh-failed")
 
 
 class AuthorLocalTests(Base):
@@ -289,22 +346,22 @@ class AuthorLocalTests(Base):
         self.commit("mine")
 
     def loc(self, **env):
-        base = {"STUB_ME": "alice", "STUB_COMMITS_7": self.head() + "\tALICE,alice\n"}
+        base = {"STUB_ME": "alice", "STUB_COMMITS_7": commits_json((self.head(), ["ALICE", "alice"]))}
         base.update(env)
         return self.tool("author", "--local", "--base", self.base_sha, **base)
 
     def test_09_lookup_other_login(self):
         p = self.loc(STUB_PULLS="7\tmallory\n")
-        self.assertResult(p, 3, "REASON=pr-author-differs")
-        self.assertIn("TRUST=other", p.stdout.splitlines())
+        self.assertOther(p, "pr-author-differs")
         self.assertIn("PR_AUTHORS=mallory", p.stdout.splitlines())
 
     def test_09b_lookup_mixed_logins(self):
         p = self.loc(STUB_PULLS="7\talice\n8\tmallory\n")
-        self.assertResult(p, 3, "REASON=pr-author-differs")
+        self.assertOther(p, "pr-author-differs")
 
     def test_10_lookup_my_login(self):
-        p = self.loc(STUB_PULLS="7\tAlice\n8\talice\n", STUB_COMMITS_8=self.head() + "\tAlIcE\n")
+        p = self.loc(STUB_PULLS="7\tAlice\n8\talice\n",
+                     STUB_COMMITS_8=commits_json((self.head(), ["AlIcE"])))
         self.assertResult(p, 0, "CHECK=commit-pr-lookup")
         self.assertIn("TRUST=self", p.stdout.splitlines())
 
@@ -318,17 +375,31 @@ class AuthorLocalTests(Base):
 
     def test_10c_lookup_ok_but_me_empty(self):
         p = self.loc(STUB_PULLS="7\talice\n", STUB_ME="")
-        self.assertResult(p, 3, "REASON=pr-author-differs")
+        self.assertOther(p, "pr-author-differs")
 
-    def test_10d_all_prs_commit_logins_must_match(self):
-        for rows in (self.head() + "\talice,mallory\n", self.head() + "\talice,\n",
-                     "", self.head() + "\talice\ralice\n"):
-            with self.subTest(rows=rows):
-                p = self.loc(STUB_PULLS="7\talice\n8\talice\n", STUB_COMMITS_8=rows)
+    def test_10d_local_lookup_checks_only_the_git_author(self):
+        head = self.head()
+
+        def run_with_authors(authors):
+            return self.loc(STUB_PULLS="7\talice\n", STUB_COMMITS_7=commits_json((head, authors)))
+
+        self.assertGitAuthorCases(run_with_authors)
+
+    def test_10f_second_pr_foreign_author_and_trusted_variant(self):
+        head = self.head()
+        pulls = "7\talice\n8\talice\n"
+        clean = commits_json((head, ["alice"]))
+        for authors in (["mallory", "alice"],):
+            with self.subTest(authors=authors):
+                p = self.loc(STUB_PULLS=pulls, STUB_COMMITS_7=clean,
+                             STUB_COMMITS_8=commits_json((head, authors)))
                 self.assertOther(p, "foreign-commit-author")
+        p = self.loc(STUB_PULLS=pulls, STUB_COMMITS_7=clean,
+                     STUB_COMMITS_8=commits_json((head, ["alice", "claude"])))
+        self.assertResult(p, 0, "TRUST=self")
 
     def test_10e_commits_gh_failure(self):
-        p = self.loc(STUB_PULLS="7\talice\n8\talice\n", STUB_COMMITS_8=self.head() + "\talice\n",
+        p = self.loc(STUB_PULLS="7\talice\n8\talice\n", STUB_COMMITS_8=commits_json((self.head(), ["alice"])),
                      STUB_FAIL="pr view 8 --json commits")
         self.assertOther(p, "foreign-commit-author")
 
@@ -339,30 +410,31 @@ class AuthorLocalTests(Base):
         second = self.head()
         self.write("c.txt", "c\n")
         self.commit("third")
-        head_row = self.head() + "\talice\n"
+        head_row = (self.head(), ["alice"])
         prs = {"STUB_PULLS": "7\talice\n8\talice\n",
-               "STUB_COMMITS_7": self.base_sha + "\talice\n" + first + "\talice\n" + head_row,
-               "STUB_COMMITS_8": second + "\talice\n" + head_row}
+               "STUB_COMMITS_7": commits_json((self.base_sha, ["alice"]), (first, ["alice"]), head_row),
+               "STUB_COMMITS_8": commits_json((second, ["alice"]), head_row)}
         self.assertResult(self.loc(**prs), 0, "TRUST=self")
-        prs["STUB_COMMITS_8"] = head_row
+        prs["STUB_COMMITS_8"] = commits_json(head_row)
         self.assertOther(self.loc(**prs), "commit-range-mismatch")
 
     def test_each_pr_list_must_end_at_local_head(self):
-        p = self.loc(STUB_PULLS="7\talice\n8\talice\n", STUB_COMMITS_8=self.base_sha + "\talice\n")
+        p = self.loc(STUB_PULLS="7\talice\n8\talice\n", STUB_COMMITS_8=commits_json((self.base_sha, ["alice"])))
         self.assertOther(p, "head-mismatch")
 
     def test_99_commits_per_pr_is_allowed_but_one_capped_list_is_untrusted(self):
-        head_row = self.head() + "\talice\n"
+        head_row = (self.head(), ["alice"])
+        first = [("%040x" % n, ["alice"]) for n in range(98)] + [head_row]
+        second = [("%040x" % n, ["alice"]) for n in range(98, 196)] + [head_row]
         prs = {"STUB_PULLS": "7\talice\n8\talice\n",
-               "STUB_COMMITS_7": "".join("%040x\talice\n" % n for n in range(98)) + head_row,
-               "STUB_COMMITS_8": "".join("%040x\talice\n" % n for n in range(98, 196)) + head_row}
+               "STUB_COMMITS_7": commits_json(*first), "STUB_COMMITS_8": commits_json(*second)}
         self.assertResult(self.loc(**prs), 0, "TRUST=self")
-        prs["STUB_COMMITS_8"] = self.base_sha + "\talice\n" + prs["STUB_COMMITS_8"]
+        prs["STUB_COMMITS_8"] = commits_json((self.base_sha, ["alice"]), *second)
         self.assertOther(self.loc(**prs), "too-many-commits")
 
     def test_local_lookup_with_unavailable_range_is_untrusted(self):
         p = self.tool("author", "--local", "--base", "no-such-ref", STUB_PULLS="7\talice\n",
-                      STUB_ME="alice", STUB_COMMITS_7=self.head() + "\talice\n")
+                      STUB_ME="alice", STUB_COMMITS_7=commits_json((self.head(), ["alice"])))
         self.assertOther(p, "commit-range-mismatch")
 
     def test_11_lookup_fails_emails_match(self):
@@ -389,8 +461,7 @@ class AuthorLocalTests(Base):
         self.write("b.txt", "b\n")
         self.commit("theirs", "user.email=x@y.z")
         p = self.loc(STUB_PULLS="")
-        self.assertResult(p, 3, "REASON=foreign-commit-email")
-        self.assertIn("TRUST=other", p.stdout.splitlines())
+        self.assertOther(p, "foreign-commit-email")
         self.assertIn("CHECK=email-heuristic", p.stdout.splitlines())
 
     def test_12b_empty_author_email_is_foreign(self):
@@ -403,7 +474,7 @@ class AuthorLocalTests(Base):
         out = self.git("log", "--format=%ae", "-1").stdout
         self.assertEqual(out.strip(), "")
         p = self.loc(STUB_PULLS="")
-        self.assertResult(p, 3, "REASON=foreign-commit-email")
+        self.assertOther(p, "foreign-commit-email")
 
     def test_12c_foreign_among_many(self):
         self.write("b.txt", "b\n")
@@ -411,19 +482,17 @@ class AuthorLocalTests(Base):
         self.write("d.txt", "d\n")
         self.commit("mine again")
         p = self.loc(STUB_FAIL="/pulls")
-        self.assertResult(p, 3, "REASON=foreign-commit-email")
+        self.assertOther(p, "foreign-commit-email")
 
     def test_13_no_user_email(self):
         self.git("config", "--unset", "user.email")
         p = self.loc(STUB_PULLS="")
-        self.assertEqual(p.returncode, 3, p.stdout + p.stderr)
-        self.assertIn("TRUST=other", p.stdout.splitlines())
-        self.assertIn("REASON=no-user-email", p.stdout.splitlines())
+        self.assertOther(p, "no-user-email")
 
     def test_13b_bad_base_ref(self):
         p = self.tool("author", "--local", "--base", "no-such-ref",
                       STUB_FAIL="/pulls", STUB_ME="alice")
-        self.assertResult(p, 3, "REASON=git-failed")
+        self.assertOther(p, "git-failed")
 
     def test_13c_base_ref_looks_like_option(self):
         p = self.tool("author", "--local", "--base", "--output=" + os.path.join(self.tmp, "pwn"),
@@ -442,8 +511,7 @@ class AuthorLocalTests(Base):
         e["STUB_PULLS"] = "7\talice\n"
         p = run([sys.executable, SCRIPT, "author", "--local", "--base", "HEAD"],
                 empty, e, check=False)
-        self.assertEqual(p.returncode, 3, p.stdout)
-        self.assertNotIn("TRUST=self", p.stdout)
+        self.assertOther(p, "git-failed")
 
     def test_13e_option_like_base_with_equals(self):
         target = os.path.join(self.tmp, "x")

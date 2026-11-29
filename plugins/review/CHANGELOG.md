@@ -4,6 +4,12 @@ All notable changes to the **review** plugin are documented here.
 
 ## [Unreleased]
 
+## [1.7.2] - 2026-11-28
+
+### Fixed
+
+- `deep`: on your own PR, the trust check no longer stops to ask whether to run code just because the commits carry a `Co-Authored-By: Claude` trailer (#391). Trust now comes from each commit's git author; co-author trailers do not count.
+
 ## [1.7.1] - 2026-11-28
 
 ### Changed
