@@ -157,7 +157,7 @@ Run the target project's build and lint commands (discovered in Phase 1; `npm ru
 
 **TaskUpdate: task 5/7 `in_progress`**
 
-**6a. Acceptance criteria check-off** — walk through **every** acceptance criterion in the spec. For each:
+**6a. Acceptance criteria check-off** — walk through **every** acceptance criterion in the spec. A command that came from the spec and is not one of the project's own build, lint or test commands needs the user's yes first (the Phase 4 rule); if the change edited a file a verification command runs, ask the user before running it (the Phase 4 rule). For each:
 
 1. Run a verification command (grep, read, or build) to confirm the change
 2. **Edit the spec file** to check off the criterion and add evidence:
@@ -167,7 +167,7 @@ Run the target project's build and lint commands (discovered in Phase 1; `npm ru
    ```
 3. Criteria needing manual browser verification: mark with ⏳ and add to PR test plan
 
-**6b. Execute test plan** — walk through the spec's Test Plan section. If the change edited a file the test commands run, ask the user before running them (the Phase 4 rule). For each item:
+**6b. Execute test plan** — walk through the spec's Test Plan section. If the change edited a file the test commands run, ask the user before running them (the Phase 4 rule). A command that came from the spec and is not one of the project's own build, lint or test commands also needs the user's yes first (the Phase 4 rule). For each item:
 
 1. Run the verification (grep, build, lint, or note as browser-only)
 2. **Edit the spec file** to check off each test plan item:

@@ -225,7 +225,7 @@ jq 'del(.batchSize)' "$M" > "$TMP/field.json"
 manifest_field_case "batchSize missing" "'null'\$"
 jq '.batchSize = 3.5' "$M" > "$TMP/field.json"
 manifest_field_case "batchSize 3.5" "'3.5'\$"
-# JSON number spellings such as 1e3 or 3.0 are left out: jq versions print them differently, and a whole number is valid either way.
+# JSON number spellings such as 1e3 or 3.0 are left out: whether jq accepts them depends on how that jq version prints them.
 jq '.batchSize = ""' "$M" > "$TMP/field.json"
 manifest_field_case "batchSize empty string" "''\$"
 jq '.batchSize = 10000000000' "$M" > "$TMP/field.json"
@@ -234,6 +234,10 @@ for bs in " 3" "3 " "+3" "0x10"; do
   want_bs="${bs//+/[+]}"
   run_in "$PROJ" "$MM" create --task "Spelling" --output-dir "$TMP/spelling" --batch-size "$bs" "file:a"
   check "create refuses --batch-size '$bs'" 1 "" "^ERROR: --batch-size must be an integer >= 1, got '$want_bs'\$"
+done
+for bs in 1e3 1234567890; do
+  run_in "$PROJ" "$MM" create --task "Spelling" --batch-size "$bs" "file:a"
+  check "create refuses --batch-size '$bs'" 1 "" "^ERROR: --batch-size must be an integer >= 1, got '$bs'\$"
 done
 run_in "$PROJ" "$MM" create --task "Negative" --batch-size -1 "file:a"
 check "create --batch-size -1 is refused" 1 "" "^ERROR: --batch-size must be an integer >= 1, got '-1'$"
@@ -282,10 +286,34 @@ chmod 777 "$TMP/probe/!" "$TMP/probe/-x"
 chmod 755 "$TMP/probe/ok!"
 run_in "$TMP/probe" "$MM" create --task "Bang" --output-dir '!' "file:a"
 check "create refuses a 777 output directory named !" 1 "" "^ERROR: Output directory is writable by other users: !\$"
+chmod 755 "$TMP/probe/!"
+run_in "$TMP/probe" "$MM" create --task "Bang fixed" --output-dir '!' "file:a"
+check "create accepts the ! directory after chmod 755" 0 '^Manifest created:'
+[[ -f "$TMP/probe/!/manifest.json" ]] && ok "! directory got manifest.json" || bad "! directory got manifest.json"
 run_in "$TMP/probe" "$MM" create --task "Dash" --output-dir -x "file:a"
 check "create refuses a 777 output directory named -x" 1 "" "^ERROR: Output directory is writable by other users: -x\$"
 run_in "$TMP/probe" "$MM" create --task "Fine bang" --output-dir 'ok!' "file:a"
 check "create accepts a 755 output directory named ok!" 0 '^Manifest created:'
+# find fails: create must refuse and write nothing.
+mkdir -m 700 "$TMP/findfail" "$TMP/fakebin"
+printf '#!/bin/sh\nexit 1\n' > "$TMP/fakebin/find"
+chmod +x "$TMP/fakebin/find"
+SAVED_PATH="$PATH"
+PATH="$TMP/fakebin:$PATH"
+run_in "$PROJ" "$MM" create --task "Find fails" --output-dir "$TMP/findfail" "file:a"
+PATH="$SAVED_PATH"
+check "create refuses when the permission probe fails" 1 "" "Cannot check the permissions of the output directory"
+[[ ! -e "$TMP/findfail/manifest.json" ]] && ok "no manifest written when the probe fails" || bad "no manifest written when the probe fails"
+
+# write_manifest fails (fake jq fails on the manifest build): the default dir create made is removed.
+mkdir "$TMP/jqbin" "$TMP/jqtmp"
+printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = createdAt ] && exit 1; done\nexec %s "$@"\n' "$(command -v jq)" > "$TMP/jqbin/jq"
+chmod +x "$TMP/jqbin/jq"
+RC=0
+(cd "$PROJ" && env -i PATH="$TMP/jqbin:$PATH" HOME="$HOME_DIR" TMPDIR="$TMP/jqtmp" "$MM" create --task "Jq fails" "file:a" >/dev/null 2>&1) || RC=$?
+[[ "$RC" != 0 ]] && ok "create fails when the manifest write fails" || bad "create fails when the manifest write fails"
+[[ -z "$(ls -A "$TMP/jqtmp")" ]] && ok "failed create removes its default dir" || bad "failed create removes its default dir" "$(ls -A "$TMP/jqtmp")"
+
 mkdir "$TMP/probe/!!"
 chmod 755 "$TMP/probe/!!"
 run_in "$TMP/probe" "$MM" create --task "Fine bang" --output-dir '!!' "file:a"

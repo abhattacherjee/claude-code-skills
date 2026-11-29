@@ -191,7 +191,7 @@ parse_source() {
 # --- Commands ---
 
 cmd_create() {
-  local task="" output_dir="" batch_size=4
+  local task="" output_dir="" batch_size=4 made_dir=0
   local sources=()
 
   while [[ $# -gt 0 ]]; do
@@ -227,6 +227,9 @@ cmd_create() {
   if [[ -z "$output_dir" ]]; then
     local tmp_root="${TMPDIR:-/tmp}"
     output_dir=$(mktemp -d "${tmp_root%/}/cs-XXXXXXXX")
+    # Remove this dir if a later step fails. Never set for a user --output-dir.
+    made_dir=1
+    trap '[[ "$made_dir" != 1 ]] || rm -rf -- "$output_dir"' EXIT
   else
     # Check the final directory entry even when the caller includes a trailing / or /.
     while [[ "$output_dir" != / ]]; do
@@ -273,6 +276,8 @@ cmd_create() {
       createdAt: $createdAt,
       sources: $sources
     }'
+  made_dir=0
+  trap - EXIT
 
   echo "Manifest created: $manifest_path"
   echo "  Task:    $task"
