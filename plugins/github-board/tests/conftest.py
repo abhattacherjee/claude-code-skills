@@ -20,6 +20,8 @@ def gb_config(tmp_path):
     return write_config(tmp_path / "xdg-config", TEST_CFG)
 
 
+DEAD_PROXY = "http://127.0.0.1:9"
+
 _FAKE_SSH = """#!/bin/sh
 # Stands in for ssh: runs the git command git asked for against the bare repo in FAKE_SSH_BARE.
 # git calls it as: fake-ssh <host> "git-upload-pack '<path>'"
@@ -45,7 +47,17 @@ def _fake_ssh(tmp_path, monkeypatch):
     script.chmod(0o755)
     monkeypatch.setenv("GIT_SSH_COMMAND", shlex.quote(str(script)))
     monkeypatch.setenv("GIT_SSH_VARIANT", "simple")
-    # Only file and ssh: a user's global url.<https>.insteadOf rule for git@github.com: cannot
-    # turn a test fetch or push into an https call to GitHub.
+    # One isolated git environment for every test. No user or system git config reaches a test
+    # (a global url.<https>.insteadOf rule could turn a test push into a call to GitHub). The
+    # tests need nothing from it: user.name/email go in with -c, branch names are passed as -b.
+    gitconfig = tmp_path / "gitconfig-global"
+    gitconfig.write_text("")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    # Allowlist: only file and ssh (the fake one) can run.
     monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file:ssh")
+    # Backstop if the allowlist were removed: an https attempt dies at once on a dead proxy.
+    for name in ("http_proxy", "https_proxy", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.setenv(name, DEAD_PROXY)
+    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
     monkeypatch.setenv("FAKE_SSH_BARE", str(tmp_path / "origin.git"))

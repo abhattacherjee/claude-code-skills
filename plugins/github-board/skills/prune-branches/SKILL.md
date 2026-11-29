@@ -80,8 +80,8 @@ Because the branches were squash-merged, `git merge-base --is-ancestor origin/<b
     'refs/remotes/origin/feature/' 'refs/remotes/origin/release/' \
     'refs/remotes/origin/hotfix/') || { printf '%s\n' 'UNKNOWN (branch lookup failed)'; exit 1; }
   # Ask about origin's repo, not gh's default (an upstream in a fork).
-  # Drop any user[:password]@ first: argv shows in ps.
-  origin_url=$(git remote get-url origin | sed -E 's,^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@,\1,; s,^([^/@:]+):[^/@]*@,\1@,') \
+  # Drop the user[:password]@ of a scheme:// URL first: argv shows in ps. An scp-style URL has no password field and passes unchanged.
+  origin_url=$(git remote get-url origin | sed -E 's,^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@,\1,') \
     || { printf '%s\n' 'UNKNOWN (origin lookup failed)'; exit 1; }
   [[ -n "$origin_url" ]] || { printf '%s\n' 'UNKNOWN (origin lookup failed)'; exit 1; }
   # gh reads a bare owner/name as a GitHub slug, git reads it as a local path: only a remote URL

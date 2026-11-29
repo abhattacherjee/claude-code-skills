@@ -207,10 +207,16 @@ def test_an_scp_push_url_reaches_gh_unchanged(tmp_path):
     planted = "PLANTEDVALUE"
     push = "bob:" + planted + "@github.com:octo/app.git"
     _git("remote", "set-url", "--push", "origin", push, cwd=repo)
-    known = dict(KNOWN_URLS="bob@github.com:octo/app.git")
-    dry, _ = _run(tmp_path, repo, dry_run=True, **known)
+    # A closeable superseded pair, so the refusal has a close to hold back.
+    prs = ("12|dependabot/npm_and_yarn/lodash-4.17.21|old\n"
+           "13|dependabot/npm_and_yarn/lodash-4.17.22|new")
+    known = dict(KNOWN_URLS="bob@github.com:octo/app.git", PRS=prs)
+    dry, dry_calls = _run(tmp_path, repo, dry_run=True, **known)
     assert "WARN: origin pushes to a different repo than it fetches from; --delete will refuse." \
         in dry.stdout, dry.stdout + dry.stderr
+    assert "SUPERSEDED: PR #12" in dry.stdout, dry.stdout + dry.stderr
+    assert _token(dry) is not None, dry.stdout + dry.stderr
+    assert not any(c.startswith("pr close") for c in dry_calls)
     views = [c[2] for c in _argv_calls(tmp_path) if c[:2] == ["repo", "view"]]
     assert push in views, views
     assert "bob@github.com:octo/app.git" not in views, views
@@ -220,17 +226,47 @@ def test_an_scp_push_url_reaches_gh_unchanged(tmp_path):
     assert _origin_tip(tmp_path, "temp-confirm") is not None
 
 
-def test_an_https_rewrite_of_the_scp_origin_fails_fast_and_never_reaches_github(tmp_path):
-    # A user's url.<https>.insteadOf rule for git@github.com: must not turn a test fetch into an
-    # https call. conftest.py allows only file and ssh, so git refuses the rewritten URL up front.
-    repo = _setup(tmp_path)
-    _git("config", "url.https://github.com/.insteadOf", "git@github.com:", cwd=repo)
+def _fetch_origin(repo, env):
     start = time.monotonic()
     done = subprocess.run(["git", "fetch", "origin"], cwd=repo, capture_output=True, text=True,
-                          timeout=15)
-    assert time.monotonic() - start < 10
+                          timeout=15, env=env)
+    return done, time.monotonic() - start
+
+
+def test_a_global_https_rewrite_of_the_scp_origin_fails_fast_and_never_reaches_github(tmp_path):
+    # A user machine's global url.<https>.insteadOf rule for git@github.com: must not turn a test
+    # fetch into an https call. Two independent guards, and each branch is tested without the other.
+    repo = _setup(tmp_path)
+    rule = tmp_path / "user-gitconfig"
+    rule.write_text('[url "https://github.com/"]\n\tinsteadOf = git@github.com:\n')
+    env = dict(os.environ, GIT_CONFIG_GLOBAL=str(rule))
+    # Guard 1: the allowlist (conftest.py allows only file and ssh).
+    done, took = _fetch_origin(repo, env)
+    assert took < 5, took
     assert done.returncode != 0, done.stdout + done.stderr
     assert "transport 'https' not allowed" in done.stderr, done.stderr
+    # Guard 2: with the allowlist gone, the dead proxy still stops the https attempt offline.
+    env.pop("GIT_ALLOW_PROTOCOL")
+    done, took = _fetch_origin(repo, env)
+    assert took < 5, took
+    assert done.returncode != 0, done.stdout + done.stderr
+    assert "not allowed" not in done.stderr, done.stderr  # it got as far as the proxy
+
+
+def test_the_fixture_isolates_git_from_user_and_system_config(tmp_path):
+    repo = _setup(tmp_path)
+    cfg = os.environ["GIT_CONFIG_GLOBAL"]
+    assert cfg.startswith(str(tmp_path)), cfg
+    assert os.environ["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert os.environ["GIT_ALLOW_PROTOCOL"] == "file:ssh"
+    assert os.environ["GIT_TERMINAL_PROMPT"] == "0"
+    assert os.environ["https_proxy"] == "http://127.0.0.1:9"
+    listed = subprocess.run(["git", "config", "--global", "--list"], cwd=repo,
+                            capture_output=True, text=True, check=True)
+    assert listed.stdout == "", listed.stdout  # the fixture wrote an empty file
+    origins = subprocess.run(["git", "config", "--list", "--show-origin"], cwd=repo,
+                             capture_output=True, text=True, check=True).stdout.splitlines()
+    assert all(line.startswith("file:.git/config") for line in origins), origins
 
 
 def _flag(call, name):
@@ -373,3 +409,20 @@ def test_the_manual_recipe_still_reaches_gh_for_a_remote_origin(tmp_path):
     done, calls = _run_recipe(tmp_path, "git@github.com:octo/app.git")
     assert done.returncode == 0, done.stdout + done.stderr
     assert calls == ["repo view git@github.com:octo/app.git --json url -q .url"], calls
+
+
+def test_the_manual_recipe_passes_an_scp_origin_to_gh_unchanged(tmp_path):
+    # git ends the host of `[user@]host:path` at the FIRST colon: host `bob`, path
+    # `<planted>@github.com:octo/app.git`. The recipe strips nothing from scp syntax, same as
+    # strip_userinfo in cleanup-branches.sh. Built from parts: no secret literal in the source.
+    origin = "bob:" + "PLANTEDVALUE" + "@github.com:octo/app.git"
+    done, calls = _run_recipe(tmp_path, origin)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert calls == [f"repo view {origin} --json url -q .url"], calls
+
+
+def test_the_manual_recipe_still_strips_the_credential_of_a_scheme_url(tmp_path):
+    origin = "https://" + "bob:" + "PLANTEDVALUE" + "@github.com/octo/app.git"
+    done, calls = _run_recipe(tmp_path, origin)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert calls == ["repo view https://github.com/octo/app.git --json url -q .url"], calls
