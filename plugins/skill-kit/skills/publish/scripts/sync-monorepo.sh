@@ -208,6 +208,7 @@ if [[ -z "$MONOREPO_DIR" ]]; then
   echo "Usage: sync-monorepo.sh [options] <monorepo-dir>" >&2
   exit 1
 fi
+export SKILLS_HOME MONOREPO_DIR
 
 # Standalone plugins: distributed via their own marketplace, not this monorepo.
 # THE one place to edit when migrating another plugin out is
@@ -615,7 +616,6 @@ validate_catalogue_inputs() {
 }
 if [[ -d "$MONOREPO_DIR" ]]; then
   refuse_plugin_symlinks || { echo "Error: nothing was changed." >&2; exit 1; }
-  validate_catalogue_inputs "Nothing was changed."
 fi
 
 # --- Where each manifest's skills come from (#92) ---
@@ -668,7 +668,7 @@ map_manifest_skill_sources() {
     fi
     parent=${m%/*}
     fallback=${parent##*/}
-    if ! errors=$(manifest_name_errors "$m" "$fallback"); then
+    if ! errors=$(manifest_name_errors "$m" "$fallback") || ! errors=$(manifest_source_errors "$m" "$parent"); then
       while IFS= read -r line; do printf 'Error: %s: %s\n' "$m" "$line" >&2; done <<< "$errors"
       bad=1
       continue
@@ -689,6 +689,8 @@ map_manifest_skill_sources() {
       | if type == "string" then [., ".", "ok"]
         elif type == "object" and .notarray then ["", "", "skills is not an array"]
         elif type != "object" then ["", "", "a skills[] entry is \(type), not a name or an object"]
+        elif (.source | type) == "string" and (.source | explode | any(. == 10 or . == 31))
+          then ["", "", "skill source contains a line break or field separator"]
         else
           [ (.name | if type == "string" then . else "" end),
             (.source | if type == "string" then . else "" end),
@@ -703,9 +705,19 @@ map_manifest_skill_sources() {
         bad=1
         continue
       fi
-      dir=$(resolve_source_path "$ssrc" "$(dirname "$m")")
+      dir=$(resolve_source_path "$ssrc" "$parent")
       if [[ -n "$dir" && -f "$dir/SKILL.md" ]]; then
-        dir=$(cd "$dir" && pwd -P)
+        if ! dir=$(physical_path "$dir" && printf .); then
+          echo "Error: $m: cannot resolve skill source" >&2
+          bad=1
+          continue
+        fi
+        dir=${dir%$'\n.'}
+        if [[ "$dir" == *$'\n'* || "$dir" == *"$us"* ]]; then
+          echo "Error: $m: skill source contains a line break or field separator" >&2
+          bad=1
+          continue
+        fi
         MANIFEST_SKILL_SOURCES="${MANIFEST_SKILL_SOURCES}${pname}${us}${sname}${us}${dir}"$'\n'
       elif $published; then
         echo "Error: $m: skill source $ssrc does not resolve (no SKILL.md at $dir)" >&2
@@ -718,6 +730,9 @@ map_manifest_skill_sources() {
 if ! map_manifest_skill_sources; then
   echo "       Fix the manifest and re-run. Nothing was changed." >&2
   exit 1
+fi
+if [[ -d "$MONOREPO_DIR" ]]; then
+  validate_catalogue_inputs "Nothing was changed."
 fi
 
 # plugin_has_manifest <plugin>: true when a manifest declares this plugin.
@@ -1393,6 +1408,10 @@ while IFS= read -r SKILL_NAME <&3; do
         # matches prepare-plugin.sh's resolve_source_path for agents[].source.
         AGENT_SRC_RESOLVED=$(resolve_source_path "$AGENT_SRC" "$SKILL_SRC")
         if [[ -f "$AGENT_SRC_RESOLVED" ]]; then
+          if ! error=$(check_manifest_source "agents[$ai].source" "$AGENT_SRC_RESOLVED" "$SKILL_SRC"); then
+            printf 'Error: %s: %s\n' "$MANIFEST" "$error" >&2
+            exit 1
+          fi
           copy_file "$AGENT_SRC_RESOLVED" "$SKILL_DST/agents/$AGENT_NAME.md" "$SKILL_NAME/agents/$AGENT_NAME.md"
         else
           echo "  Warning: agent source not found: $AGENT_SRC_RESOLVED"

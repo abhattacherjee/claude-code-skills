@@ -690,7 +690,7 @@ resolve_github_user() {
 # Expand ~ to $HOME in a path
 # Usage: resolve_tilde <path>
 resolve_tilde() {
-  echo "${1/#\~/$HOME}"
+  printf '%s\n' "${1/#\~/$HOME}"
 }
 
 # Resolve a manifest-declared source path.
@@ -709,9 +709,90 @@ resolve_source_path() {
   fi
   expanded="$(resolve_tilde "$raw")"
   case "$expanded" in
-    /*) echo "$expanded" ;;
-    *)  echo "${manifest_dir%/}/$expanded" ;;
+    /*) printf '%s\n' "$expanded" ;;
+    *)  printf '%s/%s\n' "${manifest_dir%/}" "$expanded" ;;
   esac
+}
+
+# Print the physical path of an existing directory or file. Follow a file's
+# final link too, since cp reads the file it points to.
+physical_path() (
+  local path="$1" leaf parent
+  [[ -e "$path" ]] || return 1
+  unset CDPATH
+  while [[ ! -d "$path" ]]; do
+    [[ "$path" == */* ]] || path="./$path"
+    cd -P -- "${path%/*}/" || return 1
+    leaf=${path##*/}
+    if [[ ! -L "$leaf" ]]; then
+      # A worktree's .git can be a file on a case-insensitive filesystem.
+      if [[ "$leaf" == .[gG][iI][tT] && "$leaf" -ef .git ]]; then leaf=.git; fi
+      # Bash can keep the caller's spelling on case-insensitive volumes.
+      parent=$(/bin/pwd -P && printf .) || return 1
+      parent=${parent%$'\n.'}
+      printf '%s/%s\n' "${parent%/}" "$leaf"
+      return
+    fi
+    # Keep any trailing newline in the link target when reading readlink's line.
+    path=$(readlink "./$leaf" && printf .) || return 1
+    path=${path%$'\n.'}
+  done
+  cd -P -- "$path" && /bin/pwd -P
+)
+
+source_root_ok() {
+  local path="$1" manifest_dir="$2" dir root
+  [[ "$path" == /* && "$path/" != */.git/* ]] || return 1
+  for dir in "$manifest_dir" "${SKILLS_HOME:-$HOME/.claude/skills}" "${MONOREPO_DIR:-}" \
+             "$HOME/.claude/commands" "$HOME/.claude/agents"; do
+    [[ -d "$dir" ]] || continue
+    root=$(physical_path "$dir" && printf .) || continue
+    root=${root%$'\n.'}
+    [[ "$path" == "$root" || "$path" == "${root%/}/"* ]] && return 0
+  done
+  return 1
+}
+
+# Leave missing sources to the reader that knows which kind of file it needs.
+check_manifest_source() {
+  local field="$1" source="$2" manifest_dir="$3" physical
+  [[ -e "$source" ]] || return 0
+  if physical=$(physical_path "$source" && printf .) && source_root_ok "${physical%$'\n.'}" "$manifest_dir"; then
+    return 0
+  fi
+  printf '%s: source is outside the allowed roots\n' "$field"
+  return 1
+}
+
+# Print each refused field with its original array index. JSON keeps paths
+# containing whitespace intact while the shell reads the list.
+manifest_source_errors() {
+  local manifest="$1" dir="$2" records field json raw source bad=0
+  records=$(jq -r '
+    def sources($key):
+      .[$key] | arrays | to_entries[] |
+      (if $key == "skills" and (.value | type) == "string" then "."
+       else .value | objects | .source end) as $src |
+      ["\($key)[\(.key)].source", $src];
+    (sources("skills"), sources("commands"), sources("agents"),
+     (.hooks | objects | select(.source != null and .source != "") | ["hooks.source", .source]))
+    | .[0] + "\t" + (.[1] | tojson)
+  ' "$manifest") || { printf 'could not read manifest sources\n'; return 1; }
+
+  while IFS=$'\t' read -r field json; do
+    [[ -n "$field" ]] || continue
+    # Match jq -r's spelling of a missing source in the existing readers.
+    # Bash cannot hold NUL, and their command substitutions trim final newlines.
+    if ! raw=$(jq -er 'if . == null then "null" else strings end
+        | select((explode | all(. != 0)) and (endswith("\n") | not))' <<< "$json"); then
+      printf '%s: expected a source path\n' "$field"
+      bad=1
+      continue
+    fi
+    source=$(resolve_source_path "$raw" "$dir")
+    check_manifest_source "$field" "$source" "$dir" || bad=1
+  done <<< "$records"
+  return "$bad"
 }
 
 # Resolve a skill's authoring source: the local skills home if present, else an

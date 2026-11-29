@@ -333,6 +333,11 @@ printf '%s\n' "\$*" >> "$GH_SHIM_LOG"
 exit 1
 EOF
 chmod +x "$GH_SHIM_DIR/gh"
+printf '#!/bin/sh\nexit 1\n' > "$GH_SHIM_DIR/npm"
+chmod +x "$GH_SHIM_DIR/npm"
+export PATH="$GH_SHIM_DIR:$PATH"
+export HOME="$SCRATCH_DIR/home" GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file
+mkdir -p "$HOME"
 
 # prepare-plugin.sh stops with exit 1 when the plugin it assembled fails
 # validate-plugin.sh (#167), and validation stays on for this harness: every
@@ -1240,6 +1245,125 @@ metadata:
 # seed-skill
 SEEDEOF
 }
+
+# Check every source kind through both public entry points, with logs outside
+# the snapshots. Each fixture has an existing build and monorepo to preserve.
+check_refused_source() {
+    local kind="$1" field="$2" reason="$3" root="$SCRATCH_DIR/source-$1"
+    local skills="$root/skills" repo="$root/repo" outside="$root/skills-other"
+    local pack="$skills/pack" manifest="$skills/pack/plugin-manifest.json"
+    local before rc mode entry source index options=()
+    mkdir -p "$pack" "$outside" "$root/output" "$repo"
+    printf 'Keep this build.\n' > "$root/output/previous"
+    seed_top_level_skill "$skills"
+    mv "$skills/seed-skill/SKILL.md" "$pack/SKILL.md"
+    cp "$pack/SKILL.md" "$outside/SKILL.md"
+    case "$kind" in
+        skill) source="$outside" ;;
+        command) source="../../skills-other/SKILL.md" ;;
+        agent) source="$outside/SKILL.md" ;;
+        hooks) source="$outside" ;;
+        linked-file) ln -s "$outside/SKILL.md" "$pack/entry.md"; source=entry.md ;;
+        linked-dir) ln -s "$outside" "$pack/entries"; source=entries ;;
+        git-dir|git-alias)
+            mkdir -p "$pack/.git"
+            cp "$pack/SKILL.md" "$pack/.git/entry.md"
+            source=".git/entry.md"
+            if [[ "$kind" == git-alias ]]; then
+                source=".Git/entry.md"
+                [[ -f "$pack/$source" ]] || return 0
+            fi ;;
+    esac
+    jq -n --arg field "$field" --arg src "$source" '
+        {name:"pack", version:"1.0.0", description:"Fixture plugin.",
+         skills:[{name:"seed-skill", source:"."}]}
+        | if $field == "hooks" then .hooks = {source:$src}
+          else .[$field] += [{name:"entry", source:$src}] end
+    ' > "$manifest"
+    case "$field" in
+        hooks) index=hooks.source ;;
+        skills) index='skills[1].source' ;;
+        *) index="$field[0].source" ;;
+    esac
+    for mode in preview publish; do
+        options=()
+        if [[ "$mode" == preview ]]; then options=(--dry-run); fi
+        for entry in prepare sync; do
+            before=$(tree_digest "$root")
+            rc=0
+            if [[ "$entry" == prepare ]]; then
+                SKILLS_HOME="$skills" "$PREPARE_SCRIPT" --github-user fixture --output-dir "$root/output" \
+                    ${options[@]+"${options[@]}"} "$manifest" >"$SCRATCH_DIR/source.out" 2>"$SCRATCH_DIR/source.err" || rc=$?
+            else
+                run_sync "$skills" "$repo" "$SCRATCH_DIR/source.out" "$SCRATCH_DIR/source.err" \
+                    --skills pack ${options[@]+"${options[@]}"} || rc=$?
+            fi
+            assert_eq "$entry $mode refuses $kind $reason" 1 "$rc"
+            assert_contains "$entry $mode identifies the refused $kind field" \
+                "$index: source is outside the allowed roots" "$(cat "$SCRATCH_DIR/source.err")"
+            assert_eq "$entry $mode preserves all fixture files for $kind" "$before" "$(tree_digest "$root")"
+        done
+    done
+}
+check_refused_source skill skills "outside the allowed roots"
+check_refused_source command commands "outside the allowed roots"
+check_refused_source agent agents "outside the allowed roots"
+check_refused_source hooks hooks "outside the allowed roots"
+check_refused_source linked-file agents "outside the allowed roots"
+check_refused_source linked-dir skills "outside the allowed roots"
+check_refused_source git-dir commands "in a .git directory"
+check_refused_source git-alias commands "in a .git directory on a case-insensitive volume"
+
+# Exercise the skills home default, the two Claude file roots, and a repository
+# source which the sync must also make available to its child build.
+root370="$SCRATCH_DIR/allowed-sources"
+skills370="$HOME/.claude/skills"
+repo370="$root370/repo"
+mkdir -p "$skills370/pack" "$repo370" "$HOME/.claude/commands" "$HOME/.claude/agents"
+seed_top_level_skill "$skills370"
+cp "$skills370/seed-skill/SKILL.md" "$skills370/pack/SKILL.md"
+printf 'Fixture command.\n' > "$HOME/.claude/commands/entry.md"
+printf '%s\n' '---' 'tools: Read' '---' 'Fixture agent.' > "$HOME/.claude/agents/entry.md"
+printf 'Repository command.\n' > "$repo370/repo-entry.md"
+jq -n --arg repo "$repo370/repo-entry.md" '
+    {name:"pack", version:"1.0.0", description:"Fixture plugin.",
+     skills:[{name:"seed-skill", source:"../seed-skill"}],
+     commands:[{name:"local", source:"~/.claude/commands/entry.md"}, {name:"repo", source:$repo}],
+     agents:[{name:"local", source:"~/.claude/agents/entry.md"}]}
+' > "$skills370/pack/plugin-manifest.json"
+for entry370 in prepare sync; do
+    rc370=0
+    if [[ "$entry370" == prepare ]]; then
+        output370="$root370/build"
+        ( unset SKILLS_HOME; MONOREPO_DIR="$repo370" "$PREPARE_SCRIPT" --github-user fixture \
+            --output-dir "$output370" "$skills370/pack/plugin-manifest.json" ) \
+            >"$SCRATCH_DIR/source.out" 2>"$SCRATCH_DIR/source.err" || rc370=$?
+    else
+        output370="$repo370/plugins/pack"
+        ( unset MONOREPO_DIR; run_sync "$skills370" "$repo370" "$SCRATCH_DIR/source.out" "$SCRATCH_DIR/source.err" \
+            --skills pack ) || rc370=$?
+    fi
+    assert_eq "$entry370 publishes sources in the allowed roots" 0 "$rc370"
+    for file370 in skills/seed-skill/SKILL.md commands/local.md commands/repo.md agents/local.md; do
+        assert_file_exists "$entry370 publishes $file370" "$output370/$file370"
+    done
+done
+
+# A commands-only plugin has no first skill to supply its release notes.
+mkdir -p "$root370/command-pack/null"
+printf 'Release notes from another skill.\n' > "$root370/command-pack/null/CHANGELOG.md"
+cp "$skills370/seed-skill/SKILL.md" "$root370/command-pack/null/SKILL.md"
+printf '\n## Quick Check\n\nUsage from another skill.\n' >> "$root370/command-pack/null/SKILL.md"
+jq 'del(.skills, .agents) | .commands = [.commands[0]]' "$skills370/pack/plugin-manifest.json" \
+    > "$root370/command-pack/plugin-manifest.json"
+rc370=0
+"$PREPARE_SCRIPT" --github-user fixture --output-dir "$root370/commands-only" \
+    "$root370/command-pack/plugin-manifest.json" >"$SCRATCH_DIR/source.out" 2>"$SCRATCH_DIR/source.err" || rc370=$?
+assert_eq "a commands-only plugin publishes" 0 "$rc370"
+assert_not_contains "a commands-only plugin omits release notes from undeclared skills" \
+    "Release notes from another skill" "$(cat "$root370/commands-only/CHANGELOG.md")"
+assert_not_contains "a commands-only plugin omits usage from undeclared skills" \
+    "Usage from another skill" "$(cat "$root370/commands-only/README.md")"
 
 # The auto-build stage explicitly uses this temp parent on both BSD and GNU.
 # Resolve symlinks first (macOS /tmp -> private/tmp): `find` on a symlinked
@@ -5525,9 +5649,7 @@ assert_not_contains "…and no CHANGELOG inventory row either" \
 # Not --dry-run: the dry run prints only "WOULD UPDATE CHANGELOG.md" and never
 # emits SKILL_INVENTORY, so it cannot distinguish an empty description from a
 # correct one. The real run writes CHANGELOG.md before it commits, so the file
-# on disk is the evidence; the run then dies at `git push origin main --tags`
-# (the fixture has no remote), which is why rc is only asserted for the arm
-# where it is the discriminator.
+# on disk is the evidence. Release pushes go to a local bare repository.
 RELEASE_GOOD_FIXTURE="$SCRATCH_DIR/release-good"
 RELEASE_BAD_FIXTURE="$SCRATCH_DIR/release-bad"
 
@@ -5545,6 +5667,9 @@ init_release_fixture() {
     git -C "$dir" config commit.gpgsign false
     git -C "$dir" add -A
     git -C "$dir" commit -q -m "feat: release fixture baseline"
+    git init -q --bare "$dir.remote.git"
+    git -C "$dir" remote add origin "$dir.remote.git"
+    git -C "$dir" push -q origin main
 }
 
 run_release() {
