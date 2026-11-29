@@ -380,6 +380,19 @@ def test_body_closing_keys_around_comments(wf, body, expected):
     assert wf.body_closing_keys(_pr(body, repo="app")) == expected
 
 
+@pytest.mark.parametrize("body, expected", [
+    ("Text <!-- mid\nCloses #5", {"app#5"}),
+    ("<!-- start\nCloses #5", set()),
+    ("> <!-- quoted\n> Closes #5", set()),
+    ("- <!-- listed\nCloses #5", set()),
+    ("> a <!-- b\n> Closes #5", {"app#5"}),
+])
+def test_body_closing_keys_reads_an_unclosed_comment_as_github_does(wf, body, expected):
+    # body_closing_keys must go through strip_non_text (#400): a plain NON_TEXT_RE.sub hides
+    # everything after a mid-line <!--, which GitHub shows as text.
+    assert wf.body_closing_keys(_pr(body, repo="app")) == expected
+
+
 def test_full_issue_url_links(wf):
     body = "Closes https://github.com/octo-user/other/issues/5"
     assert wf.body_closing_keys(_pr(body, repo="app")) == {"other#5"}

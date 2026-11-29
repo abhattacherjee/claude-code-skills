@@ -4,6 +4,14 @@ All notable changes to the **deep** skill (was `deep-review`) are documented her
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-11-29
+
+### Security
+
+- Every step in the docs that runs code carries a `<!-- gate: run-code -->` marker, and every passage that only names running code carries `<!-- gate: describes: ... -->` (#384). The doc test now accepts a step only by its marker, not by a gate word elsewhere in the paragraph. Three steps the old check let through now say `RUN_CODE=yes`.
+- Phase 0a reads the PR's base from the repository the PR targets, not from `origin` (#384). Base instructions are listed from the same scope as the review diff.
+- T5 and Step 2.6: a `resolved` re-check with no reason is not a sign-off (#388). A confirm-rate guard that fired in T2 goes on the report's first line.
+
 ## [1.6.4] - 2026-11-29
 
 ### Security

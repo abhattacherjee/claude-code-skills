@@ -2,7 +2,7 @@
 
 All notable changes to the **publish** skill (was `skill-publishing`) are documented here.
 
-## [1.4.1] - 2026-11-29
+## [1.4.2] - 2026-11-29
 
 ### Security
 
@@ -16,6 +16,12 @@ All notable changes to the **publish** skill (was `skill-publishing`) are docume
 
 - A rebuild over a folder copied with a read-only mode (`0555`) no longer stops half-way. The copy makes the folder writable before its clean-up, the temporary build is removed even when read-only, and a failed copy puts the plugin README back (#401).
 - The `--init` secret scan prints paths the same way whatever the user's `core.quotePath` setting (#401).
+
+## [1.4.1] - 2026-11-29
+
+### Fixed
+
+- `validate-plugin.sh` fails an agent `tools:` line whose YAML tag or anchor has nothing after it (`tools: &a # none`, `tools: !!str`), an anchored `*` in a list (`tools: [&a "*"]`), an alias, and any item that is not a tool name (#384).
 
 ## [1.4.0] - 2026-11-28
 

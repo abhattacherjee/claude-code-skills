@@ -216,6 +216,99 @@ class SynthesizeAdversaryTests(unittest.TestCase):
         self.assertNotIn(OLD, (run.dir / "report.json").read_text())
 
 
+class ConfirmRateGuardTests(unittest.TestCase):
+    def setUp(self):
+        self.fixture = Run(self)
+        self.guard_log = self.fixture.dir / "guard.jsonl"
+
+    def synth(self, *flags):
+        run = self.fixture
+        return run.synth("--adversary", "codex", "--adversary-findings", run.adv,
+                         "--adversary-verdicts", run.adv_verdicts,
+                         "--guard-log", self.guard_log, *flags)
+
+    def all_confirmed(self):
+        findings = [claude_finding(f"C-{i:03d}", f"Finding {i}") for i in range(1, 13)]
+        verdicts = [
+            {"id": finding["id"], "adversary_verdict": "confirm", "reason": "confirmed"}
+            for finding in findings
+        ]
+        return (
+            "--claude-findings", self.fixture.put("all-confirmed-findings.json", {"findings": findings}),
+            "--adversary-verdicts", self.fixture.put("all-confirmed-verdicts.json", {"verdicts": verdicts}),
+        )
+
+    def test_fired_direction_is_reported(self):
+        res, report = self.synth(*self.all_confirmed())
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(report["summary"]["confirm_rate_guard"], {
+            "codex_on_claude": {"fired": True, "confirm_rate": 1.0, "judged": 12},
+            "claude_on_codex": {"fired": False, "confirm_rate": 0.5, "judged": 2},
+        })
+
+    def test_claude_rubber_rejecting_the_adversary_fires_the_other_direction(self):
+        # #388 review C-006: the guard fires on a near-zero rate too, and in the claude_on_<adv>
+        # direction; the log names that direction.
+        findings = []
+        for i in range(1, 7):
+            f = claude_finding(f"X-{i:03d}", f"Adversary finding {i}")
+            f["origin"] = "codex"
+            findings.append(f)
+        verdicts = [{"id": f["id"], "claude_verdict": "refute", "reason": "not real"} for f in findings]
+        res, report = self.synth(
+            "--adversary-findings", self.fixture.put("adv-all-refuted.json", {"findings": findings}),
+            "--claude-verdicts", self.fixture.put("claude-all-refuted.json", {"verdicts": verdicts}),
+            "--adversary-verdicts", self.fixture.put("adv-none.json", {"verdicts": []}))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        guard = report["summary"]["confirm_rate_guard"]
+        self.assertEqual(guard["claude_on_codex"], {"fired": True, "confirm_rate": 0.0, "judged": 6})
+        self.assertFalse(guard["codex_on_claude"]["fired"])
+        lines = self.guard_log.read_text().splitlines()
+        self.assertEqual([json.loads(line)["direction"] for line in lines], ["claude_on_codex"])
+
+    def test_no_guard_fires_or_creates_a_log(self):
+        res, report = self.synth()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(report["summary"]["confirm_rate_guard"], {
+            "codex_on_claude": {"fired": False, "confirm_rate": 0.5, "judged": 2},
+            "claude_on_codex": {"fired": False, "confirm_rate": 0.5, "judged": 2},
+        })
+        self.assertFalse(self.guard_log.exists())
+
+    def test_guard_log_appends_and_survives_a_later_pass(self):
+        flags = self.all_confirmed()
+        for _ in range(2):
+            res, _ = self.synth(*flags)
+            self.assertEqual(res.returncode, 0, res.stderr)
+        line = json.dumps({"direction": "codex_on_claude", "confirm_rate": 1.0, "judged": 12},
+                          sort_keys=True) + "\n"
+        self.assertEqual(self.guard_log.read_text(), line * 2)
+
+        res, _ = self.synth()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.guard_log.read_text(), line * 2)
+
+    def test_guard_log_failure_leaves_both_reports(self):
+        self.guard_log = self.fixture.claude / "guard.jsonl"
+        res, _ = self.synth(*self.all_confirmed())
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertIn("guard log", res.stderr)
+        report = json.loads((self.fixture.dir / "report.json").read_text())
+        self.assertTrue(report["summary"]["confirm_rate_guard"]["codex_on_claude"]["fired"])
+        self.assertTrue((self.fixture.dir / "report.md").is_file())
+
+    def test_report_output_cannot_overwrite_guard_log(self):
+        self.guard_log.write_text("existing guard record\n")
+        alias = self.fixture.dir / "guard-link.jsonl"
+        os.link(self.guard_log, alias)
+        for path in (self.guard_log, alias):
+            with self.subTest(path=path):
+                res, _ = self.synth("--json", path)
+                self.assertEqual(res.returncode, 2, res.stderr)
+                self.assertIn("--guard-log must use a different file", res.stderr)
+                self.assertEqual(path.read_text(), "existing guard record\n")
+
+
 class UnjudgedTests(unittest.TestCase):
     """Task 4 carry-forward: codex-review's judge mode can return partial verdicts
     (validate_judge drops missing/unknown ids) with exit 0. A Claude finding the

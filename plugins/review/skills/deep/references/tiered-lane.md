@@ -34,7 +34,7 @@ output, or an empty file list means `full`. If `ADVERSARY` is `claude-only` ther
 reviewer, so the answer is `full` whatever the script says.
 
 - `full`: go to T1.
-- `light` (only lockfiles or docs changed; manifests such as `package.json` can carry scripts, so
+- `light` (only lockfiles or docs changed; manifests such as `package.json` can carry scripts, so <!-- gate: run-code -->
   they are `full`): first wait for CI. With a PR,
   poll `gh pr checks <PR>` until nothing is pending. Any failing check: stop and tell the user. With
   no PR, and only with `RUN_CODE=yes` (SKILL.md Phase 0a), run `./scripts/commit-preflight.sh` (or
@@ -134,11 +134,11 @@ hand: Step 2.5, the re-check and any replay scoring read it.
 
 ### T4 Fix
 
-Only with `RUN_CODE=yes` (SKILL.md Phase 0a). In report-only mode, skip T4 and T5: no implementer
+Only with `RUN_CODE=yes` (SKILL.md Phase 0a). In report-only mode, skip T4 and T5: no implementer <!-- gate: run-code -->
 is dispatched. Write the report with the survivors unfixed; its first line is
 `Not signed off: report only (<PR_AUTHOR>'s change, no code run)`.
 
-One fix wave for all survivors (`RUN_CODE=yes` only), as Step 2.5 says: check cites first, then one
+One fix wave for all survivors (`RUN_CODE=yes` only), as Step 2.5 says: check cites first, then one <!-- gate: run-code -->
 implementer sub-agent on `model: "sonnet"`. Never give the fixes to the adversary's model (Codex, or Gemini on the
 fallback path), even through a code-change tool such as `cx`: its re-check in T5 is the sign-off,
 and it must not sign off its own fixes. With Codex as the adversary, the dispatch carries the
@@ -156,8 +156,15 @@ Codex, run Step 2.6 as written, including its exit-code rules. With Gemini, T6 g
 The re-check is the sign-off:
 
 - Clean means signed off: every finding the adversary can check is `resolved`, `unchecked=0`, and
-  there are no new survivors. The final report names the sign-off model (Codex or Gemini) and the
+  there are no new survivors. A `resolved` re-check with no reason is not evidence: `recheck` counts
+  it as unchecked and lists it in `pr-audit: no_reason=` (#388). Re-check those once more; if the
+  adversary again gives no reason, the first line is `Not signed off: re-check gave no reasons`. The final report names the sign-off model (Codex or Gemini) and the
   `FIX_SHA` it checked.
+- A fired confirm-rate guard goes on the report's first line. Step 2.4's `synthesize.py` appends a
+  line to `<RUN_DIR>/guard-log.jsonl` each time a guard fires, and never clears it, so a later T2
+  pass over a few new findings cannot hide an earlier one. When that file has a line, put
+  `(confirm-rate guard fired in T2: <direction> <confirm_rate> over <judged>)` next to the sign-off
+  on the first line, once per direction (#388).
 - New findings go back through T2 to T4, for those findings only. Then re-check the new fix range.
 - At the cap, the open items go to the user. The run is not signed off.
 - Two re-check rounds in a row that each find a defect caused by the previous fix, in the same
@@ -183,7 +190,7 @@ more on the fix range.
   Gemini closes resolved threads for findings with `origin` `gemini` or `claude`, the way a Codex
   re-check closes Codex's and Claude's. It never closes a Codex finding: those threads stay open for
   a person to resolve; list them in the final report. A clean Gemini re-check (no new survivors,
-  every re-checked finding resolved) is a sign-off, and the report names Gemini.
+  every re-checked finding resolved with a reason) is a sign-off, and the report names Gemini.
 - **Codex becomes unavailable during the re-check.** Stop the re-check loop at once, as Step 2.6
   says for any other exit 3, and leave the remaining threads open. Do not retry, and do not switch
   to Gemini mid-loop; the one exception is Step 2.6's own `ADVERSARY_REFUSED:` sweep. Post the

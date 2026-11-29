@@ -2,7 +2,7 @@
 name: adversarial
 description: "Runs an adversarial code review of a PR diff or working-tree diff between Claude and an opposing model (Codex when installed and logged in, else Gemini), surfacing only findings both models independently confirm (high-precision, both-confirm rule). Use when: (1) reviewing a PR or working-tree diff with adversarial rigor and you want fewer false positives, (2) you want only findings two independent AI models agree on rather than a single-model opinion, (3) replacing a lost external PR reviewer (e.g. Copilot) with a second independent model cross-examining Claude's analysis, (4) running a high-precision pre-merge review before shipping to production. Supports automatic PR mode (saves the exchange as PR threads) and local mode (terminal report + gitignored markdown file). Degrades loudly to Claude-only review when no adversary is available. Was the adversarial-review skill, now review:adversarial."
 metadata:
-  version: 1.7.0
+  version: 1.8.0
 ---
 
 # Adversarial Review
@@ -315,6 +315,8 @@ The `LOW SIGNAL` banner line is printed only when `synthesize.py` reports `low_s
 - Claude rubber-stamping the adversary's findings: first move `<RUN_DIR>/r2-claude-verdicts.json` to `<RUN_DIR>/r2-claude-verdicts.prev.json`, so the old file cannot pass for the new delivery. Then re-spawn the `review:cross-examiner` agent, under the delivery contract, with an explicit instruction for a maximum-skepticism re-judge — refute unless the evidence is unambiguous and cite the proving line
 
 Re-run `synthesize.py` after the escalation pass and relay the updated digest. The `low_signal` flag is informational only — it does not change survivor classification; surviving findings are still those confirmed by the opposing model (see Survivor Rule).
+
+`--json` writes `summary.confirm_rate_guard`: for each direction, `fired`, `confirm_rate` and `judged`. `--guard-log <file>` appends one JSON line per guard that fired, and a later run never clears the file.
 
 ### Step 4 — Converge: Synthesize
 
