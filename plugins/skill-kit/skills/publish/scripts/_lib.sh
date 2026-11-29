@@ -584,6 +584,26 @@ section_has_prose_placeholder() {
 # File operations (DRY_RUN-aware)
 # ============================================================
 
+# Render the contribution guide shared by individual skill repositories.
+render_individual_contributing() {
+  local scope="### Improving this skill
+
+- Edit \`SKILL.md\` to improve the skill's instructions or metadata
+- Add or improve scripts in \`scripts/\`
+- Add or update reference material in \`references/\`
+- Fix bugs or improve documentation"
+  # macOS awk accepts multiline text through the environment.
+  CONTRIBUTING_SCOPE="$scope" awk -v repo="$2" -v user="$3" '
+    /\{\{CONTRIBUTING_SCOPE\}\}/ { print ENVIRON["CONTRIBUTING_SCOPE"]; next }
+    {
+      gsub(/\{\{REPO_NAME\}\}/, repo)
+      gsub(/\{\{GITHUB_USER\}\}/, user)
+      gsub(/\{\{VALIDATE_COMMAND\}\}/, "scripts/validate-skill.sh .")
+      print
+    }
+  ' "$1"
+}
+
 # Both rsync and recursive diff accept these basename patterns.
 PUBLISH_EXCLUDES=(
   --exclude='.git' --exclude='.claude' --exclude='.DS_Store'
@@ -1105,6 +1125,23 @@ is_path_component() {
     ''|.|..|*/*|*[[:cntrl:]]*) return 1 ;;
     *) return 0 ;;
   esac
+}
+
+# Individual repository and account names use a single ASCII path component.
+is_safe_name() {
+  local LC_ALL=C
+  is_path_component "$1" || return 1
+  case "$1" in
+    -*|*[!A-Za-z0-9._-]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+require_safe_name() {
+  if ! is_safe_name "$2"; then
+    printf 'Error: invalid %s: %q\n' "$1" "$2" >&2
+    return 1
+  fi
 }
 
 # Print a diagnostic for every name that cannot be used as a path component.

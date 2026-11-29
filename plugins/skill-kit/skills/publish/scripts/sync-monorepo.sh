@@ -273,27 +273,21 @@ check_skill_arguments() {
 check_skill_arguments --skills "$SKILLS_LIST"
 check_skill_arguments --add "$ADD_SKILL"
 
-# check_plugin_build: the checks --add-plugin makes on ./build/$ADD_PLUGIN/
-# before anything is copied. Prints the reason on stderr and returns 1.
-# refuse_plugin_symlinks: plugins/ itself, and every entry directly under it,
-# must not be a symlink. rsync and cp write into plugins/<name>/, and a
-# symlinked one would send that write (and rsync --delete) to wherever the
-# link points, outside the repo (#190 X-001). Prints the reason; returns 1.
+# Check the whole destination tree before any plugin files are written.
 refuse_plugin_symlinks() {
-  local d="$MONOREPO_DIR/plugins" e
+  local d="$MONOREPO_DIR/plugins" link
   [[ -e "$d" || -L "$d" ]] || return 0
-  if [[ -L "$d" ]]; then
-    echo "Error: plugins is a symlink; refusing to write through it" >&2
+  if ! link=$(find "$d" -type l -print -quit); then
+    echo "Error: could not check plugins for symlinks" >&2
     return 1
   fi
-  for e in "$d"/* "$d"/.[!.]*; do
-    if [[ -L "$e" ]]; then
-      echo "Error: plugins/$(basename "$e") is a symlink; refusing to write through it" >&2
-      return 1
-    fi
-  done
+  if [[ -n "$link" ]]; then
+    printf 'Error: %s is a symlink; refusing to write through it\n' "${link#"$MONOREPO_DIR"/}" >&2
+    return 1
+  fi
 }
 
+# Check the --add-plugin build before anything is copied.
 check_plugin_build() {
   PLUGIN_BUILD="./build/$ADD_PLUGIN"
   # Neither ./build, the build directory nor anything in it may be a symlink:
@@ -392,23 +386,24 @@ add_plugin_from_build() {
 # .claude-plugin/ and scripts/install-plugin.sh), with ./build/$ADD_PLUGIN/
 # copied in. --add-plugin validates and checks this view before it copies
 # anything, so a build catalogue.py would refuse never lands in plugins/.
-# Symlinks are copied as symlinks, so catalogue.py's symlink checks still see
-# them. Sets STAGE_DIR; remove it with drop_staging_view.
+# Sets STAGE_DIR. Remove it with drop_staging_view.
 make_staging_view() {
   # The copy below must never follow or keep a symlink, so any symlink in what
   # it copies is refused first (#190 X-001).
   local link f
   refuse_plugin_symlinks || return 1
-  for f in plugins .claude-plugin README.md; do
+  for f in .claude-plugin README.md; do
     if [[ -L "$MONOREPO_DIR/$f" ]]; then
       echo "Error: $f is a symlink; the staging copy refuses symlinks" >&2
       return 1
     fi
   done
-  link="$(find "$MONOREPO_DIR/plugins" "$MONOREPO_DIR/.claude-plugin" -type l -print 2>/dev/null | head -1)"
-  if [[ -n "$link" ]]; then
-    echo "Error: ${link#"$MONOREPO_DIR"/} is a symlink; the staging copy refuses symlinks" >&2
-    return 1
+  if [[ -d "$MONOREPO_DIR/.claude-plugin" ]]; then
+    link=$(find "$MONOREPO_DIR/.claude-plugin" -type l -print -quit) || return 1
+    if [[ -n "$link" ]]; then
+      echo "Error: ${link#"$MONOREPO_DIR"/} is a symlink; the staging copy refuses symlinks" >&2
+      return 1
+    fi
   fi
   STAGE_DIR="$(cd "$(mktemp -d)" && pwd -P)"
   mkdir -p "$STAGE_DIR/plugins"

@@ -1448,6 +1448,21 @@ for pass370 in publish unchanged resync references-only; do
     fi
 done
 
+# Use a published plugin with its skills directory linked to a fixture in the same repo.
+linked370="$ex370/linked-repo"
+seed_top_level_skill "$linked370"
+mkdir "$linked370/plugins"
+cp -R "$ex370/build" "$linked370/plugins/pack"
+mv "$linked370/plugins/pack/skills" "$linked370/.decoy"
+ln -s ../../.decoy "$linked370/plugins/pack/skills"
+before370=$(tree_digest "$linked370")
+decoy370=$(tree_digest "$linked370/.decoy")
+rc370=0
+run_sync "$ex370/skills" "$linked370" "$SCRATCH_DIR/source.out" "$SCRATCH_DIR/source.err" || rc370=$?
+assert_eq "a linked plugin skills directory is refused" 1 "$rc370"
+assert_eq "the plugin skills decoy is unchanged" "$decoy370" "$(tree_digest "$linked370/.decoy")"
+assert_eq "the refused sync preserves the monorepo" "$before370" "$(tree_digest "$linked370")"
+
 # A plugin without a manifest can resync a skill outside the selected list.
 rm "$skill370/plugin-manifest.json"
 mkdir "$ex370/skills/selected"
@@ -6650,15 +6665,14 @@ _decoy_case po-other-dry plugin-only other --dry-run --add-plugin po-added
 _decoy_case mixed-dest-dry mixed po-added --dry-run --add-plugin po-added
 _decoy_case mixed-dest mixed po-added --add-plugin po-added
 _decoy_case mixed-other mixed other --add-plugin po-added
-# A symlink deeper inside a plugin is refused by the staging copy, which
-# never keeps or follows one.
+# Preview also refuses a link inside an existing plugin.
 PO_DEEP="$(po_fixture deep-link)"
 DEEP_DECOY="$SCRATCH_DIR/decoy-deep"; mkdir -p "$DEEP_DECOY"; echo SENTINEL > "$DEEP_DECOY/SENTINEL.txt"
 ln -s "$DEEP_DECOY" "$PO_DEEP/plugins/pg/linked"
 PO_DEEP_ALL="$(tree_digest "$PO_DEEP")"; DEEP_DECOY_ALL="$(tree_digest "$DEEP_DECOY")"
 po_sync "$PO_DEEP" deep-link --dry-run --add-plugin po-added
 assert_eq "a symlink inside a plugin stops --dry-run --add-plugin (exit 1)" "1" "$PO_RC"
-assert_contains "…and says the staging copy refuses it" "plugins/pg/linked is a symlink; the staging copy refuses symlinks" "$PO_ERR"
+assert_contains "…and identifies the linked entry" "plugins/pg/linked is a symlink" "$PO_ERR"
 assert_eq "…and the directory behind it is byte-identical" "$DEEP_DECOY_ALL" "$(tree_digest "$DEEP_DECOY")"
 assert_eq "…and so is the monorepo" "$PO_DEEP_ALL" "$(tree_digest "$PO_DEEP")"
 # A symlinked plugins/<standalone> is skipped by catalogue.py, so the mixed

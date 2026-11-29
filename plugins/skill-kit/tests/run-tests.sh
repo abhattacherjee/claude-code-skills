@@ -37,7 +37,10 @@ PROJ="$TMP/proj"
 BIN="$TMP/bin"
 mkdir -p "$BIN"
 printf '#!/bin/sh\necho "gh is disabled in the skill-kit tests" >&2\nexit 1\n' > "$BIN/gh"
-chmod +x "$BIN/gh"
+printf '#!/bin/sh\nexit 1\n' > "$BIN/npm"
+# Pushes in this suite go to a local bare remote.
+printf '#!/bin/sh\nexport GIT_ALLOW_PROTOCOL=file\nexec "%s" "$@"\n' "$(command -v git)" > "$BIN/git"
+chmod +x "$BIN/gh" "$BIN/npm" "$BIN/git"
 CLEAN_PATH="$BIN:$PATH"
 
 PASS=0
@@ -50,7 +53,7 @@ run_in() {
   local dir="$1"
   shift
   RC=0
-  OUT="$(cd "$dir" && env -i PATH="$CLEAN_PATH" HOME="$TMP/home" "$@" 2>"$TMP/err")" || RC=$?
+  OUT="$(cd "$dir" && env -i PATH="$CLEAN_PATH" HOME="$TMP/home" TMPDIR="$TMP" "$@" 2>"$TMP/err")" || RC=$?
   ERR="$(cat "$TMP/err")"
 }
 
@@ -359,6 +362,66 @@ check "sync-individual-repos: --dry-run on the fixture skill, exit 0" 0
 for f in CONTRIBUTING.md .github/PULL_REQUEST_TEMPLATE.md .github/workflows/validate-skill.yml; do
   printf '%s' "$OUT" | grep -Fq "WOULD UPDATE  $f" && ok "sync-individual-repos announces $f from the templates" || bad "sync-individual-repos announces $f from the templates" "not announced (templates not found?)"
 done
+
+check_repo_names() {
+  local value="$1" reason="$2" field root dir args
+  for field in "typed skill name" "frontmatter name" "prepare GitHub user" "sync GitHub user"; do
+    root=$(mktemp -d "$TMP/names.XXXXXX")
+    dir="$root/skills/tiny"
+    mkdir -p "$dir/.git"
+    cp "$FX/tiny/SKILL.md" "$dir/"
+    case "$field" in
+      "typed skill name") args=("$PUBLISH/sync-individual-repos.sh" --github-user tester tiny "$value") ;;
+      "frontmatter name")
+        printf '%s\n' '---' "name: $value" 'description: Fixture.' '---' > "$dir/SKILL.md"
+        args=("$PUBLISH/prepare-skill-repo.sh" --github-user tester "$dir") ;;
+      "prepare GitHub user") args=("$PUBLISH/prepare-skill-repo.sh" --github-user "$value" "$dir") ;;
+      "sync GitHub user") args=("$PUBLISH/sync-individual-repos.sh" --github-user "$value" tiny) ;;
+    esac
+    cp -R "$root" "$root.before"
+    run_in "$PROJ" env SKILLS_HOME="$root/skills" "${args[@]}"
+    check "$field with $reason is refused" 1
+    if diff -rq "$root.before" "$root" >/dev/null; then
+      ok "$field with $reason leaves all fixture files unchanged"
+    else
+      bad "$field with $reason leaves all fixture files unchanged" "fixture contents changed"
+    fi
+  done
+}
+check_repo_names '../x' 'a parent component'
+check_repo_names 'a/b' 'a slash'
+check_repo_names 'a|b' 'a vertical bar'
+check_repo_names 'a&b' 'an ampersand'
+check_repo_names '-test' 'a leading dash'
+check_repo_names 'café' 'a non-ASCII letter'
+check_repo_names '.' 'a dot component'
+
+run_in "$PROJ" env SKILLS_HOME="$SH" "$PUBLISH/sync-individual-repos.sh" --all --github-user tester 'a&b'
+check "an invalid typed name with --all is refused" 1
+cp -R "$SH/tiny" "$SH/z&z"
+cp -R "$SH" "$SH.before"
+run_in "$PROJ" env SKILLS_HOME="$SH" "$PUBLISH/sync-individual-repos.sh" --all --github-user tester
+check "an invalid discovered name is refused" 1
+if diff -rq "$SH.before" "$SH" >/dev/null; then
+  ok "a refused discovered name preserves every skill"
+else
+  bad "a refused discovered name preserves every skill" "fixture contents changed"
+fi
+
+normal=Tiny_2.0-rc
+vskill "$TMP/$normal" "$normal" 1
+run_in "$PROJ" "$PUBLISH/prepare-skill-repo.sh" --github-user Test_1.0-rc "$TMP/$normal"
+check "a normal frontmatter name prepares the individual repository" 0
+mkdir -p "$SH/$normal/.git"
+cp "$TMP/$normal/SKILL.md" "$SH/$normal/"
+run_in "$PROJ" env SKILLS_HOME="$SH" "$PUBLISH/sync-individual-repos.sh" --github-user Test_1.0-rc "$normal"
+check "a normal typed name syncs the individual repository" 0
+if grep -Fxq "# Contributing to $normal" "$TMP/$normal/CONTRIBUTING.md" && cmp -s "$TMP/$normal/CONTRIBUTING.md" "$SH/$normal/CONTRIBUTING.md"; then
+  ok "both scripts render the skill name in the contribution guide"
+else
+  bad "both scripts render the skill name in the contribution guide" "unexpected contribution guide"
+fi
+
 run_in "$PROJ" "$PUBLISH/apply-branch-protection.sh" --no-such-option
 check "apply-branch-protection: unknown option exits non-zero" nonzero "" 'Unknown option'
 for name in prepare-plugin validate-plugin validate-pre-sync sync-monorepo release-monorepo install-plugin prepare-skill-repo sync-individual-repos apply-branch-protection; do
