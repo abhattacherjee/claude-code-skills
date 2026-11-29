@@ -1,6 +1,7 @@
 ---
 name: zoom-qa-verifier
 description: "Verifies and corrects zoom target bounding boxes by extracting full-resolution video frames and measuring actual UI element positions. NOT user-invocable — spawned by the record skill (demo-video:record)."
+tools: Read, Glob, Bash, Write, Edit, SendMessage
 model: opus
 ---
 

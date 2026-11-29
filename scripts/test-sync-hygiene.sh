@@ -21,11 +21,10 @@ set -euo pipefail
 #   5. An empty skill list printed "Skills to sync (1):" and a bare "  - "
 #      bullet, because `echo ""` still emits a newline for `wc -l` to count.
 #
-# Every assertion below was proven to FAIL against a deliberately un-fixed build
-# of sync-monorepo.sh before being committed: the guarded change was reverted in
-# a scratch copy, SYNC_SCRIPT was pointed at that copy, and the assertion was
-# confirmed red. An assertion that passes against unfixed code is worse than no
-# assertion.
+# The original #74 regressions were verified by reverting each fix in a
+# scratch copy and pointing SYNC_SCRIPT at it. Later sections also include
+# positive controls. The #94 cases require a refusal in preview before they
+# exercise the same input with writes enabled.
 #
 #   6. All three name-emitting sites in discovery used `echo`, which consumes a
 #      leading -n/-e/-E as its own option. filter_skill_candidates dropped such a
@@ -77,10 +76,9 @@ set -euo pipefail
 #      plugin auto-build fails exits 1 rather than warning and going on to
 #      regenerate a catalogue describing a plugin it could not build.
 #
-# The whole run is hermetic: 18 throwaway SKILLS_HOMEs, a fixture directory
-# that is deliberately never a SKILLS_HOME, a throwaway monorepo per scenario, the syncs
-# invoked from a throwaway cwd, and `gh` shimmed off PATH so nothing reaches the
-# network. The live repo is never passed to sync-monorepo.sh or prepare-plugin.sh.
+# The named fixtures include 18 throwaway SKILLS_HOMEs. Individual regressions
+# also create scratch homes and monorepos. Syncs run from a throwaway cwd with
+# a gh shim. The live repo is never passed to sync-monorepo.sh or prepare-plugin.sh.
 #
 # Counts are `grep -oE '^[A-Z_]*(MONOREPO|SKILLS_HOME)[A-Z_]*_FIXTURE=' | sort -u`
 # over this file — re-derive them the same way rather than incrementing by hand.
@@ -459,8 +457,7 @@ PREPARE_OUT_DIR="$SCRATCH_DIR/prepare-out"
 # file lands somewhere this harness owns and its cleanup can be asserted rather
 # than assumed. Its `mktemp "${TMPDIR:-/tmp}/plugin-manifest.XXXXXX"` honours
 # TMPDIR by way of the explicit template; a bare `mktemp` on macOS would not
-# (BSD mktemp resolves _CS_DARWIN_USER_TEMP_DIR instead — the same divergence
-# the MKTEMP_PARENT probe below exists for).
+# (BSD mktemp can resolve _CS_DARWIN_USER_TEMP_DIR instead).
 PREPARE_TMPDIR="$SCRATCH_DIR/prepare-tmpdir"
 
 # A TMPDIR that cannot hold a file, used to prove the location above is actually
@@ -1102,6 +1099,7 @@ cat > "$PREPARE_FIXTURE_DIR/objentry-plugin/fixture-agent.md" <<'EOF'
 ---
 name: fixture-agent
 description: Throwaway fixture agent, object-form. Use when: testing.
+tools: Read
 ---
 
 Fixture agent body.
@@ -1243,15 +1241,10 @@ metadata:
 SEEDEOF
 }
 
-# Snapshot the directory mktemp -d actually writes into, so the auto-build
-# temp-stage cleanup can be asserted behaviourally. The parent is probed at
-# runtime rather than assumed to be ${TMPDIR:-/tmp}: BSD mktemp on macOS ignores
-# TMPDIR (verified — it resolves _CS_DARWIN_USER_TEMP_DIR instead) while GNU
-# mktemp honours it, so a TMPDIR-scoped assertion would be live in CI and a
-# silent no-op on a developer machine.
-_MKTEMP_PROBE="$(mktemp -d)"
-MKTEMP_PARENT="$(dirname "$_MKTEMP_PROBE")"
-rmdir "$_MKTEMP_PROBE"
+# The auto-build stage explicitly uses this temp parent on both BSD and GNU.
+# Resolve symlinks first (macOS /tmp -> private/tmp): `find` on a symlinked
+# root lists nothing, which would let the cleanup assertion pass vacuously.
+MKTEMP_PARENT="$(cd "${TMPDIR:-/tmp}" && pwd -P)"
 
 # LC_ALL=C so the two snapshots are ordered identically byte-wise whatever the
 # ambient locale is — `comm` requires its inputs in the collation order it
@@ -1259,6 +1252,14 @@ rmdir "$_MKTEMP_PROBE"
 snapshot_mktemp_parent() {
     LC_ALL=C find "$MKTEMP_PARENT" -maxdepth 1 -mindepth 1 2>/dev/null | LC_ALL=C sort
 }
+
+# Positive control: the snapshot must see a directory created in MKTEMP_PARENT.
+SNAPSHOT_PROBE="$MKTEMP_PARENT/snapshot-probe.$$.$RANDOM"
+mkdir "$SNAPSHOT_PROBE"
+SNAPSHOT_PROBE_SEEN=missing
+if snapshot_mktemp_parent | grep -xF "$SNAPSHOT_PROBE" >/dev/null; then SNAPSHOT_PROBE_SEEN=present; fi
+rmdir "$SNAPSHOT_PROBE"
+assert_eq "snapshot_mktemp_parent sees a directory created in MKTEMP_PARENT" present "$SNAPSHOT_PROBE_SEEN"
 
 TMP_BEFORE="$SCRATCH_DIR/mktemp-parent.before"
 TMP_AFTER="$SCRATCH_DIR/mktemp-parent.after"
@@ -1632,7 +1633,7 @@ snapshot_mktemp_parent > "$TMP_AFTER"
 # from "could not find a skill source". TMPDIR is redirected into a directory
 # this harness owns so the normalised-manifest temp file's cleanup is assertable.
 # $4/$5 override TMPDIR and the output directory; both default to the ordinary
-# ones. Only the unusable-TMPDIR run below passes them.
+# ones. Further arguments are passed through to prepare-plugin.sh.
 run_prepare() {
     local fixture="$1" stdout_log="$2" stderr_log="$3"
     local tmpdir="${4:-$PREPARE_TMPDIR}" outdir="${5:-$PREPARE_OUT_DIR/$fixture}"
@@ -1642,7 +1643,7 @@ run_prepare() {
         PATH="$GH_SHIM_DIR:$PATH" \
         TMPDIR="$tmpdir" \
             "$PREPARE_SCRIPT" \
-                --output-dir "$outdir" \
+                "${@:6}" --output-dir "$outdir" \
                 --github-user harness-fixture-user \
                 "$PREPARE_FIXTURE_DIR/$fixture/plugin-manifest.json"
     ) >"$stdout_log" 2>"$stderr_log" || rc=$?
@@ -3690,6 +3691,7 @@ cat > "$SKILLS_HOME_GOODMANIFEST_FIXTURE/goodmanifest-skill/agents-src/control-a
 ---
 name: control-agent
 description: Throwaway fixture agent — proves a well-formed agents[] entry is still copied (#73, harness defect 14 positive control). Use when: testing.
+tools: Read
 ---
 
 GOODMANIFEST-AGENT-MARKER
@@ -3912,22 +3914,15 @@ assert_contains "…with its real content, not an empty file" \
     "$(cat "$MONOREPO_GOODMANIFEST_FIXTURE/goodmanifest-skill/agents/control-agent.md" 2>/dev/null || true)"
 
 # ------------------------------------------------------------------
-# Defect 13 — the failure record must survive its own reporting
+# Defect 13 — a failure reading the build log must not hide the build failure
 # ------------------------------------------------------------------
-#
-# A `/` in the manifest's `.name` puts a directory separator in $_BUILD_LOG's
-# path, so the `>"$_BUILD_LOG"` redirect fails (its parent does not exist), the
-# build is treated as failed, and the `sed` that reports it fails too.
-#
-# NOTE: rc is 1 both before and after the fix and is therefore NOT the
-# discriminator — pre-fix the run dies from `set -e` on the failed sed, which
-# also happens to exit 1. The discriminator is whether the collected-failure
-# SUMMARY prints: pre-fix the run is dead before `_FAILED_BUILDS=` is assigned,
-# so the "names every broken manifest in one pass" line never appears at all.
+# A slash in the plugin name used to cause the log failure. Since #94 those
+# names stop in preflight. Use a valid name, a missing source and a failing
+# log reader so the collected-failure summary still gets exercised.
 cat > "$SKILLS_HOME_SLASHLOG_FIXTURE/slashlog-skill/SKILL.md" <<'EOF'
 ---
 name: slashlog-skill
-description: Throwaway fixture skill whose manifest name contains a slash (#73; harness defect 13). Use when: testing.
+description: Throwaway fixture skill for a build whose log cannot be read. Use when: testing.
 metadata:
   version: 1.0.0
 ---
@@ -3938,13 +3933,13 @@ cp "$SKILLS_HOME_SLASHLOG_FIXTURE/slashlog-skill/SKILL.md" \
    "$MONOREPO_SLASHLOG_FIXTURE/slashlog-skill/SKILL.md"
 cat > "$SKILLS_HOME_SLASHLOG_FIXTURE/slashlog-skill/plugin-manifest.json" <<'EOF'
 {
-  "name": "slash/name",
+  "name": "slashlog-plugin",
   "version": "1.0.0",
-  "description": "Throwaway fixture plugin whose name carries a slash (#73; harness defect 13).",
+  "description": "Throwaway fixture for build failure reporting.",
   "skills": [
     {
       "name": "slashlog-skill",
-      "source": "."
+      "source": "./missing-source"
     }
   ],
   "commands": []
@@ -3952,17 +3947,27 @@ cat > "$SKILLS_HOME_SLASHLOG_FIXTURE/slashlog-skill/plugin-manifest.json" <<'EOF
 EOF
 
 SLASHLOG_RC=0
-run_sync "$SKILLS_HOME_SLASHLOG_FIXTURE" "$MONOREPO_SLASHLOG_FIXTURE" \
-    "$SCRATCH_DIR/slashlog-stdout.log" "$SCRATCH_DIR/slashlog-stderr.log" || SLASHLOG_RC=$?
+mkdir -p "$SCRATCH_DIR/slashlog-bin"
+cat > "$SCRATCH_DIR/slashlog-bin/sed" <<'EOF'
+#!/bin/sh
+case "${2:-}" in
+    */slashlog-plugin.log) echo 'fixture: cannot read build log' >&2; exit 1 ;;
+esac
+exec "$REAL_SED" "$@"
+EOF
+chmod +x "$SCRATCH_DIR/slashlog-bin/sed"
+(
+    REAL_SED=$(command -v sed)
+    export REAL_SED PATH="$SCRATCH_DIR/slashlog-bin:$PATH"
+    run_sync "$SKILLS_HOME_SLASHLOG_FIXTURE" "$MONOREPO_SLASHLOG_FIXTURE" \
+        "$SCRATCH_DIR/slashlog-stdout.log" "$SCRATCH_DIR/slashlog-stderr.log"
+) || SLASHLOG_RC=$?
 SLASHLOG_STDERR="$(cat "$SCRATCH_DIR/slashlog-stderr.log")"
 SLASHLOG_MANIFEST="$SKILLS_HOME_SLASHLOG_FIXTURE/slashlog-skill/plugin-manifest.json"
 
-# --- Assertions: defect 13. Verified red against the pre-fix build: the
-# per-manifest "ERROR: prepare-plugin.sh failed for …" line printed, then the
-# sed failed and set -e killed the run — so the collected-failure summary below
-# was absent from stderr entirely. ---
-assert_eq "a manifest name containing a slash still ends the run at exit 1" \
+assert_eq "a plugin build with an unreadable log still ends the run at exit 1" \
     "1" "$SLASHLOG_RC"
+assert_contains "the log reader failed" "fixture: cannot read build log" "$SLASHLOG_STDERR"
 assert_contains "…the per-manifest failure line still prints" \
     "ERROR: prepare-plugin.sh failed for $SLASHLOG_MANIFEST" "$SLASHLOG_STDERR"
 assert_contains "…and the collected-failure summary survives the sed that cannot read its own log" \
@@ -7640,6 +7645,276 @@ for _i in 1 2 3; do
     assert_eq "…and closed, with no placeholder in prose (perl, indent $_i)" "1" \
         "$(r195_lib section_has_prose_placeholder "$(r195_lib extract_section "$SCRATCH_DIR/r195-x6-$_i.md" "Usage Notes")" >/dev/null; echo $?)"
 done
+
+# Issue #94 — names used as paths must be one path component
+
+i94_stdout="$SCRATCH_DIR/i94.stdout"
+i94_stderr="$SCRATCH_DIR/i94.stderr"
+
+i94_snapshot() (
+    cd "$1"
+    local prune="${2:-}"
+    find . -path "$prune" -prune -o -print | LC_ALL=C sort
+    find . -path "$prune" -prune -o -type f -exec cksum {} + | LC_ALL=C sort
+)
+
+# The harness also runs against historical scripts. Require the expected
+# preflight refusal in preview before exercising the same inputs with writes
+# enabled. Keep logs outside every snapshot.
+i94_refusal() {
+    local label="$1" diagnostic="$2" context="$3" mode rc err
+    shift 3
+    for mode in preview write; do
+        rc=0
+        if [[ "$mode" == preview ]]; then "$@" --dry-run || rc=$?
+        else "$@" || rc=$?
+        fi
+        err=$(cat "$i94_stderr")
+        assert_eq "$label ($mode) exits 1" 1 "$rc"
+        assert_contains "$label ($mode) identifies the invalid name" "$diagnostic" "$err"
+        assert_contains "$label ($mode) identifies the context" "$context" "$err"
+        if [[ "$rc" != 1 || "$err" != *"$diagnostic"* || "$err" != *"$context"* ]]; then break; fi
+    done
+}
+
+i94_manifest() {
+    jq -n --arg name "$1" '{name: $name, version: "1.0.0", description: "Name validation fixture.",
+        skills: [{name: "s", source: "."}], commands: []}'
+}
+
+i94_k=0
+for i94_name in '../../victim94' 'a/b' '..' '.' $'a\nb' $'tail\n' '' object; do
+    i94_k=$((i94_k + 1))
+    i94_tree="$SCRATCH_DIR/i94-$i94_k"
+    i94_mono="$i94_tree/root/mono"
+    i94_manifest_path="$i94_mono/evil/plugin-manifest.json"
+    mkdir -p "$i94_mono/evil" "$i94_tree/home" "$i94_tree/root/victim94" "$i94_tree/tmp/a/b"
+    seed_top_level_skill "$i94_mono"
+    printf 'keep\n' > "$i94_tree/root/victim94/precious.txt"
+    if [[ "$i94_name" == object ]]; then
+        i94_label="T2 object"
+        i94_manifest s | jq '.name = {x: "../../victim94"}' > "$i94_manifest_path"
+        i94_reason="name: is a object, not a string"
+    else
+        i94_label="T1 $(printf %q "$i94_name")"
+        i94_manifest "$i94_name" > "$i94_manifest_path"
+        i94_reason="name: $(printf %q "$i94_name") is not a single path component"
+    fi
+    i94_before=$(i94_snapshot "$i94_tree" ./root/mono)
+    i94_mono_before=$(i94_snapshot "$i94_mono")
+    TMPDIR="$i94_tree/tmp/a/b" i94_refusal "#94 $i94_label" "$i94_manifest_path: $i94_reason" \
+        "Nothing was changed" run_sync "$i94_tree/home" "$i94_mono" "$i94_stdout" "$i94_stderr"
+    assert_eq "#94 $i94_label preserves siblings and stage" "$i94_before" "$(i94_snapshot "$i94_tree" ./root/mono)"
+    assert_eq "#94 $i94_label preserves monorepo" "$i94_mono_before" "$(i94_snapshot "$i94_mono")"
+done
+
+for i94_name in '../x' 'a/b' '..' '.' $'a\nb' '' $'\n'; do
+    i94_k=$((i94_k + 1))
+    i94_fixture="i94-prep-$i94_k"
+    i94_manifest_path="$PREPARE_FIXTURE_DIR/$i94_fixture/plugin-manifest.json"
+    i94_out="$PREPARE_OUT_DIR/$i94_fixture"
+    mkdir -p "$PREPARE_FIXTURE_DIR/$i94_fixture"
+    i94_manifest "$i94_name" > "$i94_manifest_path"
+    i94_label="#94 T3 $(printf %q "$i94_name")"
+    i94_refusal "$i94_label" "name: $(printf %q "$i94_name") is not a single path component" \
+        "in $i94_manifest_path" run_prepare "$i94_fixture" "$i94_stdout" "$i94_stderr" "$PREPARE_TMPDIR" "$i94_out"
+    assert_eq "$i94_label creates no output directory" absent "$(if [[ -e "$i94_out" ]]; then echo present; else echo absent; fi)"
+done
+
+i94_tree="$SCRATCH_DIR/i94-build"
+i94_cwd="$i94_tree/cwd/a/b"
+i94_manifest_path="$i94_tree/plugin-manifest.json"
+mkdir -p "$i94_cwd/build" "$i94_tree/cwd/decoy94" "$i94_tree/tmp"
+printf 'keep\n' > "$i94_tree/cwd/decoy94/precious.txt"
+i94_manifest '../../../decoy94' > "$i94_manifest_path"
+i94_default_prepare() (
+    cd "$i94_cwd"
+    TMPDIR="$i94_tree/tmp" "$PREPARE_SCRIPT" --github-user harness-fixture-user "$@" "$i94_manifest_path" \
+        >"$i94_stdout" 2>"$i94_stderr"
+)
+i94_before=$(i94_snapshot "$i94_tree")
+i94_refusal "#94 T3b default output" "name: ../../../decoy94 is not a single path component" \
+    "in $i94_manifest_path" i94_default_prepare
+assert_eq "#94 T3b preserves build parent and decoy" "$i94_before" "$(i94_snapshot "$i94_tree")"
+
+for i94_field in skills commands agents; do
+    case "$i94_field" in
+        skills) i94_name='../../../pp_victim94/landed'; i94_source='.' ;;
+        commands) i94_name='../c94'; i94_source='entry.md' ;;
+        agents) i94_name='../a94'; i94_source='entry.md' ;;
+    esac
+    i94_fixture="i94-$i94_field"
+    i94_dir="$PREPARE_FIXTURE_DIR/$i94_fixture"
+    i94_tree="$SCRATCH_DIR/i94-output-$i94_field"
+    mkdir -p "$i94_dir" "$i94_tree/build"
+    cp "$PREPARE_FIXTURE_DIR/legacy-plugin/SKILL.md" "$i94_dir/SKILL.md"
+    printf 'Fixture source.\n' > "$i94_dir/entry.md"
+    i94_manifest ok94-plugin | jq --arg key "$i94_field" --arg n "$i94_name" --arg s "$i94_source" \
+        '.[$key] = [{name: $n, source: $s}]' > "$i94_dir/plugin-manifest.json"
+    i94_before=$(i94_snapshot "$i94_tree")
+    i94_refusal "#94 T4 $i94_field" "${i94_field}[0].name: $i94_name is not a single path component" \
+        "in $i94_dir/plugin-manifest.json" run_prepare "$i94_fixture" "$i94_stdout" "$i94_stderr" \
+        "$PREPARE_TMPDIR" "$i94_tree/build/plugin"
+    assert_eq "#94 T4 $i94_field preserves output tree" "$i94_before" "$(i94_snapshot "$i94_tree")"
+done
+
+i94_tree="$SCRATCH_DIR/i94-argv"
+i94_mono="$i94_tree/mono/m"
+i94_home="$i94_tree/home/skills"
+seed_top_level_skill "$i94_mono"
+mkdir -p "$i94_home" "$i94_tree/home/evil94/scripts" "$i94_tree/mono/evil94/scripts"
+cp "$i94_mono/seed-skill/SKILL.md" "$i94_tree/home/evil94/SKILL.md"
+printf 'keep\n' > "$i94_tree/mono/evil94/scripts/precious.txt"
+i94_before=$(i94_snapshot "$i94_tree")
+for i94_flag in --skills --add; do
+    i94_refusal "#94 T5 $i94_flag" "../evil94 is not a single path component" "$i94_flag" \
+        run_sync "$i94_home" "$i94_mono" "$i94_stdout" "$i94_stderr" "$i94_flag" ../evil94
+    i94_refusal "#94 T5 $i94_flag init" "$(printf %q $'tail\n') is not a single path component" "$i94_flag" \
+        run_sync "$i94_home" "$i94_tree/new" "$i94_stdout" "$i94_stderr" --init "$i94_flag" $'seed-skill,,tail\n,'
+    assert_eq "#94 T5 $i94_flag preserves source, destination and init parent" "$i94_before" "$(i94_snapshot "$i94_tree")"
+done
+
+# Explicitly selected hidden sources are outside the ordinary manifest glob.
+i94_dir="$i94_home/.selected"
+mkdir -p "$i94_dir"
+cp "$i94_mono/seed-skill/SKILL.md" "$i94_dir/SKILL.md"
+i94_manifest ok94-plugin | jq '.agents = [{name: "a/b", source: "SKILL.md"}]' > "$i94_dir/plugin-manifest.json"
+i94_before=$(i94_snapshot "$i94_tree")
+i94_refusal "#94 selected dot-directory" "$i94_dir/plugin-manifest.json: agents[0].name: a/b is not a single path component" \
+    "Nothing was changed" run_sync "$i94_home" "$i94_mono" "$i94_stdout" "$i94_stderr" --skills .selected
+assert_eq "#94 selected dot-directory preserves monorepo" "$i94_before" "$(i94_snapshot "$i94_tree")"
+
+# The same refusal through --add.
+i94_refusal "#94 selected dot-directory via --add" "$i94_dir/plugin-manifest.json: agents[0].name: a/b is not a single path component" \
+    "Nothing was changed" run_sync "$i94_home" "$i94_mono" "$i94_stdout" "$i94_stderr" --add .selected
+assert_eq "#94 selected dot-directory via --add preserves monorepo" "$i94_before" "$(i94_snapshot "$i94_tree")"
+rm -rf "$i94_dir"
+
+# Positive control: a valid manifest in a selected dot-directory syncs.
+i94_dir="$i94_home/.selected2"
+mkdir -p "$i94_dir"
+cp "$i94_mono/seed-skill/SKILL.md" "$i94_dir/SKILL.md"
+printf 'Agent body.\n' > "$i94_dir/agent-src.md"
+i94_manifest ok94-plugin | jq '.agents = [{name: "ok-agent", source: "agent-src.md"}]' > "$i94_dir/plugin-manifest.json"
+i94_rc=0
+run_sync "$i94_home" "$i94_mono" "$i94_stdout" "$i94_stderr" --skills .selected2 || i94_rc=$?
+assert_eq "#94 selected dot-directory with a valid manifest exits 0" 0 "$i94_rc"
+assert_file_exists "#94 selected dot-directory publishes the agent" "$i94_mono/.selected2/agents/ok-agent.md"
+
+i94_tree="$SCRATCH_DIR/i94-positive"
+mkdir -p "$i94_tree/home"
+seed_top_level_skill "$i94_tree/mono"
+i94_manifest_path="$i94_tree/mono/seed-skill/plugin-manifest.json"
+i94_manifest ok94-plugin | jq '.skills[0].name = "seed-skill"' > "$i94_manifest_path"
+i94_rc=0
+run_sync "$i94_tree/home" "$i94_tree/mono" "$i94_stdout" "$i94_stderr" || i94_rc=$?
+assert_eq "#94 T6(a) builds a valid top-level manifest" 0 "$i94_rc"
+assert_file_exists "#94 T6(a) publishes plugin.json" "$i94_tree/mono/plugins/ok94-plugin/.claude-plugin/plugin.json"
+
+for i94_name in 'ok94-plugin' '-n' 'my skill' 'UPPER' '' '.' '..' 'a/b' $'a\nb' $'a\rb' $'a\tb' $'tail\n' $'x\177'; do
+    case "$i94_name" in ok94-plugin|-n|'my skill'|UPPER) i94_want=0 ;; *) i94_want=1 ;; esac
+    i94_rc=0
+    r195_lib is_path_component "$i94_name" || i94_rc=$?
+    assert_eq "#94 T6(b) is_path_component $(printf %q "$i94_name")" "$i94_want" "$i94_rc"
+done
+
+# Check all diagnostics in one call, including indexes after skipped entries
+# and fallback names from the filesystem. Non-arrays have no indexed names.
+i94_manifest_path="$SCRATCH_DIR/i94-fields.json"
+printf '%s\n' '{"name":null,"skills":[false,"a\n",{"name":7}],"commands":["skip",{}],"agents":{}}' > "$i94_manifest_path"
+i94_rc=0
+i94_errors=$(r195_lib manifest_name_errors "$i94_manifest_path" $'dir\n') || i94_rc=$?
+assert_eq "#94 multiple invalid names exit 1" 1 "$i94_rc"
+assert_eq "#94 every field keeps its index, type and complete value" \
+    "$(printf 'name: %q is not a single path component\nskills[1].name: %q is not a single path component\nskills[2].name: is a number, not a string\ncommands[1].name: is a null, not a string' $'dir\n' $'a\n')" "$i94_errors"
+printf '%s\n' '{"skills":{},"commands":false,"agents":"unused"}' > "$i94_manifest_path"
+i94_rc=0
+i94_errors=$(r195_lib manifest_name_errors "$i94_manifest_path" 'my skill') || i94_rc=$?
+assert_eq "#94 a safe fallback with non-array collections exits 0" 0 "$i94_rc"
+assert_eq "#94 safe names have no diagnostics" "" "$i94_errors"
+i94_rc=0
+i94_errors=$(r195_lib manifest_name_errors "$i94_manifest_path") || i94_rc=$?
+assert_eq "#94 a missing name without fallback exits 1" 1 "$i94_rc"
+assert_eq "#94 a missing name without fallback is identified" "name: missing" "$i94_errors"
+
+# A real tab in a name is a control character.
+printf '%s\n' '{"name":"a\tb"}' > "$i94_manifest_path"
+i94_rc=0
+i94_errors=$(r195_lib manifest_name_errors "$i94_manifest_path") || i94_rc=$?
+assert_eq "#94 a name holding a tab exits 1" 1 "$i94_rc"
+assert_eq "#94 a name holding a tab is identified" \
+    "$(printf 'name: %q is not a single path component' $'a\tb')" "$i94_errors"
+
+# NUL: bash drops the NUL byte on decode, so it is detected while the value is
+# still JSON and refused with its own diagnostic.
+printf '%s\n' '{"name":"a\u0000b"}' > "$i94_manifest_path"
+i94_rc=0
+i94_errors=$(r195_lib manifest_name_errors "$i94_manifest_path" 2>/dev/null) || i94_rc=$?
+assert_eq "#94 an embedded NUL in a\\u0000b exits 1" 1 "$i94_rc"
+assert_eq "#94 an embedded NUL is identified" "name: contains a NUL byte, not a single path component" "$i94_errors"
+printf '%s\n' '{"name":"..\u0000"}' > "$i94_manifest_path"
+i94_rc=0
+i94_errors=$(r195_lib manifest_name_errors "$i94_manifest_path" 2>/dev/null) || i94_rc=$?
+assert_eq "#94 a name that is .. once the NUL is dropped exits 1" 1 "$i94_rc"
+# A trailing NUL on an otherwise valid name: only the NUL check can refuse it,
+# so a check that skipped the last character would turn this red.
+printf '%s\n' '{"name":"ab\u0000"}' > "$i94_manifest_path"
+i94_rc=0
+i94_errors=$(r195_lib manifest_name_errors "$i94_manifest_path" 2>/dev/null) || i94_rc=$?
+assert_eq "#94 a trailing NUL in ab\\u0000 exits 1" 1 "$i94_rc"
+assert_eq "#94 a trailing NUL is identified" "name: contains a NUL byte, not a single path component" "$i94_errors"
+
+# Fail closed: when the record read yields nothing, the loop processes no
+# record. A shadowed jq that prints nothing and exits 0 drives that path.
+i94_shadow_jq_errors() { jq() { return 0; }; manifest_name_errors "$@"; }
+printf '%s\n' '{"name":"ok94-plugin"}' > "$i94_manifest_path"
+i94_rc=0
+i94_errors=$(r195_lib i94_shadow_jq_errors "$i94_manifest_path") || i94_rc=$?
+assert_eq "#94 an unreadable record set exits 1" 1 "$i94_rc"
+assert_eq "#94 an unreadable record set is identified" "could not read manifest names" "$i94_errors"
+
+# Backstop in the auto-build loop: the early pass reads names with `jq -rs`;
+# the loop re-reads with its own expression. A PATH shim that returns a
+# traversing name only for that exact expression makes the two reads differ.
+i94_tree="$SCRATCH_DIR/i94-backstop"
+i94_shim="$i94_tree/shim"
+i94_real_jq="$(command -v jq)"
+mkdir -p "$i94_shim" "$i94_tree/home" "$i94_tree/mono"
+seed_top_level_skill "$i94_tree/mono"
+mkdir -p "$i94_tree/home/bs94"
+cp "$i94_tree/mono/seed-skill/SKILL.md" "$i94_tree/home/bs94/SKILL.md"
+i94_manifest ok94-plugin > "$i94_tree/home/bs94/plugin-manifest.json"
+cat > "$i94_shim/jq" <<SHIM
+#!/bin/bash
+if [[ "\$1" == -jr && "\$2" == 'if .name == null then empty else .name, "." end' ]]; then
+  printf '../escape94.'
+  exit 0
+fi
+exec "$i94_real_jq" "\$@"
+SHIM
+chmod +x "$i94_shim/jq"
+i94_rc=0
+PATH="$i94_shim:$PATH" run_sync "$i94_tree/home" "$i94_tree/mono" "$i94_stdout" "$i94_stderr" || i94_rc=$?
+assert_eq "#94 backstop in the auto-build loop exits 1" 1 "$i94_rc"
+assert_contains "#94 backstop in the auto-build loop names the plugin name" \
+    "plugin name <../escape94> is not a single path component" "$(cat "$i94_stderr")"
+
+# Same backstop with a trailing newline before the sentinel dot. A trim that
+# goes through command substitution would strip the newline and accept "bad94".
+cat > "$i94_shim/jq" <<SHIM
+#!/bin/bash
+if [[ "\$1" == -jr && "\$2" == 'if .name == null then empty else .name, "." end' ]]; then
+  printf 'bad94\n.'
+  exit 0
+fi
+exec "$i94_real_jq" "\$@"
+SHIM
+chmod +x "$i94_shim/jq"
+i94_rc=0
+PATH="$i94_shim:$PATH" run_sync "$i94_tree/home" "$i94_tree/mono" "$i94_stdout" "$i94_stderr" || i94_rc=$?
+assert_eq "#94 backstop keeps a trailing newline in the plugin name and exits 1" 1 "$i94_rc"
+assert_contains "#94 backstop with a trailing newline names the plugin name" \
+    "plugin name <$(printf %q $'bad94\n')> is not a single path component" "$(cat "$i94_stderr")"
 
 echo ""
 if [[ "$FAIL_COUNT" -eq 0 ]]; then

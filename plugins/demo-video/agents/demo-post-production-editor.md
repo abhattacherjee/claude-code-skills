@@ -1,6 +1,7 @@
 ---
 name: demo-post-production-editor
 description: "Post-production editor who reviews the final demo video output for quality, verifying zoom targets match voiceover, pacing feels natural, and the overall narrative is compelling. Can request re-cuts from other agents. NOT user-invocable — spawned by the record skill (demo-video:record)."
+tools: Read, Glob, Bash, Write
 model: opus
 ---
 

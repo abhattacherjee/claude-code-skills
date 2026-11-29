@@ -2,7 +2,8 @@
 
 When you dispatch a sub-agent — or any delegated command — to mutate state (commit,
 push, write a file, revert, update an issue/board, run tests, delete a branch, merge a
-PR), the agent's narration is a **claim, not evidence**. Verify every claim against
+PR), the agent's narration is a **claim, not evidence**. (Running tests or any code from the
+change needs `RUN_CODE=yes`, SKILL.md Phase 0a.) Verify every claim against
 ground truth **in your own (orchestrator) context** before repeating it to the user.
 
 > "The subagent said done" must never become "I told the user it was done, and it wasn't."
@@ -26,7 +27,7 @@ ground truth **in your own (orchestrator) context** before repeating it to the u
 | "file written/edited" | `test -f <path> && grep -Fc "<change-unique sentinel>" <path>` | sentinel count >= 1 — the sentinel must be unique to THIS change |
 | "reverted" | `git status --porcelain <path>` + `git diff HEAD -- <path>` | **both** empty (no staged/unstaged change, no diff vs HEAD) |
 | "issue/board updated" | `gh issue view N --json state,milestone` / GraphQL re-query | field equals the expected value |
-| "N tests pass" | re-run the authoritative runner (`pytest -q`, `pnpm test`) | the runner's **own** count — NEVER accept a narrated count |
+| "N tests pass" | re-run the authoritative runner (`pytest -q`, `pnpm test`), only with `RUN_CODE=yes` (SKILL.md Phase 0a): on someone else's change the runner runs their code | the runner's **own** count — NEVER accept a narrated count |
 | "branch deleted" | `git ls-remote --heads origin <branch>` | empty output |
 | "PR merged" | `gh pr view N --json state,mergedAt` | `state` == `MERGED` (there is no `merged` field — use `state` + `mergedAt`) |
 
@@ -52,8 +53,9 @@ ground-truth command, and must not be tabulated as a 9th row. A background or pa
 sub-agent that finishes without sending its result leaves you with an idle notification
 and no deliverable.
 
-- Every background-agent dispatch prompt MUST end with:
+- Every background-agent dispatch prompt for an agent that has SendMessage MUST end with:
   **"SendMessage your final result to main; your idle-completion notification is not a
-  deliverable."**
+  deliverable."** The three review agents have no SendMessage: they deliver through their
+  results file (`./dispatch-contract.md`) and their final reply.
 - The orchestrator re-requests the payload on any idle-without-payload notification, and
   never treats "the agent stopped" as "the work was delivered".

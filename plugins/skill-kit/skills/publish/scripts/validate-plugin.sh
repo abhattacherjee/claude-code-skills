@@ -18,6 +18,7 @@ Validates a Claude Code plugin directory against quality rules:
   - Skills pass validate-skill.sh
   - Scripts are executable with proper shebang
   - Agent references in SKILL.md matched against agents/ directory
+  - Agents declare a tools: line in their frontmatter
   - Items declared in plugin.json exist on disk
 
 Options:
@@ -278,6 +279,101 @@ done < <(find "$PLUGIN_DIR/skills" -name 'SKILL.md' -type f 2>/dev/null | sort)
 
 if ! $AGENT_REFS_FOUND; then
   pass "no agent references found in skills (none expected)"
+fi
+
+# ============================================================
+# 8b. Agent tools: every agent declares a tools: line in its frontmatter
+# ============================================================
+# Only the YAML frontmatter is read (line 1 is "---", it ends at the next
+# "---"). A "tools:" line in the body does not count.
+AGENT_FILES=()
+if [[ -d "$PLUGIN_DIR/agents" ]]; then
+  for f in "$PLUGIN_DIR"/agents/*.md; do
+    [[ -f "$f" ]] && AGENT_FILES+=("$f")
+  done
+fi
+if [[ ${#AGENT_FILES[@]} -gt 0 ]]; then
+  echo ""
+  echo "--- agent tools ---"
+  for f in "${AGENT_FILES[@]}"; do
+    base="$(basename "$f")"
+    # awk prints one line: NOFM | NOTOOLS | EMPTY | STAR | TOOLS<TAB><value>
+    RESULT="$(awk '
+      function trim(value) {
+        sub(/^[[:space:]]+/, "", value)
+        sub(/[[:space:]]+$/, "", value)
+        return value
+      }
+      function strip_comment(value,    rest, offset) {
+        if (value ~ /^#/) return ""
+        rest = value
+        # Skip quoted spans before looking for a whitespace-prefixed comment.
+        while (match(rest, /[[:space:]]#|"(\\.|[^"\\])*"|\047[^\047]*\047/)) {
+          if (substr(rest, RSTART, 1) ~ /[[:space:]]/) {
+            return substr(value, 1, offset + RSTART - 1)
+          }
+          offset += RSTART + RLENGTH - 1
+          rest = substr(value, offset + 1)
+        }
+        return value
+      }
+      function add_item(item) {
+        item = trim(item)
+        if (item == "~" || item == "null") return
+        if (item ~ /^".*"$/ || item ~ /^\047.*\047$/) {
+          item = substr(item, 2, length(item) - 2)
+        }
+        if (item == "*") star = 1
+        if (item != "") items = (items == "" ? item : items ", " item)
+      }
+      { sub(/\r$/, "") }
+      NR == 1 { if ($0 != "---") { print "NOFM"; done = 1; exit } ; infm = 1; next }
+      infm && $0 == "---" { closed = 1; infm = 0; exit }
+      infm {
+        if (!seen && $0 ~ /^tools:/) {
+          seen = 1
+          v = trim(strip_comment(substr($0, length("tools:") + 1)))
+          while (sub(/^(![^[:space:]]*|&[^[:space:]]+)[[:space:]]+/, "", v)) {}
+          inlist = (v == "")
+          # A folded or literal block (">-", "|") is a string, not a tool list.
+          if (v ~ /^[>|]/) blockscalar = 1
+          if (!inlist && !blockscalar) {
+            if (v ~ /^\[.*\]$/) v = substr(v, 2, length(v) - 2)
+            count = split(v, parts, ",")
+            for (i = 1; i <= count; i++) add_item(parts[i])
+          }
+          next
+        }
+        if (inlist) {
+          if ($0 ~ /^[[:space:]]*-[[:space:]]+/) {
+            it = $0
+            sub(/^[[:space:]]*-[[:space:]]+/, "", it)
+            add_item(strip_comment(it))
+            next
+          }
+          if ($0 ~ /^[[:space:]]*(#|$)/) next
+          inlist = 0
+        }
+      }
+      END {
+        if (done) exit
+        if (!closed) { print "NOFM"; exit }
+        if (!seen) { print "NOTOOLS"; exit }
+        if (blockscalar) { print "BLOCK"; exit }
+        if (star) { print "STAR"; exit }
+        if (items == "") { print "EMPTY"; exit }
+        print "TOOLS\t" items
+      }' "$f")"
+    case "$RESULT" in
+      NOFM)    fail "agents/$base: no YAML frontmatter" ;;
+      NOTOOLS) fail "agents/$base: no tools: line in frontmatter" ;;
+      EMPTY)   fail "agents/$base: tools: is empty" ;;
+      STAR)    fail "agents/$base: tools: must not be *" ;;
+      BLOCK)   fail "agents/$base: tools: must be a list or comma-separated names, not a block string" ;;
+      TOOLS*)  pass "agents/$base: tools: ${RESULT#TOOLS	}" ;;
+      *)       fail "agents/$base: could not read frontmatter" ;;
+    esac
+  done
 fi
 
 # ============================================================

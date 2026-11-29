@@ -2,7 +2,7 @@
 name: prune-branches
 description: "Audits and cleans stale git branches across local and remote. Use when: (1) repository has accumulated stale feature/hotfix/release branches after merges, (2) Dependabot PRs pile up with superseded older versions, (3) temp branches from git-flow-finish scripts linger as orphans, (4) git branch -d fails with 'not fully merged' on squash-merged branches, (5) periodic repo hygiene after multiple releases or hotfix cycles, (6) Dependabot PRs have been triaged into GitHub issues and the original PRs are stale, (7) 'branch cleanup' or /git-branch-cleanup (the old name of this skill)."
 metadata:
-  version: 2.0.2
+  version: 2.1.0
 ---
 
 # Git Branch Cleanup
@@ -14,30 +14,44 @@ Git Flow workflows and Dependabot generate many branches. After squash-merges, h
 ## Quick Check
 
 ```bash
-# Dry-run audit (report only)
+# 1. Dry run: audit, plan and token. It changes no branch, PR or issue.
+#    It does run `git fetch --prune origin`, which updates remote-tracking refs.
 "${CLAUDE_SKILL_DIR}/scripts/cleanup-branches.sh"
 
-# Actually delete stale branches
-"${CLAUDE_SKILL_DIR}/scripts/cleanup-branches.sh" --delete
+# 2. Show the user the plan and ask. Only after their yes:
+"${CLAUDE_SKILL_DIR}/scripts/cleanup-branches.sh" --delete --confirm <token>
 
 # Usage
 "${CLAUDE_SKILL_DIR}/scripts/cleanup-branches.sh" --help
 ```
 
+Always show the user the `=== Plan ===` lines and get a yes before step 2. Never use a token unless the user has seen the plan it belongs to. If step 2 exits 4, show the new plan and ask again.
+
+The dry run prints the audit, then `=== Plan ===`. The first plan line is `repo <owner/name>`. Next come one `push <url>` line per push URL, as git resolves it (`git remote get-url --push --all origin`, so `insteadOf`, `pushInsteadOf` and an empty `pushurl` reset count), with any `user[:password]@` part removed. The token also hashes the repo's `gh repo view` url and the raw push URLs, which are never printed, so a token only works for the repo and push URLs it was made for. If the repo url lookup or the push URL lookup fails, the run exits 1 before the plan. `--delete` needs one push URL: with more than one it exits 2 (`Refusing to delete: origin has more than one push URL.`) before any write, and the dry run warns. One sorted line per action follows. The line formats are `push <url>`, `local <branch> <sha>`, `remote <branch> <sha>`, `close <pr> superseded-by <newer>`, and `close <pr> tracked`. The last line is `Plan token: <token>`. Step 2 rebuilds the plan and applies it only if the token matches. A missing or different token prints the plan and changes no branch, PR or issue.
+
+- `0` OK.
+- `1` Not a git repo, `gh` or `jq` is missing, or the run could not read the repo or origin's push URLs; nothing was changed.
+- `2` Usage error (an argument is unknown or `--confirm` has no value), or `--delete` with more than one push URL.
+- `3` A lookup failed. The affected branches were left alone. With `--delete`, the run still applies the planned actions and leaves the UNKNOWN branches alone.
+- `4` No token was provided or the plan changed.
+- `5` At least one planned action was not applied: a remote delete was refused or the branch moved, a PR close failed, or a local delete was skipped (for example the branch changed, is checked out in a worktree, or was not verified merged). A branch that is already gone is not a skip. 5 wins over 3.
+
 ## What It Detects
 
 | Category | Detection Method | Deletion Strategy |
 |----------|-----------------|-------------------|
-| Local branches with remote `[gone]` | `git branch -vv \| grep gone` | `git branch -d`, falls back to `-D` only if `gh pr list` confirms a merged PR whose head commit equals the local tip; otherwise skipped |
-| Finished hotfix/release branches | `git merge-base --is-ancestor` against main | `gh api` DELETE on remote ref |
-| Orphan temp branches | Pattern `temp-*` or `feature/temp-*` with no open PR. If the PR lookup fails, the branch is reported as `UNKNOWN`, left alone, and the script exits 3 | `gh api` DELETE on remote ref |
-| Superseded Dependabot PRs | Same dep_key with older PR number | Close PR with comment + delete branch |
+| Local branches with remote `[gone]` | `git for-each-ref` where `%(upstream:track)` is `[gone]` | `git branch -d` when the audited tip is in `HEAD`, or `git branch -D` when a merged PR from the same repo has a head commit equal to the audited tip (checked with `gh pr list`). The script re-reads the tip right before the delete and skips the branch if it moved. Git's own delete refuses a branch in use by a worktree, a rebase or a bisect: `SKIPPED local (git refused: <git's message>)`, exit 5. Otherwise skipped. |
+| Finished hotfix/release branches | `git merge-base --is-ancestor` against main | `git push --force-with-lease` on the audited SHA |
+| Orphan temp branches | Matches `temp-*` or `feature/temp-*` and has no open PR. The tip must be an ancestor of `origin/main` or `origin/develop`, or equal the `headRefOid` of a merged PR from the same repo (`isCrossRepository == false`). Otherwise the branch is reported as `KEPT (unmerged work, no open PR)`. A failed lookup reports `UNKNOWN`, leaves the branch alone, and exits 3. | `git push --force-with-lease` on the audited SHA |
+| Superseded Dependabot PRs | Same dep_key with older PR number | Close PR with comment. Dependabot normally deletes its own branch when its PR closes; the script does not delete it. |
 | Issue-tracked Dependabot PRs | Cross-reference PR with GitHub issues (from triage) | Close PR with issue reference comment |
-| Stale local tracking refs | N/A | `git fetch --prune` (always runs) |
+| Stale local tracking refs | N/A | The opening `git fetch --prune` of origin prunes them in every mode, dry run included. It ignores the configured `remote.origin.fetch`, tags and submodules, does not write `FETCH_HEAD`, and writes only `refs/remotes/origin/*`. A confirmed run fetches once more at the end. |
+
+For remote deletes, the script uses `git push --force-with-lease=refs/heads/<branch>:<audited sha> origin :refs/heads/<branch>`. A branch that moved since the audit is kept. The script closes superseded Dependabot PRs without `--delete-branch`. If a Dependabot branch is left after its PR closed, the next dry run does not list it (the script audits PRs, not their branches). Delete it by hand after checking it.
 
 ## Key Gotchas
 
-### Squash-merged branches need force-delete
+### Squash-merged branches need a PR check
 
 When a PR is squash-merged, the original commits don't appear in the target branch. `git branch -d` rejects the delete because it can't verify the branch was merged:
 
@@ -45,33 +59,65 @@ When a PR is squash-merged, the original commits don't appear in the target bran
 error: the branch 'feature/xyz' is not fully merged
 ```
 
-The script handles this by checking `gh pr list --state all --head <branch>` — it uses `git branch -D` (force delete) only if a PR state is `MERGED` and the local tip equals that PR's head commit. Otherwise, or if the lookup fails, the branch is skipped.
+The script checks `gh pr list --state all --head <branch>`. It deletes the branch only if a merged PR is from the same repo (`isCrossRepository == false`) and its head commit equals the local tip. The delete is `git branch -D`, after a check that the branch still sits at the audited SHA. Otherwise, or if the lookup fails, the branch is skipped.
 
-### Remote-only merged branches are NOT detected by the script
+### The script does not detect remote-only `feature/*` branches
 
-The script's Category 1 only finds branches that exist LOCALLY with a `[gone]` upstream (`git branch -vv | grep gone`). A feature branch that was merged and exists only on the remote — with no local tracking ref — is invisible to all five categories. The script will report "Nothing to clean up!" while merged remote branches linger.
+The script's Category 1 only finds branches that exist LOCALLY with a `[gone]` upstream (`git for-each-ref` with `%(upstream:track)` equal to `[gone]`). It does audit remote `hotfix/*`, `release/*`, `temp-*` and `feature/temp-*` branches; other remote `feature/*` branches are not audited. A `feature/*` branch that was merged and exists only on the remote — with no local tracking ref — is invisible to it. The script will report "Nothing to clean up!" while merged remote `feature/*` branches linger.
 
 Because the branches were squash-merged, `git merge-base --is-ancestor origin/<branch> origin/develop` also returns false (squash discards the original commits), so an ancestor check won't catch them either.
 
 **Manual detection + cleanup** when `git branch -r` shows feature/release/hotfix branches the script ignores:
 
 ```bash
-git fetch --prune origin
-for b in $(git branch -r | grep -E 'feature/|release/|hotfix/' | sed 's| *origin/||'); do
-  state=$(gh pr list --state all --head "$b" --json state --jq '.[0].state' 2>/dev/null)
-  echo "$b -> ${state:-NO_PR}"
-done
-# For each branch whose PR state is MERGED:
-git push origin --delete <branch>
+(
+  export GIT_NO_REPLACE_OBJECTS=1
+  git fetch --prune origin '+refs/heads/*:refs/remotes/origin/*' || { printf '%s\n' 'UNKNOWN (fetch failed)'; exit 1; }
+  branches=$(git for-each-ref --format='%(refname:strip=3)' \
+    'refs/remotes/origin/feature/' 'refs/remotes/origin/release/' \
+    'refs/remotes/origin/hotfix/') || { printf '%s\n' 'UNKNOWN (branch lookup failed)'; exit 1; }
+
+  while IFS= read -r b; do
+    [[ -n "$b" ]] || continue
+    if ! tip=$(git rev-parse "origin/$b"); then
+      printf '%s UNKNOWN\n' "$b"
+      continue
+    fi
+    if ! heads=$(gh pr list --state all --head "$b" --json state,headRefOid,isCrossRepository \
+      --jq '.[] | select(.state == "MERGED" and .isCrossRepository == false) | .headRefOid'); then
+      printf '%s %s UNKNOWN\n' "$b" "$tip"
+      continue
+    fi
+    if grep -Fxq -- "$tip" <<< "$heads"; then
+      printf '%s %s SAFE\n' "$b" "$tip"
+      continue
+    fi
+
+    status=KEEP
+    for base in refs/remotes/origin/develop refs/remotes/origin/main; do
+      git show-ref --verify --quiet "$base" || continue
+      if git merge-base --is-ancestor "$tip" "$base"; then
+        status=SAFE
+        break
+      elif [[ "$?" -ne 1 ]]; then
+        status=UNKNOWN
+        break
+      fi
+    done
+    printf '%s %s %s\n' "$b" "$tip" "$status"
+  done <<< "$branches"
+)
 ```
 
-Verified 2026-06-03 on a real repo: script reported "Nothing to clean up" while 3 squash-merged remote feature branches (PRs #40, #83, #97) still existed; manual PR-state check + `git push origin --delete` removed them.
+Show the user the `SAFE` list with SHAs and get a yes. For each approved branch, run `git push --force-with-lease="refs/heads/<branch>:<tip>" origin ":refs/heads/<branch>"` with the branch and SHA from the list. If the tip has newer commits that neither base branch contains, report `KEEP` even if the PR merged. The branch holds work the merge did not include.
+
+Verified 2026-06-03 on a real repo with an earlier version of this recipe, which checked PR state only: script reported "Nothing to clean up" while 3 squash-merged remote feature branches (PRs #40, #83, #97) still existed; the manual check removed them.
 
 ### Issue-tracked Dependabot PRs need cross-referencing
 
 When `dependabot-triage` classifies a PR as Category B (major version bump), it creates a GitHub issue and labels the PR `needs-dedicated-review`. However, the PR itself stays open indefinitely. The script searches GitHub issues for `"PR #N"` for each open Dependabot PR, then keeps only issues that contain the exact token `PR #N` (case-sensitive, at a word boundary) or the PR's full URL, and that were written by the repo owner or by a login listed in the optional github-board config key `prune_branches.tracking_issue_authors` (for example your triage bot, `"app/<name>"` or `"<name>[bot]"`). A bot is not trusted just for being a bot. With no config, only the owner counts. An issue that only mentions the package never counts. If a tracking issue exists (open or closed), the script prints it and the PR is closed with a comment linking to it.
 
-**Key behavior**: GitHub auto-deletes Dependabot branches when PRs are closed — no separate branch deletion is needed for this category.
+**Key behavior**: Dependabot normally deletes its own branch when its PR closes; the script does not delete it.
 
 ### macOS bash 3.2 compatibility
 
