@@ -8480,6 +8480,14 @@ cp "$r401/skills/seed-skill/SKILL.md" "$r401/repo/.hid/SKILL.md"
 touch "$r401/repo/.hid/old.key"
 check_refused401 "a hidden top-level skill copy" .hid/old.key
 rm -rf "$r401/skills/.hid" "$r401/repo/.hid"
+# A top-level folder whose name starts with two dots is enumerated too: the
+# glob needs its own pattern for it.
+mkdir -p "$r401/skills/..x" "$r401/repo/..x"
+cp "$r401/skills/seed-skill/SKILL.md" "$r401/skills/..x/SKILL.md"
+cp "$r401/skills/seed-skill/SKILL.md" "$r401/repo/..x/SKILL.md"
+touch "$r401/repo/..x/old.key"
+check_refused401 "a top-level skill copy whose name starts with two dots" ..x/old.key
+rm -rf "$r401/skills/..x" "$r401/repo/..x"
 # X-001: a top-level copy whose SKILL.md is missing is still a copy (the source
 # has one, so the sync would write into it).
 rm -f "$r401/repo/seed-skill/SKILL.md"
@@ -8511,7 +8519,7 @@ fi
 chmod 755 "$r401/repo/seed-skill/references/locked"
 rmdir "$r401/repo/seed-skill/references/locked"
 
-# A monorepo path that holds a newline: the top-level listing is null-separated,
+# A monorepo path that holds a newline: the glob yields each folder whole,
 # so the copy is still scanned (X-008).
 nl401="$SCRATCH_DIR/nl"$'\n'"repo"
 mkdir -p "$SCRATCH_DIR/nl401-skills" "$nl401/seed-skill/scripts"

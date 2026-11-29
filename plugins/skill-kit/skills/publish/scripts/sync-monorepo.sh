@@ -308,32 +308,37 @@ refuse_plugin_symlinks() {
 # skill source, with or without its own SKILL.md (the sync writes into a copy
 # whose SKILL.md is missing). Hidden folders are checked; .git and plugins are
 # not. A folder that is its own source (an in-repo skill) is a source, not a
-# copy, and is skipped. Every hit is named. A scan, or the listing of the
-# top-level folders, that fails refuses too. Nothing is removed: the person
-# removes the file and re-runs.
+# copy, and is skipped. Every hit is named. A scan that fails refuses too, and
+# so does a monorepo root that is not readable and searchable. The top-level
+# folders come from a bash glob, not from find output: a glob yields each path
+# whole, so a name with a newline or odd bytes is not split, and there is no
+# temp file or read loop that can fail quietly. The glob has three patterns
+# (plain, .x, ..x) because a glob skips dot names unless asked; symlinked
+# folders are skipped, as find -type d skipped them. Nothing is removed: the
+# person removes the file and re-runs.
 refuse_published_secrets() {
-  local dirs=("$@") d name src hits listing
+  local dirs=("$@") d name src hits had_nullglob=0
   if [[ ${#dirs[@]} -eq 0 ]]; then
     dirs=("$MONOREPO_DIR/plugins")
-    # Null-separated, so a path that holds a newline is still scanned.
-    listing=$(mktemp) || {
-      echo "Error: could not check the published copies for secret-like files" >&2
-      return 1
-    }
-    if ! find "$MONOREPO_DIR" -mindepth 1 -maxdepth 1 -type d -print0 > "$listing"; then
-      rm -f "$listing"
+    if ! [[ -r "$MONOREPO_DIR" && -x "$MONOREPO_DIR" ]]; then
       echo "Error: could not check the published copies for secret-like files" >&2
       return 1
     fi
-    while IFS= read -r -d '' d; do
+    shopt -q nullglob && had_nullglob=1
+    shopt -s nullglob
+    for d in "$MONOREPO_DIR"/* "$MONOREPO_DIR"/.[!.]* "$MONOREPO_DIR"/..?*; do
+      [[ -d "$d" && ! -L "$d" ]] || continue
       name=${d##*/}
       [[ "$name" != .git && "$name" != plugins ]] || continue
-      src=$(skill_source_dir "$name") || { rm -f "$listing"; return 1; }
+      if ! src=$(skill_source_dir "$name"); then
+        [[ $had_nullglob -eq 1 ]] || shopt -u nullglob
+        return 1
+      fi
       [[ -n "$src" ]] || continue
       [[ "$src" -ef "$d" ]] && continue
       dirs+=("$d")
-    done < "$listing"
-    rm -f "$listing"
+    done
+    [[ $had_nullglob -eq 1 ]] || shopt -u nullglob
   fi
   if ! hits=$(published_secret_hits "$MONOREPO_DIR" "${dirs[@]}"); then
     echo "Error: could not check the published copies for secret-like files" >&2
