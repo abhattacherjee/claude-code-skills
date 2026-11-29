@@ -2,6 +2,16 @@
 
 All notable changes to the **github-board** plugin are documented here.
 
+## [1.8.2] - 2026-11-29
+
+### Security
+
+- `prune-branches` 2.1.2: the script asks gh about origin's repo and passes `--repo <origin's url>` to all six `gh pr` and `gh issue` calls (#400). Before, they went to gh's default repo, so in a fork whose default is upstream, a merged upstream PR with the same branch name and tip marked a `temp-*` branch for deletion, an upstream open PR decided `ACTIVE`, and Dependabot PRs were read and closed in upstream. `GH_REPO` and `gh repo set-default` no longer change the repo. An origin gh cannot read as a GitHub repo (a local path, an SSH host alias such as `git@work:owner/repo.git`) now exits 1 before the audit. A push URL that resolves to another repo than the fetch URL makes `--delete` exit 2 before any write; the dry run warns. The manual recipe in `SKILL.md` passes `--repo` too.
+
+### Fixed
+
+- `plan-milestones` 2.3.2 and `plan-week` 2.3.3: a mid-line unclosed `<!--` no longer hides the rest of a PR body (#400). GitHub shows it as text unless `-->` closes it in the same paragraph, so a `Closes #N` after it counts again. A `<!--` that starts a line still hides the rest, as on GitHub. Reading stays linear. The two parsers stay identical. Known limit: a `<!--` that opens a list item (`- <!-- x`) hides the rest on GitHub but not here.
+
 ## [1.8.1] - 2026-11-28
 
 ### Security

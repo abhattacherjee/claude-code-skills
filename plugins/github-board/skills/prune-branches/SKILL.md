@@ -2,7 +2,7 @@
 name: prune-branches
 description: "Audits and cleans stale git branches across local and remote. Use when: (1) repository has accumulated stale feature/hotfix/release branches after merges, (2) Dependabot PRs pile up with superseded older versions, (3) temp branches from git-flow-finish scripts linger as orphans, (4) git branch -d fails with 'not fully merged' on squash-merged branches, (5) periodic repo hygiene after multiple releases or hotfix cycles, (6) Dependabot PRs have been triaged into GitHub issues and the original PRs are stale, (7) 'branch cleanup' or /git-branch-cleanup (the old name of this skill)."
 metadata:
-  version: 2.1.1
+  version: 2.1.2
 ---
 
 # Git Branch Cleanup
@@ -79,9 +79,11 @@ Because the branches were squash-merged, `git merge-base --is-ancestor origin/<b
     'refs/remotes/origin/feature/' 'refs/remotes/origin/release/' \
     'refs/remotes/origin/hotfix/') || { printf '%s\n' 'UNKNOWN (branch lookup failed)'; exit 1; }
   # Ask about origin's repo, not gh's default (an upstream in a fork).
-  repo_url=$(gh repo view "$(git remote get-url origin | sed -E 's#^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@#\1#')" \
-    --json url -q .url 2>/dev/null) && [[ -n "$repo_url" ]] \
-    || { printf '%s\n' 'UNKNOWN (origin is not a GitHub repo gh can read)'; exit 1; }
+  # Drop any user[:password]@ first: argv shows in ps.
+  origin_url=$(git remote get-url origin | sed -E 's,^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@,\1,') \
+    || { printf '%s\n' 'UNKNOWN (origin lookup failed)'; exit 1; }
+  repo_url=$(gh repo view "$origin_url" --json url -q .url 2>/dev/null)
+  [[ -n "$repo_url" ]] || { printf '%s\n' 'UNKNOWN (origin is not a GitHub repo gh can read)'; exit 1; }
 
   while IFS= read -r b; do
     [[ -n "$b" ]] || continue
