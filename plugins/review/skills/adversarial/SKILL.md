@@ -150,7 +150,7 @@ The exit code matters: 3 means the user forced an adversary that is not usable. 
 
 **Setting up Codex:** with the user's consent, install it with `CODEX_INSTALL_HINT`. The user then runs `codex login` themselves.
 
-**Setting up Gemini:** with the user's consent, install it with `npm install -g @google/gemini-cli`. Headless calls need an API key: add `GEMINI_API_KEY=<key>` to `~/.gemini/.env` (recommended; get a key at [Google AI Studio](https://aistudio.google.com/apikey)), or `export GEMINI_API_KEY=<key>`, or set `GOOGLE_GENAI_USE_VERTEXAI=true` and `GOOGLE_CLOUD_PROJECT=<project>`. **Do NOT suggest** `gemini` interactive login — it produces OAuth credentials insufficient for headless `-p`/`-o json` calls.
+**Setting up Gemini:** with the user's consent, install it with `npm install -g @google/gemini-cli@0.46.0`. Headless calls need an API key: add `GEMINI_API_KEY=<key>` to `~/.gemini/.env` (recommended; get a key at [Google AI Studio](https://aistudio.google.com/apikey)), or `export GEMINI_API_KEY=<key>`, or set `GOOGLE_GENAI_USE_VERTEXAI=true` and `GOOGLE_CLOUD_PROJECT=<project>`. **Do NOT suggest** `gemini` interactive login — it produces OAuth credentials insufficient for headless `-p`/`-o json` calls.
 
 ### Step 1 — Detect Mode
 

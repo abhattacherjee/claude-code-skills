@@ -23,6 +23,13 @@ FAKE_JWT = "eyJ" + "hbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jV
 FAKE_GOOGLE = "AI" + "za" + "SyEXAMPLEexampleEXAMPLEexample12345"
 FAKE_STRIPE = "sk" + "_live_" + "EXAMPLEexample1234"
 FAKE_URL = "postgres" + "://admin:" + "hunter2pass@db.internal/app"
+PROVIDER_TOKENS = {
+    "gitlab-token": "glpat-" + "A" * 20,
+    "npm-token": "npm_" + "a" * 36,
+    "huggingface-token": "hf_" + "A" * 34,
+    "pypi-token": "pypi-" + "AgEIcHlwaS5vcmc" + "_" * 50,
+    "sendgrid-key": "SG." + "B" * 22 + "." + "-" * 43,
+}
 PASS_WORD = "pass" + "word"
 PEM_HEAD = "-----BEGIN RSA " + "PRIVATE" + " KEY-----"
 PEM_TAIL = "-----END RSA " + "PRIVATE" + " KEY-----"
@@ -98,6 +105,23 @@ class PatternTests(Base):
                 self.assertEqual(res.returncode, 4, res.stdout + res.stderr)
                 self.assertIn("src/conf.py:2 %s" % name, res.stdout)
                 self.assertNotIn(value, res.stdout + res.stderr)
+
+    def test_new_provider_tokens_and_near_misses(self):
+        import audit_record
+        for name, token in PROVIDER_TOKENS.items():
+            with self.subTest(name=name):
+                res = self.run_scan(self.put("tokens.diff", diff("tokens", token, token[:-1], "x" + token)))
+                self.assertEqual(res.returncode, 4)
+                self.assertEqual(res.stdout.splitlines(), ["tokens:1 " + name])
+                self.assertEqual(audit_record.redact(token)[0], "[REDACTED:%s]" % name)
+
+    def test_placeholder_words_need_alphanumeric_boundaries(self):
+        for word in ("test", "sample", "mock", "fake", "stub", "dummy"):
+            for value, code in (("X" + word + "9abcdefgh", 4), (word + "_value_123", 0),
+                                (word + "-token", 0), ("a." + word + "/abcdef", 0)):
+                with self.subTest(value=value):
+                    res = self.run_scan(self.put("config", '%s = "%s"' % (PASS_WORD, value)))
+                    self.assertEqual(res.returncode, code, res.stdout)
 
     def test_a_quoted_or_env_style_secret_assignment_is_found(self):
         # Split so this file passes its own scan (test_self_scan.py).
@@ -331,6 +355,7 @@ class LinearTimeTests(unittest.TestCase):
         "url long user": ("a", "x://"),
         "private-key header": ("A ", "-----BEGIN "),
         "private-key lines": ("-----BEGIN RSA " + "PRIVATE" + " KEY-----\n", ""),
+        **{name: (token[:-1] + "!", "") for name, token in PROVIDER_TOKENS.items()},
         "github": ("ghp_" + "a" * 35 + "_", ""),
         "github pat": ("github_" + "pat_", ""),
         "aws": ("AKIA", ""),

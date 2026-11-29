@@ -205,7 +205,7 @@ else:
   fi
 fi
 
-CODEX_INSTALL_HINT="npm install -g @openai/codex"
+CODEX_INSTALL_HINT="npm install -g @openai/codex@0.155.1"
 CODEX_AUTH_HINT="Run: codex login   (then re-run the review; the skill checks 'codex login status')"
 
 # eval-safe: KEY='value' with embedded single quotes escaped. bash 3.2's

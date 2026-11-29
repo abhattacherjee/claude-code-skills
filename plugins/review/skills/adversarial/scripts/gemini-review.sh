@@ -151,6 +151,23 @@ Exit codes:
 EOF
 }
 
+# Redact before truncating so a key crossing the cap is masked in full.
+diagnostic() {
+  local message
+  if message="$(python3 -I -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+from audit_record import redact
+text, _ = redact(sys.stdin.buffer.read().decode("utf-8", "replace").rstrip("\n"))
+note = "… (truncated)"
+print(text if len(text) <= 2000 else text[:2000 - len(note)] + note)
+' "$SCRIPT_DIR" 2>/dev/null)"; then
+    printf '%s\n' "$message" >&2
+  else
+    echo "Diagnostic unavailable" >&2
+  fi
+}
+
 # ---- argument parsing ----
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -270,7 +287,7 @@ if (( ${#gemini_config_paths[@]} > 0 )); then
   for changed_path in "${gemini_config_paths[@]:0:5}"; do
     shown="${shown:+$shown, }$changed_path"
   done
-  echo "gemini-review: note: this diff changes Gemini config ($shown); Gemini runs outside the checkout, so it does not load them." >&2
+  echo "gemini-review: note: this diff changes Gemini config ($shown); Gemini runs outside the checkout, so it does not load them." | diagnostic
 fi
 
 if [[ "$MODE" == "judge" ]]; then
@@ -304,7 +321,7 @@ with open(sys.argv[3], "w", encoding="utf-8") as fh:
     fh.write(dump_json([{k: f.get(k) for k in fields} for f in value]) + "\n")
 PYEOF
 )"; then
-    echo "gemini-review: cannot read prior findings $PRIOR_FILE (${NORM_ERR##*$'\n'}); nothing was sent" >&2
+    echo "gemini-review: cannot read prior findings $PRIOR_FILE (${NORM_ERR##*$'\n'}); nothing was sent" | diagnostic
     exit 1
   fi
 fi
@@ -319,7 +336,7 @@ with open(sys.argv[3], "w", encoding="utf-8") as fh:
     fh.write(dump_json(value) + "\n")
 PYEOF
 )"; then
-    echo "gemini-review: $FINDINGS_FILE is not strict JSON (${NORM_ERR##*$'\n'}); nothing was sent" >&2
+    echo "gemini-review: $FINDINGS_FILE is not strict JSON (${NORM_ERR##*$'\n'}); nothing was sent" | diagnostic
     exit 1
   fi
 fi
@@ -337,12 +354,12 @@ case "$SCAN_RC" in
       echo "gemini-review: --allow-secret-match: sending suspected secret(s) the user confirmed" >&2
     else
       echo "SECRET_SUSPECTED: possible secret(s) in the review input; nothing was sent to Gemini. Ask the user; rerun with --allow-secret-match only if they confirm." >&2
-      printf '%s\n' "$SCAN_OUT" >&2
+      printf '%s\n' "$SCAN_OUT" | diagnostic
       exit 4
     fi
     ;;
   *)
-    echo "gemini-review: the secret scan could not check the inputs (exit $SCAN_RC): $SCAN_OUT" >&2
+    echo "gemini-review: the secret scan could not check the inputs (exit $SCAN_RC): $SCAN_OUT" | diagnostic
     exit 1
     ;;
 esac
@@ -731,11 +748,11 @@ call_gemini() {
       0) ;;
       4)
         echo "SECRET_SUSPECTED: possible secret(s) in the assembled Gemini input; nothing was sent. Ask the user; rerun with --allow-secret-match only if they confirm." >&2
-        printf '%s\n' "$scan_out" >&2
+        printf '%s\n' "$scan_out" | diagnostic
         exit 4
         ;;
       *)
-        echo "gemini-review: the secret scan could not check the assembled input (exit $scan_rc): $scan_out" >&2
+        echo "gemini-review: the secret scan could not check the assembled input (exit $scan_rc): $scan_out" | diagnostic
         exit 1
         ;;
     esac
@@ -766,7 +783,7 @@ call_gemini() {
   # to LAUNCH_ERR_FILE; gemini's stderr goes to GEMINI_STDERR_FILE. Any launcher
   # message with exit 1 is a refusal, not "Gemini is down".
   if [[ -s "$LAUNCH_ERR_FILE" ]]; then
-    cat "$LAUNCH_ERR_FILE" >&2
+    diagnostic <"$LAUNCH_ERR_FILE"
     [[ "$gemini_rc" -ne 1 ]] || exit 1
   fi
   # 125 is the runner's own usage error: an install bug, not Gemini being down.
@@ -782,15 +799,12 @@ call_gemini() {
     exit 3
   fi
   if [[ "$gemini_rc" -ne 0 ]]; then
-    local stderr_content
-    stderr_content="$(cat "$GEMINI_STDERR_FILE" 2>/dev/null || true)"
-    # Check for auth-related errors
-    if echo "$stderr_content" | grep -qiE 'auth|credentials|api.key|unauthorized|permission|403|401'; then
-      echo "ADVERSARY_UNAVAILABLE: Gemini authentication error: $stderr_content" >&2
-      exit 3
+    if grep -qiE 'auth|credentials|api.key|unauthorized|permission|403|401' "$GEMINI_STDERR_FILE"; then
+      printf 'ADVERSARY_UNAVAILABLE: Gemini authentication error: ' >&2
+    else
+      printf 'ADVERSARY_UNAVAILABLE: Gemini CLI returned non-zero exit: ' >&2
     fi
-    # Other errors
-    echo "ADVERSARY_UNAVAILABLE: Gemini CLI returned non-zero exit: $stderr_content" >&2
+    diagnostic <"$GEMINI_STDERR_FILE"
     exit 3
   fi
 
@@ -829,8 +843,8 @@ for v in data['verdicts']:
 with open('$EXTRACTED_JSON_FILE', 'w') as fh:
     json.dump(data, fh)
 " 2>"$VALIDATE_ERR_FILE"; then
-    err="$(cat "$VALIDATE_ERR_FILE" 2>/dev/null || echo 'unknown')"
-    echo "ADVERSARY_UNAVAILABLE: Gemini output missing required fields: $err" >&2
+    printf 'ADVERSARY_UNAVAILABLE: Gemini output missing required fields: ' >&2
+    diagnostic <"$VALIDATE_ERR_FILE"
     exit 3
   fi
 else
@@ -853,8 +867,8 @@ for n, f in enumerate(data['findings']):
 with open(path, 'w') as fh:
     json.dump(data, fh)
 " "$EXTRACTED_JSON_FILE" "$ID_START" 2>"$VALIDATE_ERR_FILE"; then
-    err="$(cat "$VALIDATE_ERR_FILE" 2>/dev/null || echo 'unknown')"
-    echo "ADVERSARY_UNAVAILABLE: Gemini output missing required fields: $err" >&2
+    printf 'ADVERSARY_UNAVAILABLE: Gemini output missing required fields: ' >&2
+    diagnostic <"$VALIDATE_ERR_FILE"
     exit 3
   fi
 fi

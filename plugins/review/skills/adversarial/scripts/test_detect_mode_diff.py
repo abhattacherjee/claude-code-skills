@@ -4,6 +4,8 @@ secret scan misses file names and check-cites misreads every path."""
 import os
 import shutil
 import subprocess
+import sys
+import shlex
 import tempfile
 import unittest
 from pathlib import Path
@@ -71,6 +73,42 @@ class DeterministicDiffTests(unittest.TestCase):
         self.assertNotIn("PLAINTEXT-SECRET", diff)
         self.assertIn("+CIPHERTEXT-2", diff)
         self.assertEqual(sorted(files.split()), ["a.txt", "data.enc"])
+
+    def test_pr_file_list_ignores_forged_header_and_decodes_quoted_path(self):
+        repo = self.hostile_repo()
+        self.stub_gh('if [ "$2" = diff ]; then git diff HEAD --no-ext-diff --no-textconv '
+                     '--no-color --src-prefix=a/ --dst-prefix=b/; else echo 7; fi')
+        git(repo, "config", "core.quotePath", "true")
+        (repo / "café").write_text("++ b/forged\n")
+        git(repo, "add", "café")
+        diff, files = self.run_detect(repo)
+        self.assertIn("+++ b/forged", diff)
+        self.assertIn('+++ "b/caf', diff)
+        self.assertEqual(set(files.splitlines()), {"a.txt", "data.enc", "café"})
+
+    def test_local_file_list_matches_git_for_rename_deletion_and_spaces(self):
+        repo = self.hostile_repo()
+        self.stub_gh("exit 1")
+        git(repo, "restore", "a.txt", "data.enc")
+        git(repo, "mv", "a.txt", "new name.txt")
+        git(repo, "rm", "data.enc")
+        _, files = self.run_detect(repo, "--base", "main")
+        self.assertEqual(set(files.splitlines()), {"new name.txt", "data.enc"})
+
+    def test_missing_diff_fails_closed_in_both_modes(self):
+        repo = self.hostile_repo()
+        wrapper = self.bin / "python3"
+        wrapper.write_text('#!/bin/sh\nfor arg do last=$arg; done\nrm -f "$last"\nexec %s "$@"\n'
+                           % shlex.quote(sys.executable))
+        wrapper.chmod(0o755)
+        for mode in ("pr", "local"):
+            with self.subTest(mode=mode):
+                self.stub_gh("echo 7" if mode == "pr" else "exit 1")
+                res = subprocess.run(["bash", str(DETECT), "--base", "main"], cwd=repo, env=self.env(),
+                                     capture_output=True, text=True)
+                self.assertEqual(res.returncode, 1)
+                self.assertIn("Could not list changed files", res.stderr)
+                self.assertNotIn("FILES_FILE=", res.stdout)
 
     def test_pr_mode_asks_gh_for_no_color(self):
         self.stub_gh('case "$*" in\n'

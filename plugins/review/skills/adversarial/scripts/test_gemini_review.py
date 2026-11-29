@@ -57,7 +57,7 @@ if cfg.get("GEMINI_STUB_SLEEP"):
     import time
     time.sleep(float(cfg["GEMINI_STUB_SLEEP"]))
 if cfg.get("GEMINI_STUB_EXIT"):
-    print("stub failure", file=sys.stderr)
+    print(cfg.get("GEMINI_STUB_STDERR", "stub failure"), file=sys.stderr)
     sys.exit(int(cfg["GEMINI_STUB_EXIT"]))
 replies = json.loads(cfg["GEMINI_STUB_REPLIES"])
 print(replies[min(len(calls), len(replies)) - 1])
@@ -712,6 +712,31 @@ class RunnerFailureTests(unittest.TestCase):
         self.assertEqual(res.returncode, 1, res.stderr)
         self.assertIn("run_bounded.py", res.stderr)
         self.assertNotIn("ADVERSARY_UNAVAILABLE", res.stderr)
+
+    def test_cli_errors_redact_keys_before_capping_diagnostics(self):
+        for prefix, reason in (("401 ", "authentication error"), ("oops ", "non-zero exit")):
+            with self.subTest(reason=reason):
+                h = GeminiHarness(self, [])
+                h.env.update(GEMINI_STUB_EXIT="1", GEMINI_STUB_STDERR=prefix + FAKE_AWS + " x" * 2000)
+                res = h.run("--diff", h.diff, "--mode", "find")
+                self.assertEqual(res.returncode, 3, res.stderr)
+                self.assertNotIn(FAKE_AWS, res.stderr)
+                message = res.stderr.split(reason + ": ")[1].rstrip()
+                self.assertIn("[REDACTED:aws-key-id]", message)
+                self.assertTrue(message.endswith("… (truncated)"))
+                self.assertEqual(len(message), 2000)
+
+    def test_redaction_helper_failure_prints_only_fixed_diagnostic(self):
+        h = GeminiHarness(self, [])
+        h.env.update(GEMINI_STUB_EXIT="1", GEMINI_STUB_STDERR=FAKE_AWS)
+        wrapper = h.bin / "python3"
+        wrapper.write_text('#!/bin/sh\ncase "$3" in *"from audit_record import redact"*)\n'
+                           '  tee /dev/stderr\n  exit 1 ;;\nesac\nexec "%s" "$@"\n' % sys.executable)
+        wrapper.chmod(0o755)
+        res = h.run("--diff", h.diff, "--mode", "find")
+        self.assertEqual(res.returncode, 3)
+        self.assertIn("Diagnostic unavailable", res.stderr)
+        self.assertNotIn(FAKE_AWS, res.stdout + res.stderr)
 
     def test_a_retry_never_shows_the_first_calls_stderr(self):
         # Call 1 writes stderr and an answer that does not parse; call 2 fails

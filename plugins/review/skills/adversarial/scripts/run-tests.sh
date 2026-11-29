@@ -1172,7 +1172,7 @@ run_capture NO_GEMINI_OUT NO_GEMINI_EXIT \
 assert_exit_code "ensure-gemini: no gemini -> exit 0" "0" "$NO_GEMINI_EXIT"
 assert_contains "ensure-gemini: no gemini -> GEMINI_INSTALLED=no"      "GEMINI_INSTALLED='no'"      "$NO_GEMINI_OUT"
 assert_contains "ensure-gemini: no gemini -> GEMINI_AUTHED=unknown"    "GEMINI_AUTHED='unknown'"    "$NO_GEMINI_OUT"
-assert_contains "ensure-gemini: no gemini -> INSTALL_HINT present"     "INSTALL_HINT="              "$NO_GEMINI_OUT"
+assert_contains "ensure-gemini: no gemini -> pinned install hint" "INSTALL_HINT='npm install -g @google/gemini-cli@0.46.0 " "$NO_GEMINI_OUT"
 assert_contains "ensure-gemini: no gemini -> AUTH_HINT present"        "AUTH_HINT="                 "$NO_GEMINI_OUT"
 
 # ---- Test B: stubbed gemini + GEMINI_API_KEY set → GEMINI_INSTALLED=yes, GEMINI_AUTHED=yes ----

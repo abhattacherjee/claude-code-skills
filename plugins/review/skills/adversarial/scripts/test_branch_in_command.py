@@ -7,11 +7,15 @@ would create a file if the shell ran it."""
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from launch_guard import fenced_lines
+
 DEEP = HERE.parents[1] / "deep"
 AUDIT_TRAIL = DEEP / "references" / "audit-trail.md"
 DEEP_SKILL = DEEP / "SKILL.md"
@@ -28,6 +32,34 @@ def git(repo, *args):
 
 def run_sh(repo, command):
     return subprocess.run(["bash", "-c", command], cwd=repo, capture_output=True, text=True)
+
+
+# Inspect shell snippets, excluding standalone option descriptions and path templates.
+# For branch-taking commands require the documented quoted shell expansion.
+def unsafe_commands(markdown):
+    snippets = [line for _, line in fenced_lines(markdown)]
+    snippets.extend(m.group(2) for m in re.finditer(r"(?<!`)(`+)(?!`)(.+?)\1(?!`)", markdown, re.S)
+                    if len(m.group(1)) < 3)
+    for cmd in snippets:
+        # These two snippets describe a flag and a filename, respectively.
+        if cmd == "--base <branch>" or cmd == "./<branch with / as ->.adversarial-review.md":
+            continue
+        if re.search(r"<[^<>\n]*branch[^<>\n]*>", cmd, re.I):
+            yield cmd
+            continue
+        if re.search(r"(?:^|[;\s\"'=])(?:refs/heads/|feature/|feat/|fix/|release/|hotfix/)[\w.-]", cmd):
+            yield cmd
+            continue
+        if re.search(r"(?:^|[;&\s])(?:b|branch)=[\"']?[\w/-]+(?:[\"']?[;\s]|$)", cmd):
+            yield cmd
+            continue
+        for match in re.finditer(r"(?:--head(?![\w-])(?:=|\s+)|git\s+branch\s+(?:--list|-d|-D)\s+(?:--\s+)?|"
+                                 r"git\s+ls-remote\s+(?:-\S+\s+)*\S+\s+|git\s+push\s+(?:-\S+\s+)*\S+\s+|"
+                                 r"git\s+rev-parse\s+(?=[^-])|git\s+branch\s+(?=[^-])|git\s+(?:checkout|switch|merge|rebase)\s+(?:-\S+\s+)*)"
+                                 r"([^\s;&|)]+)", cmd):
+            if not re.fullmatch(r'"(?:refs/heads/)?\$(?:[a-zA-Z_]\w*|\{[a-zA-Z_]\w*\})"|HEAD', match[1]):
+                yield cmd
+                break
 
 
 class BranchInCommand(unittest.TestCase):
@@ -50,6 +82,40 @@ class BranchInCommand(unittest.TestCase):
         m = re.search(r"`([^`]*gh pr list --head[^`]*)`", DEEP_SKILL.read_text())
         self.assertIsNotNone(m, "no gh pr list --head command in deep/SKILL.md")
         return m.group(1).replace("gh pr list --head", "printf '%s\\n'")
+
+    def test_all_deep_markdown_commands_use_shell_derived_branch_names(self):
+        paths = sorted(DEEP.rglob("*.md"))
+        self.assertIn(DEEP / "references" / "delegated-verification.md", paths)
+        for path in paths:
+            with self.subTest(path=path):
+                self.assertEqual(list(unsafe_commands(path.read_text())), [])
+
+    def test_guard_catches_planted_commands_in_spans_and_fences(self):
+        for cmd in ('gh pr list --head "<head-branch>"', 'git branch --list feature/x',
+                    'git ls-remote --heads origin main', 'git diff feature/typed', 'git rev-parse topic',
+                    'git push origin typed', 'b=topic; git branch --list "$b"', 'cat "<branch>"'):
+            for md in ("`%s`" % cmd, "~~~sh\n%s\n~~~" % cmd):
+                self.assertIn(cmd, list(unsafe_commands(md)))
+
+    def test_deletion_checks_follow_the_saved_branch_after_switching(self):
+        doc = (DEEP / "references" / "delegated-verification.md").read_text()
+        commands = [cmd.replace("<RUN_DIR>", self.repo) for cmd in re.findall(r"`([^`]+)`", doc)
+                    if "<RUN_DIR>/deletion-branch" in cmd]
+        self.assertEqual(len(commands), 3)
+        capture, remote, local = commands
+        self.assertEqual(run_sh(self.repo, capture).returncode, 0)
+        git(self.repo, "remote", "add", "origin", self.repo)
+        git(self.repo, "checkout", "-q", "-b", "other")
+        for cmd in (remote, local):
+            res = run_sh(self.repo, cmd)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn(HOSTILE, res.stdout)
+        git(self.repo, "branch", "-D", HOSTILE)
+        for cmd in (remote, local):
+            res = run_sh(self.repo, cmd)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(res.stdout, "")
+        self.assertFalse(Path(self.repo, "PWNED").exists())
 
     def test_no_typed_branch_placeholder(self):
         # `--base <branch>` stays: the base is a name the user picks, not the PR's head branch.

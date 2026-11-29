@@ -55,9 +55,8 @@ FIXTURE_OUTPUT_GLOBS = ('*.stdout', '*.stderr', '*.exit')
 FIXTURE_EXEMPT_GLOBS = ('*credentials*',)
 # Scan only, never redact: a value assigned to a secret-sounding name. A quoted
 # literal after password/secret/api_key/token, or an upper-case env line such as
-# DB_PASSWORD=... . Values with placeholder words are skipped. Measured on this
-# repo: no hit on the whole develop history as one diff (5.7 MB) nor on its six
-# largest commits. Both rules run in linear time on one long line: the quoted
+# DB_PASSWORD=... . Values with placeholder words are skipped.
+# Both rules run in linear time on one long line: the quoted
 # value is capped at 256 characters (a longer quoted value is not matched), and
 # the env rule matches any NAME=value line and checks the name in Python, since a
 # regex with [A-Z0-9_]* on both sides of the keyword backtracks quadratically.
@@ -66,8 +65,9 @@ ASSIGNMENT_RULES = (
     re.compile(r"""(?m)^[+ -]?[ \t]*(?:export[ \t]+)?([A-Z0-9_]+)[ \t]*=[ \t]*([A-Za-z0-9_+/=.:@!#%^&*~-]{8,})[ \t]*$"""),
 )
 ENV_SECRET_NAME_RE = re.compile(r"PASSWORD|PASSWD|SECRET|API_?KEY|ACCESS_?KEY|TOKEN")
+# [^\W_] is a Unicode letter or digit. An underscore delimits a placeholder word.
 PLACEHOLDER_RE = re.compile(r"(?i)x{4,}|\*{3,}|\.{3}|changeme|example|placeholder|your[_-]|^<|\$\{|\{\{|"
-                            r"redacted|dummy|fake|stub|test|canary|sample|mock")
+                            r"redacted|canary|(?<![^\W_])(?:test|sample|mock|fake|stub|dummy)(?![^\W_])")
 # What `git diff` writes when the user's config turns color on. Stripped before
 # parsing, so a colored header still names its file.
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")

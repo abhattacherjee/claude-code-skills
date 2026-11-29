@@ -18,6 +18,8 @@ ground truth **in your own (orchestrator) context** before repeating it to the u
    as the action it depends on. Run the action, verify it landed, *then* run the dependent
    step.
 
+Before delegating deletion, run `b=$(git branch --show-current) && [ -n "$b" ] && printf '%s\n' "$b" > "<RUN_DIR>/deletion-branch"` in the target worktree. Proceed only on success. Both deletion checks read that saved name after the checkout changes.
+
 ## Claim → ground-truth table
 
 | Claim class | Ground-truth command | Pass condition |
@@ -28,7 +30,7 @@ ground truth **in your own (orchestrator) context** before repeating it to the u
 | "reverted" | `git status --porcelain <path>` + `git diff HEAD -- <path>` | **both** empty (no staged/unstaged change, no diff vs HEAD) |
 | "issue/board updated" | `gh issue view N --json state,milestone` / GraphQL re-query | field equals the expected value |
 | "N tests pass" | re-run the authoritative runner (`pytest -q`, `pnpm test`), only with `RUN_CODE=yes` (SKILL.md Phase 0a): on someone else's change the runner runs their code | the runner's **own** count — NEVER accept a narrated count |
-| "branch deleted" | `git ls-remote --heads origin <branch>` | empty output |
+| "branch deleted" | `IFS= read -r b < "<RUN_DIR>/deletion-branch" && [ -n "$b" ] && git ls-remote --heads origin "refs/heads/$b"` | exit 0 and empty output |
 | "PR merged" | `gh pr view N --json state,mergedAt` | `state` == `MERGED` (there is no `merged` field — use `state` + `mergedAt`) |
 
 **Footnote (row 8 — "PR merged"):** `gh pr view N --json state,merged` ->
@@ -42,7 +44,7 @@ Per-row cautions:
   **every** expected path, not merely that `HEAD` moved.
 - **"branch deleted" (row 7)** — the remote check above is necessary but not sufficient.
   Also run `git worktree prune`, then confirm the branch is gone **locally**
-  (`git branch --list <branch>` -> empty). A branch still checked out in a worktree resists
+  (`IFS= read -r b < "<RUN_DIR>/deletion-branch" && [ -n "$b" ] && git branch --list -- "$b"` -> exit 0 and empty output). A branch still checked out in a worktree resists
   deletion; run `git worktree list` to find the offending worktree and **report** any
   branch left checked out in one rather than leaving it silently.
 

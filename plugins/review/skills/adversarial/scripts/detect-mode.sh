@@ -27,6 +27,7 @@ INCLUDE_UNTRACKED=false
 # --include-untracked. Matched against the lower-cased file name (not the directory).
 SECRET_NAME_GLOBS=('.env' '.env.*' '*.env' '.envrc' '*.pem' '*.key' 'id_rsa*' 'id_ed25519*' 'id_ecdsa*' 'id_dsa*' '*credentials*' '*.p12' '*.pfx' '.netrc' '.npmrc' '.pypirc' '.pgpass')
 MAX_LISTED=20
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT_NAME="$(basename "$0")"
 
 usage() {
@@ -208,8 +209,6 @@ if [[ "$MODE" == "pr" ]]; then
     rm -f "$DIFF_FILE" "$FILES_FILE"
     die "Failed to fetch diff for PR #$PR_NUMBER"
   fi
-  # Extract changed files from the diff
-  grep '^+++ b/' "$DIFF_FILE" | sed 's|^+++ b/||' >"$FILES_FILE" || true
 else
   BASE_REF="$(base_ref "$BASE")" || die "Base '$BASE' disappeared"
   MERGE_BASE="$(git merge-base "$BASE_REF" HEAD 2>/dev/null)" || {
@@ -254,12 +253,15 @@ else
     rm -f "$DIFF_FILE" "$FILES_FILE"
     die "Failed to produce git diff against merge base of $BASE and HEAD"
   fi
-  plain_git_diff --name-only "$MERGE_BASE" >"$FILES_FILE" 2>/dev/null || true
   # Guard 2 (fail closed): whatever went wrong above, no untracked path may be in the
   # diff unless it was chosen (SEND) and has a non-secret name. Check the paths the diff
   # really holds. On any hit, send nothing.
   SEND_LIST="$(printf '%s\n' ${SEND[@]+"${SEND[@]}"})"
   UNTRACKED_LIST="$(printf '%s\n' ${UNTRACKED[@]+"${UNTRACKED[@]}"})"
+  if ! plain_git_diff --name-only -z "$MERGE_BASE" >"$FILES_FILE"; then
+    rm -f "$DIFF_FILE" "$FILES_FILE"
+    die "Could not verify the untracked paths in the diff"
+  fi
   while IFS= read -r -d '' p; do
     if printf '%s\n' "$UNTRACKED_LIST" | grep -qxF -- "$p"; then
       if is_secret_name "$p" || ! printf '%s\n' "$SEND_LIST" | grep -qxF -- "$p"; then
@@ -267,7 +269,12 @@ else
         die "Refusing to send a partial or unsafe diff: untracked path '$p' is in the diff but was not chosen or has a secret-looking name. Nothing was written."
       fi
     fi
-  done < <(plain_git_diff --name-only -z "$MERGE_BASE" 2>/dev/null)
+  done < "$FILES_FILE"
+fi
+
+if ! python3 -I "$SCRIPT_DIR/secret_scan.py" --list-files "$DIFF_FILE" >"$FILES_FILE"; then
+  rm -f "$DIFF_FILE" "$FILES_FILE"
+  die "Could not list changed files from the diff"
 fi
 
 # ---- large-diff cap ----
