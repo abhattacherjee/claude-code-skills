@@ -1,6 +1,7 @@
 ---
 name: demo-director
 description: "Senior Product Demo Director who analyzes screen recording frames to create zoom scripts and voiceover narration. NOT user-invocable — spawned by the record skill (demo-video:record)."
+tools: Read, Glob, Write, SendMessage
 model: opus
 ---
 

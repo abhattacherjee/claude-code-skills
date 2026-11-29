@@ -9,12 +9,14 @@ Format: Monorepo-level events only. For per-skill change details, see `plugins/<
 
 ### Added
 
+- **review:deep runs no code from someone else's change before a yes, and every agent declares its tools (#360, #361).** review 1.6.0, context 1.2.0, demo-video 1.1.0, github-board 1.7.0, ui-design 1.1.0, skill-kit 1.3.1. `validate-plugin.sh` now fails an agent without a `tools:` line.
 - **CI: Dependabot keeps the GitHub Actions in `.github/workflows/` up to date (#356).** New `.github/dependabot.yml` opens one grouped weekly PR against `develop`, labelled `dependencies`. Dependabot alerts and security updates are now on for the repo.
 
 ### Security
 
+- Publishing now stops before writing output if a plugin, skill, command or agent name in `plugin-manifest.json` is empty, is `.` or `..`, or contains `/` or a control character. The error names the manifest and field. `--skills` and `--add` names that are `.` or `..` or contain `/` or a control character are refused the same way (#94).
 - **CI: workflow actions are pinned to commit SHAs, and the workflow token is read-only (#358).** `validate-skill.yml` pins `actions/checkout` (v4.4.0) and `actions/setup-python` (v5.6.0) by SHA and sets `permissions: contents: read`. New `SECURITY.md` asks for private vulnerability reports.
-- **github-board 1.7.0: `triage-issues` and `prune-branches` ask before they write (#368, #369).** `triage-issues` treats issue text as data and shows one preview of every close, comment, edit and label before a single yes. `prune-branches` deletes a remote branch only when its tip is merged, uses a lease on the audited SHA, and needs the dry run's `--confirm <token>`. See `plugins/github-board/CHANGELOG.md`.
+- **github-board 1.8.0: `triage-issues` and `prune-branches` ask before they write (#368, #369).** `triage-issues` treats issue text as data and shows one preview of every close, comment, edit and label before a single yes. `prune-branches` deletes a remote branch only when its tip is merged, uses a lease on the audited SHA, and needs the dry run's `--confirm <token>`. See `plugins/github-board/CHANGELOG.md`.
 
 ## [4.4.0] - 2026-11-28
 

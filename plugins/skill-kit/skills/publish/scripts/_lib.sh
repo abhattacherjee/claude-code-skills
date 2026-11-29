@@ -979,6 +979,73 @@ manifest_skill_names() {
   jq -r '(.skills // [])[] | (if type == "string" then . else .name end) // empty' "$1"
 }
 
+# A filesystem component, independent of skill and plugin naming conventions.
+is_path_component() {
+  local LC_ALL=C
+  case "$1" in
+    ''|.|..|*/*|*[[:cntrl:]]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+# Print a diagnostic for every name that cannot be used as a path component.
+# Keep each indexed value JSON-encoded until it is read on its own. A literal
+# tab or newline in a name must never turn into another field or record.
+manifest_name_errors() {
+  local manifest="$1" records field kind json value bad=0 seen=0
+  records=$(jq -rs '
+    def names($key):
+      .[$key] | arrays | to_entries[] |
+      (.value | if type == "object" then .name
+                elif $key == "skills" and type == "string" then .
+                else empty end) as $name | ["\($key)[\(.key)].name", $name];
+    if length == 1 and (.[0] | type) == "object" then .[0]
+    else error("expected one manifest object") end
+    | (["name", .name], names("skills"), names("commands"), names("agents"))
+    | [.[0],
+       (.[1] | if type == "string" and (explode | any(. == 0)) then "nul" else type end),
+       (.[1] | tojson)] | join("\t")
+  ' "$manifest") || { printf 'could not read manifest names\n'; return 1; }
+
+  while IFS=$'\t' read -r field kind json; do
+    [[ -n "$field" ]] || continue
+    seen=$((seen + 1))
+    if [[ "$field" == name && "$kind" == null ]]; then
+      if [[ $# -lt 2 ]]; then
+        printf 'name: missing\n'
+        bad=1
+        continue
+      fi
+      value=$2
+    elif [[ "$kind" == nul ]]; then
+      # Bash drops NUL on decode, so refuse it while the value is still JSON.
+      printf '%s: contains a NUL byte, not a single path component\n' "$field"
+      bad=1
+      continue
+    elif [[ "$kind" == string ]]; then
+      # Command substitution strips trailing newlines. Protect them until
+      # is_path_component sees exactly the bytes that jq decoded.
+      value=$(jq -jr '., "."' <<< "$json") || { printf '%s: could not read name\n' "$field"; return 1; }
+      value=${value%.}
+    else
+      printf '%s: is a %s, not a string\n' "$field" "$kind"
+      bad=1
+      continue
+    fi
+    if ! is_path_component "$value"; then
+      printf '%s: %q is not a single path component\n' "$field" "$value"
+      bad=1
+    fi
+  done <<< "$records"
+  # records always holds the "name" record. Zero processed means the loop
+  # never ran, so fail closed instead of reporting a clean manifest.
+  if (( seen == 0 )); then
+    printf 'could not read manifest names\n'
+    return 1
+  fi
+  return "$bad"
+}
+
 # Emit the bare-string entries of manifest $1's array $2 ("commands"/"agents"),
 # comma-joined; empty when the array is absent or fully object-form.
 manifest_bare_entries() {

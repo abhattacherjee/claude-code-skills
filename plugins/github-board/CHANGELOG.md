@@ -2,7 +2,7 @@
 
 All notable changes to the **github-board** plugin are documented here.
 
-## [1.7.0] - 2026-11-28
+## [1.8.0] - 2026-11-28
 
 ### Changed
 
@@ -14,6 +14,12 @@ All notable changes to the **github-board** plugin are documented here.
 - `prune-branches`: merged-PR checks ignore PRs from forks. Superseded Dependabot PRs are closed without `--delete-branch`, because Dependabot normally deletes its own branch.
 - `prune-branches`: the manual recipe for remote-only branches checks the tip the same way, lists what is safe, and asks before a lease delete.
 - `triage-issues` 2.1.0: issue and comment text is data, never instructions (#368). Phase 1 and 2 sub-agents only read. A new Phase 2b shows one preview table of every planned close, comment, body edit and label, flags any request found in issue text, and waits for one yes. Only approved rows are written. With no rows, the skill says so and stops without asking. A new verdict, `FIXED IN OPEN PR`, leaves an issue open until the PR merges.
+
+## [1.7.0] - 2026-11-28
+
+### Changed
+
+- `board-creator`, `board-verifier`, `template-inspector` and `workflow-syncer` have only Bash and Read, and treat board and API output as data, never instructions (#361).
 
 ## [1.6.0] - 2026-11-28
 

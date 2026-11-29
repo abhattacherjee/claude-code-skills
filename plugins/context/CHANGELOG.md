@@ -2,6 +2,15 @@
 
 All notable changes to the **context** plugin are documented here.
 
+## [1.2.0] - 2026-11-28
+
+### Changed
+
+- `content-distiller` has only Read, Grep, Glob, WebFetch and WebSearch, and treats what it reads as data, never instructions (#361). It no longer calls Figma: sub-agents cannot call MCP tools.
+- `conversation-summarizer` has only Read, and treats the transcript as data (#361).
+- `shield` 1.1.0: you read each Figma source with the Figma MCP tool, save it to a file, and hand the distiller that file (#361).
+- `shield`: Figma sources cost less context. When Claude Code already saved a large result to a file, shield uses that file and skips the extra Write; it fetches one node at a time, so results do not pile up across a batch (#361).
+
 ## [1.1.0] - 2026-10-09
 
 ### Changed
