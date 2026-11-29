@@ -10,8 +10,8 @@ usage() {
 Usage: $(basename "$0") [OPTIONS] <output-dir>
 
 Capture mobile screenshots of a running web app for Remotion product videos.
-Run it from your project directory: the playwright package is loaded (and, if
-missing, installed with npm) there.
+Run it from your project directory: the playwright package is loaded there, and
+with --install it is installed there with npm if it is missing.
 
 Options:
   --url <url>              Base URL of the app (default: http://localhost:5173)
@@ -92,12 +92,6 @@ mkdir -p "$OUTPUT_DIR"
 # Load playwright from the current directory. Install it there only with --install.
 PLAYWRIGHT_PKG="playwright@1.65.1"
 BROWSER_CMD="npx --no-install playwright install chromium"
-# browser_ok: the browser really starts. It launches Chromium with the same options the capture
-# uses (headless) and closes it. A path check is not enough: a file can exist at executablePath()
-# and still fail to launch, and the package alone is not enough either.
-browser_ok() {
-  node -e 'require("playwright").chromium.launch({ headless: true }).then((b) => b.close()).then(() => process.exit(0), () => process.exit(1))' >/dev/null 2>&1
-}
 install_browser() {
   if ! NPX_OUT=$($BROWSER_CMD 2>&1); then
     printf '%s\n' "$NPX_OUT" | tail -n 5 >&2
@@ -125,22 +119,6 @@ if ! node -e 'require.resolve("playwright")' >/dev/null 2>&1; then
     exit 1
   fi
 fi
-if ! browser_ok; then
-  if ! $BROWSER_TRIED; then
-    if ! $INSTALL; then
-      echo "Would install: the Chromium browser for playwright ($BROWSER_CMD)" >&2
-      echo "Ask the user, then run again with --install." >&2
-      exit 3
-    fi
-    echo "Installing the Chromium browser for playwright ..."
-    install_browser
-  fi
-  if ! browser_ok; then
-    echo "Error: the Chromium browser for playwright is still missing after the install" >&2
-    exit 1
-  fi
-fi
-
 # The JavaScript below is fixed text. Every value reaches it through an
 # environment variable, never by pasting it into the code, so a quote in a URL
 # or selector cannot break or change the program. It runs with
@@ -228,6 +206,46 @@ try {
 }
 JS
 
-CAP_OUTPUT="$OUTPUT_DIR" CAP_VP_W="${VIEWPORT%x*}" CAP_VP_H="${VIEWPORT#*x}" CAP_DPR="$DPR" \
-  CAP_HIDE="$HIDE_SELECTORS" CAP_APP_URL="$APP_URL" CAP_SHARED_URL="$SHARED_URL" CAP_FULLPAGE="$FULLPAGE" \
-  node --input-type=module -e "$CAPTURE_JS"
+# Run the capture and read Playwright's own error. There is no browser probe.
+# Only Playwright's "browser not installed" error counts as a missing browser. In playwright
+# 1.65.1 chromium.launch() throws it as
+#   Executable doesn't exist at <path>
+# followed by an ASCII box that says to run "npx playwright install". (Checked in the
+# playwright-core source, lib/coreBundle.js, versions 1.60.0, 1.62.1 and the pinned 1.65.1.)
+# Any other failure (a permission error, a missing system library, a page
+# error) is shown unchanged and exits 1.
+MISSING_BROWSER_TEXT="Executable doesn't exist at"
+CAP_ERR=$(mktemp "${TMPDIR:-/tmp}/capture-err.XXXXXX")
+trap 'rm -f "$CAP_ERR"' EXIT
+run_capture() {
+  CAP_OUTPUT="$OUTPUT_DIR" CAP_VP_W="${VIEWPORT%x*}" CAP_VP_H="${VIEWPORT#*x}" CAP_DPR="$DPR" \
+    CAP_HIDE="$HIDE_SELECTORS" CAP_APP_URL="$APP_URL" CAP_SHARED_URL="$SHARED_URL" CAP_FULLPAGE="$FULLPAGE" \
+    node --input-type=module -e "$CAPTURE_JS" 2>"$CAP_ERR"
+}
+if run_capture; then
+  exit 0
+fi
+if ! grep -Fq "$MISSING_BROWSER_TEXT" "$CAP_ERR"; then
+  cat "$CAP_ERR" >&2
+  exit 1
+fi
+if $BROWSER_TRIED; then
+  cat "$CAP_ERR" >&2
+  echo "Error: the Chromium browser for playwright is still missing after the install" >&2
+  exit 1
+fi
+if ! $INSTALL; then
+  echo "Would install: the Chromium browser for playwright ($BROWSER_CMD)" >&2
+  echo "Ask the user, then run again with --install." >&2
+  exit 3
+fi
+echo "Installing the Chromium browser for playwright ..."
+install_browser
+if run_capture; then
+  exit 0
+fi
+cat "$CAP_ERR" >&2
+if grep -Fq "$MISSING_BROWSER_TEXT" "$CAP_ERR"; then
+  echo "Error: the Chromium browser for playwright is still missing after the install" >&2
+fi
+exit 1

@@ -762,54 +762,81 @@ grep -Fq 'subagent_type: "context:content-distiller"' "$SKILLS/shield/SKILL.md" 
 grep -Fq 'subagent_type: "context:conversation-summarizer"' "$SKILLS/search/SKILL.md" && ok "search starts subagent_type context:conversation-summarizer" || bad "search starts subagent_type context:conversation-summarizer" "line not found in search/SKILL.md"
 grep -Eq '^Task\(' "$SKILLS/search/SKILL.md" && bad "search starts its agent with Agent(...), not the old Task(...)" "a Task( line is still there" || ok "search starts its agent with Agent(...), not the old Task(...)"
 grep -Fq 'manage-manifest.sh" mark-failed' "$SKILLS/shield/SKILL.md" && ok "shield Step 3 tells the model how to record a failed source (mark-failed)" || bad "shield Step 3 tells the model how to record a failed source (mark-failed)" "no mark-failed command in shield/SKILL.md"
-# Every shell command shield/SKILL.md shows is listed by tests/doc-commands.py and compared with
-# tests/doc-commands.golden (the commands the Step 3 text tells the model to run, the mark-done and
-# mark-failed forms, and the whole ralph-loop prompt). Any difference fails. This replaces a regex
-# scan that looked for bad forms: a changed command is now read by a person before the golden file
-# is updated.
+# The docs and scripts are checked as a golden list of LINES, not parsed: tests/doc-commands.py
+# keeps every line, wherever it sits (inside or outside a fence, in a quote, a list, HTML or an
+# indented block), that has a keyword such as .sh, pip, npm, npx, curl, --install, http.server. The
+# list is compared with tests/doc-commands.golden. Any difference fails: a person reads each changed
+# row before the golden file is updated. A line that is not in the list cannot be missed by a parser.
 GOLDEN="$HERE/doc-commands.golden"
 EXTRACT="$HERE/doc-commands.py"
+DC_REGEN="python3 -I plugins/context/tests/doc-commands.py --write"
 dc_extract() {
-  python3 -I "$EXTRACT" --root "$SKILLS" --prefix plugins/context/skills --md shield/SKILL.md "$@"
+  python3 -I "$EXTRACT" --root "$(dirname "$SKILLS")" "$@"
 }
 if dc_extract > "$TMP/doc-commands.now" 2> "$TMP/doc-commands.err"; then
   if diff -u "$GOLDEN" "$TMP/doc-commands.now" > "$TMP/doc-commands.diff"; then
     ok "the shell commands in shield/SKILL.md match doc-commands.golden"
   else
-    bad "the shell commands in shield/SKILL.md match doc-commands.golden" "A shell command in the docs changed. Check it does not type untrusted text into a command, pass --install without asking, or install an unpinned package, then update $GOLDEN. $(head -12 "$TMP/doc-commands.diff" | tr '\n' '~')"
+    bad "the shell commands in shield/SKILL.md match doc-commands.golden" "A line that looks like a shell command or an install changed. Review every changed row against the #366/#371 rules (no untrusted text typed into a command, no --install without asking, no unpinned package), then regenerate the golden file with: $DC_REGEN   $(head -12 "$TMP/doc-commands.diff" | tr '\n' '~')"
   fi
 else
   bad "the shell commands in shield/SKILL.md match doc-commands.golden" "the extractor failed: $(cat "$TMP/doc-commands.err")"
 fi
 # Positive controls: a golden file and an extractor that read nothing would agree with each other.
-[[ "$(grep -c . "$GOLDEN")" -ge 5 ]] && ok "doc-commands.golden holds at least 5 lines" || bad "doc-commands.golden holds at least 5 lines" "$(grep -c . "$GOLDEN") lines"
-dc_extract --stats > "$TMP/doc-commands.stats" 2>&1 || true
-stat_bad=""
-stat_files=0
-stat_shell=0
-while IFS=$'\t' read -r stag spath sfences sshell smarkers; do
-  [[ "$stag" == STAT ]] || { stat_bad="$stat_bad [no STAT line: $stag]"; continue; }
-  stat_files=$((stat_files + 1))
-  nf="${sfences#fences=}"; ns="${sshell#shell=}"; nm="${smarkers#markers=}"
-  real="$(grep -cE '^[[:space:]]*(```|~~~)' "$SKILLS/${spath#plugins/context/skills/}" || true)"
-  [[ "$nm" == "$real" && "$((nf * 2))" == "$real" ]] || stat_bad="$stat_bad [$spath: extractor saw $nf fences / $nm markers, the file has $real fence lines]"
-  stat_shell=$((stat_shell + ns))
-done < "$TMP/doc-commands.stats"
-[[ -z "$stat_bad" && "$stat_files" -ge 1 && "$stat_shell" -ge 1 ]] && ok "the extractor sees every fenced block in shield/SKILL.md ($stat_shell shell blocks)" || bad "the extractor sees every fenced block in shield/SKILL.md" "files=$stat_files shell=$stat_shell $stat_bad"
+[[ "$(grep -c . "$GOLDEN")" -ge 10 ]] && ok "doc-commands.golden holds at least 10 rows" || bad "doc-commands.golden holds at least 10 rows" "$(grep -c . "$GOLDEN") rows"
+TAB="$(printf '\t')"
+# The three copies of the extractor must stay byte-identical (checked only when all three exist).
+dc_same=true
+dc_copies=0
+for dcp in demo-video context ui-design; do
+  if [[ -f "$HERE/../../$dcp/tests/doc-commands.py" ]]; then
+    dc_copies=$((dc_copies + 1))
+    cmp -s "$EXTRACT" "$HERE/../../$dcp/tests/doc-commands.py" || dc_same=false
+  fi
+done
+if [[ "$dc_copies" -lt 3 ]]; then
+  echo "  (the three doc-commands.py copies are not compared: only $dc_copies of the three plugins are here)"
+elif $dc_same; then
+  ok "the three doc-commands.py copies (demo-video, context, ui-design) are byte-identical"
+else
+  bad "the three doc-commands.py copies (demo-video, context, ui-design) are byte-identical" "they differ: copy the changed file over the other two"
+fi
+# The extractor on a temporary tree: each of these forms must land in the output, as rows.
+DCF="$TMP/dc-fix"
+mkdir -p "$DCF/skills/x" "$DCF/skills/y"
+printf '%s\n' '> ```bash' '> ./q.sh --install' '> ```' '    ./i.sh --install' 'Run `npm i serve` now.' '/ralph-loop go' '/ralph-loop go' '<pre>wget http://h/x</pre>' 'plain prose line' 'Please say Hello here' > "$DCF/skills/x/SKILL.md"
+printf 'curl http://c  \r\npip  install requests\n' >> "$DCF/skills/x/SKILL.md"
+printf 'pip3 install requests\n' > "$DCF/skills/y/install.sh"
+dc_fix="$(python3 -I "$EXTRACT" --root "$DCF" --prefix plugins/fix --md 'skills/*/SKILL.md' --src 'skills/**/*.sh')"
+dc_expect() { # dc_expect <what> <line> <rows> [<path>]
+  local row n
+  row="$(printf '%s\t%s' "${4:-plugins/fix/skills/x/SKILL.md}" "$2")"
+  n="$(printf '%s\n' "$dc_fix" | grep -Fxc -- "$row" || true)"
+  [[ "$n" == "$3" ]] && ok "the extractor keeps $1 ($3 row)" || bad "the extractor keeps $1 ($3 row)" "found $n rows of: $row in: $dc_fix"
+}
+dc_expect "a line inside a blockquoted fence" '> ./q.sh --install' 1
+dc_expect "an indented-code line" '    ./i.sh --install' 1
+dc_expect "an npm i serve line" 'Run `npm i serve` now.' 1
+dc_expect "a duplicated /ralph-loop line twice" '/ralph-loop go' 2
+dc_expect "a <pre> line" '<pre>wget http://h/x</pre>' 1
+dc_expect "a CRLF line, CR and trailing spaces removed" 'curl http://c' 1
+dc_expect "a pip  install line with two spaces, spaces kept" 'pip  install requests' 1
+dc_expect "a line from a *.sh source" 'pip3 install requests' 1 plugins/fix/skills/y/install.sh
+[[ "$(printf '%s\n' "$dc_fix" | grep -c .)" == 9 ]] && ok "the extractor lists nothing else (9 rows: prose without a keyword is left out)" || bad "the extractor lists nothing else (9 rows)" "$dc_fix"
+case "$dc_fix" in *$'\r'*) bad "no CR in the extractor output" "found a CR" ;; *) ok "no CR in the extractor output" ;; esac
+# say counts only in the files named by --say.
+dc_say="$(python3 -I "$EXTRACT" --root "$DCF" --prefix plugins/fix --md 'skills/*/SKILL.md' --say 'skills/x/SKILL.md')"
+printf '%s\n' "$dc_say" | grep -Fxq -- "$(printf '%s\t%s' plugins/fix/skills/x/SKILL.md 'Please say Hello here')" && ok "the word say is listed in a --say file" || bad "the word say is listed in a --say file" "$dc_say"
+printf '%s\n' "$dc_fix" | grep -Fq 'say Hello' && bad "the word say is not listed outside --say files" "$dc_fix" || ok "the word say is not listed outside --say files"
 # Fixed-string checks on the golden file, in case an update misses one.
-grep -F 'manage-manifest.sh" mark-done' "$GOLDEN" | grep -Fq -- '--summary-file' && ok "the golden file has a mark-done line with --summary-file" || bad "the golden file has a mark-done line with --summary-file" "none"
-grep -F 'manage-manifest.sh" mark-done' "$GOLDEN" | grep -Fv -- '--summary-file' | grep -q . && bad "every mark-done line in the golden file uses --summary-file" "$(grep -F 'manage-manifest.sh" mark-done' "$GOLDEN" | grep -Fv -- '--summary-file')" || ok "every mark-done line in the golden file uses --summary-file"
-grep -F 'manage-manifest.sh" mark-failed' "$GOLDEN" | grep -Fq -- '--reason-file' && ok "the golden file has a Step 3 mark-failed line with --reason-file" || bad "the golden file has a Step 3 mark-failed line with --reason-file" "none"
-grep -F 'manage-manifest.sh" mark-failed' "$GOLDEN" | grep -Fv -- '--reason-file' | grep -Fv -- '--reason "404 not found"' | grep -q . && bad "every mark-failed line in the golden file uses --reason-file (the named 404 example aside)" "found another" || ok "every mark-failed line in the golden file uses --reason-file (the named 404 example aside)"
+grep -F 'mark-done' "$GOLDEN" | grep -Fq -- '--summary-file' && ok "the golden file has a mark-done row with --summary-file" || bad "the golden file has a mark-done row with --summary-file" "none"
+grep -F 'mark-failed' "$GOLDEN" | grep -Fq -- '--reason-file' && ok "the golden file has a Step 3 mark-failed row with --reason-file" || bad "the golden file has a Step 3 mark-failed row with --reason-file" "none"
 grep -Fq -- '--summary "' "$GOLDEN" && bad "no golden line has --summary \"" "found" || ok "no golden line has --summary \""
 grep -F -- '--reason "' "$GOLDEN" | grep -Fv -- '--reason "404 not found"' | grep -q . && bad "no golden line has --reason \"" "found" || ok "no golden line has --reason \""
-[[ "$(grep -c "$(printf '\t')/ralph-loop " "$GOLDEN")" == 1 ]] && ok "the golden file has exactly one ralph-loop prompt line" || bad "the golden file has exactly one ralph-loop prompt line" "$(grep -c "$(printf '\t')/ralph-loop " "$GOLDEN")"
-grep -F "$(printf '\t')/ralph-loop " "$GOLDEN" | grep -Fq -- '--completion-promise DONE --max-iterations MAX' && ok "the ralph-loop prompt ends with --completion-promise DONE --max-iterations MAX" || bad "the ralph-loop prompt ends with --completion-promise DONE --max-iterations MAX" "missing"
-# The extractor itself: a flag on a continued line is joined, and a --summary "text" stays visible.
-mkdir -p "$TMP/dc-fix/shield"
-printf '### Step 3\n```bash\n"x/manage-manifest.sh" mark-failed \\\n  --index 1 \\\n  --reason "boom"\n```\n' > "$TMP/dc-fix/shield/SKILL.md"
-dc_fix="$(python3 -I "$EXTRACT" --root "$TMP/dc-fix" --prefix plugins/fix --md shield/SKILL.md)"
-[[ "$dc_fix" == "$(printf 'plugins/fix/shield/SKILL.md\t"x/manage-manifest.sh" mark-failed --index 1 --reason "boom"')" ]] && ok "the extractor joins a continued command and keeps --reason \"boom\" visible" || bad "the extractor joins a continued command and keeps --reason \"boom\" visible" "$dc_fix"
+# The ralph-loop prompt is one row that starts with /ralph-loop (the other rows with that word are
+# prose that names the command in backticks), and it ends with the promise and the iteration cap.
+[[ "$(grep -c "${TAB}/ralph-loop " "$GOLDEN")" == 1 ]] && ok "the golden file has exactly one ralph-loop prompt row" || bad "the golden file has exactly one ralph-loop prompt row" "$(grep -c "${TAB}/ralph-loop " "$GOLDEN")"
+grep -F "${TAB}/ralph-loop " "$GOLDEN" | grep -Fq -- '--completion-promise DONE --max-iterations MAX' && ok "the ralph-loop prompt ends with --completion-promise DONE --max-iterations MAX" || bad "the ralph-loop prompt ends with --completion-promise DONE --max-iterations MAX" "missing"
 grep -Fq 'FAILED:' "$AGENTS/content-distiller.md" && grep -Fq 'FAILED:' "$SKILLS/shield/SKILL.md" && ok "the distiller and shield Step 3 agree on the FAILED: prefix" || bad "the distiller and shield Step 3 agree on the FAILED: prefix" "FAILED: missing from agents/content-distiller.md or shield/SKILL.md"
 grep -Fq 'subagent_type: "general-purpose"' "$SKILLS/shield/SKILL.md" && bad "shield no longer starts a general-purpose agent for the distiller" "found subagent_type general-purpose" || ok "shield no longer starts a general-purpose agent for the distiller"
 # (The README may say where the old loose copies lived, so it is not checked here.)

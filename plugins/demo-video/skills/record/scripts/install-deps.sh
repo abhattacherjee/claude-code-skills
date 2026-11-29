@@ -29,10 +29,9 @@ With --install it installs ffmpeg with Homebrew and the Python packages at these
 exact versions with \`python3 -m pip install --only-binary :all:\` (wheels only, so
 no package build script runs), into the same python3 that runs the scripts:
     $PIP_PINS
-Only the missing ones are named in the pip call. Anything already installed is left alone:
-it is not named, and it is not pinned in the constraints file. pip may still upgrade an
-installed package if a missing one needs a newer version; it tells you when it does. At the end
-it checks every import again and exits 1 if one still fails. macOS only.
+Every package in this set is installed at its exact pin. A different installed version is
+replaced, and the list above shows each change before you are asked. At the end it checks every
+import again and exits 1 if one still fails. macOS only.
 
 Exit codes: 0 everything is installed, 1 an error, 2 usage, 3 something is
 missing and --install was not given.
@@ -78,9 +77,6 @@ else
     echo "  ffmpeg:                    missing"
     NEED_FFMPEG=true
 fi
-# Only the missing packages are installed, each at its exact pin from PIP_PINS.
-MISSING_PINS=""
-MISSING_NAMES=""
 for check in "pyobjc-framework-Quartz|from Quartz import CGEventCreate" "opencv-python|import cv2" "numpy|import numpy"; do
     name="${check%%|*}"
     if module_ok "${check#*|}"; then
@@ -88,12 +84,29 @@ for check in "pyobjc-framework-Quartz|from Quartz import CGEventCreate" "opencv-
     else
         printf '  %-26s missing\n' "$name:"
         NEED_PIP=true
-        MISSING_NAMES="$MISSING_NAMES $name "
-        for pin in $PIP_PINS; do
-            [[ "${pin%%==*}" == "$name" ]] && MISSING_PINS="${MISSING_PINS:+$MISSING_PINS }$pin"
-        done
     fi
 done
+
+# When anything Python is missing, the whole pinned set is installed, so every package ends at its
+# exact pin and nothing floats. print_version_changes shows which installed versions will change.
+# installed_version prints the installed version, or nothing when the package is absent.
+installed_version() {
+    python3 -c 'import importlib.metadata as m, sys; print(m.version(sys.argv[1]))' "$1" 2>/dev/null || true
+}
+print_version_changes() {
+    echo "Versions that would change:"
+    local line name pin have changed=false
+    while IFS= read -r line; do
+        name="${line%%==*}"
+        pin="${line#*==}"
+        have="$(installed_version "$name")"
+        if [[ "$have" != "$pin" ]]; then
+            printf '  %s: %s -> %s\n' "$name" "${have:-not installed}" "$pin"
+            changed=true
+        fi
+    done <<< "$PIP_CONSTRAINTS"
+    $changed || echo "  (none)"
+}
 
 if ! $NEED_FFMPEG && ! $NEED_PIP; then
     echo ""
@@ -105,7 +118,8 @@ if ! $INSTALL; then
     echo ""
     echo "Would install:"
     $NEED_FFMPEG && echo "  brew install ffmpeg"
-    $NEED_PIP && echo "  python3 -m pip install --only-binary :all: $MISSING_PINS"
+    $NEED_PIP && echo "  python3 -m pip install --only-binary :all: $PIP_PINS"
+    $NEED_PIP && print_version_changes
     echo "Ask the user, then run again with --install."
     exit 3
 fi
@@ -120,27 +134,18 @@ if $NEED_FFMPEG; then
     fi
 fi
 
-# One pip call for the missing packages: pip resolves their dependencies once, against constraints
-# for the missing packages only (plus the pyobjc packages Quartz needs). So a dependency pip has to
-# install is pinned too, and a package that is already installed is not pinned by us: pip leaves
-# it alone unless a missing package needs a different version, and then it says so.
+# One pip call for the whole pinned set, with the full constraints file, so every package in the
+# set ends at its exact pin and pip pins the dependencies it has to install too.
 # A Python managed by Homebrew or the OS refuses (PEP 668, "externally-managed-environment");
 # say how to get past that instead of showing pip's long error alone.
 if $NEED_PIP; then
-    echo "  python packages:           installing $MISSING_PINS ..."
+    print_version_changes
+    echo "  python packages:           installing $PIP_PINS ..."
     CONSTRAINTS_FILE="$(mktemp "${TMPDIR:-/tmp}/demo-video-constraints.XXXXXX")"
     trap 'rm -f -- "$CONSTRAINTS_FILE"' EXIT
-    : > "$CONSTRAINTS_FILE"
-    while IFS= read -r line; do
-        cname="${line%%==*}"
-        case "$cname" in
-            pyobjc-core|pyobjc-framework-Cocoa) want=false; [[ "$MISSING_NAMES" == *" pyobjc-framework-Quartz "* ]] && want=true ;;
-            *) want=false; [[ "$MISSING_NAMES" == *" $cname "* ]] && want=true ;;
-        esac
-        if $want; then printf '%s\n' "$line" >> "$CONSTRAINTS_FILE"; fi
-    done <<< "$PIP_CONSTRAINTS"
-    # shellcheck disable=SC2086  # MISSING_PINS is a list of fixed words taken from PIP_PINS
-    if out=$(python3 -m pip install --only-binary :all: -c "$CONSTRAINTS_FILE" $MISSING_PINS 2>&1); then
+    printf '%s\n' "$PIP_CONSTRAINTS" > "$CONSTRAINTS_FILE"
+    # shellcheck disable=SC2086  # PIP_PINS is a list of fixed words
+    if out=$(python3 -m pip install --only-binary :all: -c "$CONSTRAINTS_FILE" $PIP_PINS 2>&1); then
         printf '%s\n' "$out" | tail -n 1
     else
         printf '%s\n' "$out" | tail -n 5 >&2

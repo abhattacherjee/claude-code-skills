@@ -7,7 +7,7 @@ All notable changes to the **demo-video** plugin are documented here.
 ### Security
 
 - `produce` 1.2.0: the music curator returns a `downloadUrl` instead of a shell command, and the new `fetch-music.sh` downloads it only from `assets.mixkit.co`, `cdn.pixabay.com`, `freemusicarchive.org` or `files.freemusicarchive.org`. The narrator writes narration to a JSON file and runs `generate-voiceover.sh` (#366).
-- `produce` 1.2.0 and `record` 1.2.0: every package is pinned (`lucide-react` 1.72.0, `playwright` 1.65.1, `openai` 7.57.0, `pyobjc-framework-Quartz` 13.0, `opencv-python` 4.14.0.94, `numpy` 2.5.4), and nothing installs without `--install`. Without it the scripts print what they would install and exit 3 (`scaffold-project.sh` writes its files and exits 0). `record` now needs Python 3.12 or newer (#371).
+- `produce` 1.2.0 and `record` 1.2.0: every package is pinned (`lucide-react` 1.72.0, `playwright` 1.65.1, `openai` 7.57.0, `pyobjc-framework-Quartz` 13.0, `opencv-python` 4.14.0.94, `numpy` 2.5.4), and nothing installs without `--install`. Without it the scripts print what they would install and exit 3 (`scaffold-project.sh` writes its files and exits 0). `record` now needs Python 3.12 or newer, and when anything Python is missing `install-deps.sh --install` installs the whole pinned set, listing each version it will change first (#371).
 
 ## [1.1.0] - 2026-11-28
 

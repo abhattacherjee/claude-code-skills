@@ -116,7 +116,7 @@ Does the user have an EXISTING Figma design to use as input?
 **When:** Greenfield project, no running UI.
 
 1. **Use `frontend-design` skill** to build HTML prototype with chosen aesthetic
-2. **Serve locally**: `python3 -m http.server 8080 --bind 127.0.0.1 --directory /path/to/mockup` (the standard library, so nothing is downloaded; `--bind 127.0.0.1` keeps it off the network)
+2. **Serve locally**: `python3 -m http.server 8080 --bind 127.0.0.1 --directory /path/to/mockup` (the standard library, so nothing is downloaded; the bind option keeps it off the network)
 3. **Capture** — see [Capture Process](#capture-process)
 4. **Iterate** — share Figma URL, gather feedback via `AskUserQuestion`:
    ```

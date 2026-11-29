@@ -1,50 +1,15 @@
-plugins/ui-design/skills/figma/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/extract-design-tokens.sh" --help # Usage
-plugins/ui-design/skills/figma/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/extract-design-tokens.sh" ./frontend # HTML tokens
-plugins/ui-design/skills/figma/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/extract-design-tokens.sh" ./frontend --format html > /tmp/tokens.html
+plugins/ui-design/README.md	| `figma` | `extract-design-tokens.sh [PROJECT_DIR] [--format html\|json\|css]` | Reads, for mockups that match the real look: the CSS custom properties of top-level `:root` rules and the dark-mode ones (`.dark`, `:root.dark`, `html.dark`, `[data-theme=dark]` and similar, else `@media (prefers-color-scheme: dark)`); `@layer` counts as top-level from the first of `src/index.css`, `src/styles/globals.css`, `src/app/globals.css`, `src/main.css`, `src/styles.css` that has `:root` variables; the Google Fonts link from `index.html`, `public/index.html` or `src/index.html`; the `fontFamily` names from `tailwind.config.js`/`.ts`/`.mjs`. It warns on stderr when it finds no `:root` variables. |
+plugins/ui-design/skills/figma/SKILL.md	   "${CLAUDE_SKILL_DIR}/scripts/extract-design-tokens.sh" ./frontend --format html > /tmp/tokens.html
+plugins/ui-design/skills/figma/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/extract-design-tokens.sh" --help                   # Usage
+plugins/ui-design/skills/figma/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/extract-design-tokens.sh" ./frontend              # HTML tokens
 plugins/ui-design/skills/figma/SKILL.md	"${CLAUDE_SKILL_DIR}/scripts/extract-design-tokens.sh" ./frontend --format json # JSON tokens
-plugins/ui-design/skills/figma/SKILL.md	- **Constraints:** [framework, dark mode, i18n, responsive, etc.]
-plugins/ui-design/skills/figma/SKILL.md	- **Design goals:** [what the design should communicate]
-plugins/ui-design/skills/figma/SKILL.md	- **Domain:** [e.g., vacation booking, travel recommendations]
-plugins/ui-design/skills/figma/SKILL.md	- **Existing design tokens:** [if extracted, include key colors/fonts]
-plugins/ui-design/skills/figma/SKILL.md	- **What to design:** [screens/components from Step 0a]
-plugins/ui-design/skills/figma/SKILL.md	Agent({
-plugins/ui-design/skills/figma/SKILL.md	AskUserQuestion({
-plugins/ui-design/skills/figma/SKILL.md	Does the user have an EXISTING Figma design to use as input?
-plugins/ui-design/skills/figma/SKILL.md	INLINE	python3 -m http.server 8080 --bind 127.0.0.1 --directory /path/to/mockup
-plugins/ui-design/skills/figma/SKILL.md	Research real-world references, then propose 2-4 design directions with rationale, reference URLs, ASCII mockups, and pros/cons.`
-plugins/ui-design/skills/figma/SKILL.md	],
-plugins/ui-design/skills/figma/SKILL.md	description: "UX research and design directions",
-plugins/ui-design/skills/figma/SKILL.md	generate_figma_design(captureId: "<id>")
-plugins/ui-design/skills/figma/SKILL.md	generate_figma_design(outputMode: "existingFile", fileKey: "<key>")
-plugins/ui-design/skills/figma/SKILL.md	generate_figma_design(outputMode: "newFile", fileName: "Story X.Y - Description")
-plugins/ui-design/skills/figma/SKILL.md	get_design_context(fileKey: "<key>", nodeId: "<id>")
-plugins/ui-design/skills/figma/SKILL.md	get_metadata(fileKey: "<key>", nodeId: "0:1")
-plugins/ui-design/skills/figma/SKILL.md	get_screenshot(fileKey: "<key>", nodeId: "<id>")
-plugins/ui-design/skills/figma/SKILL.md	header: "Feedback",
-plugins/ui-design/skills/figma/SKILL.md	header: "Output",
-plugins/ui-design/skills/figma/SKILL.md	jq -r '.[0].text' /path/to/metadata.txt | grep -oE '<frame id="[0-9]+:2" name="[^"]+" .+ width="[^"]+" height="[^"]+"'
-plugins/ui-design/skills/figma/SKILL.md	model: "sonnet",
-plugins/ui-design/skills/figma/SKILL.md	multiSelect: false
-plugins/ui-design/skills/figma/SKILL.md	multiSelect: true
-plugins/ui-design/skills/figma/SKILL.md	options: [
-plugins/ui-design/skills/figma/SKILL.md	prompt: `## Project Context
-plugins/ui-design/skills/figma/SKILL.md	question: "How does the design look? What should change?",
-plugins/ui-design/skills/figma/SKILL.md	question: "What should I do with this Figma design?",
-plugins/ui-design/skills/figma/SKILL.md	questions: [{
-plugins/ui-design/skills/figma/SKILL.md	subagent_type: "ui-design:figma-ux-expert",
-plugins/ui-design/skills/figma/SKILL.md	{ label: "All three", description: "Spec → Plan → Implement in sequence" }
-plugins/ui-design/skills/figma/SKILL.md	{ label: "Color tweaks", description: "Adjust the color palette" },
-plugins/ui-design/skills/figma/SKILL.md	{ label: "Create a plan", description: "Enter plan mode with implementation steps" },
-plugins/ui-design/skills/figma/SKILL.md	{ label: "Implement directly", description: "Write the code matching this design now" },
-plugins/ui-design/skills/figma/SKILL.md	{ label: "Layout changes", description: "Restructure the layout" },
-plugins/ui-design/skills/figma/SKILL.md	{ label: "Looks great!", description: "Proceed to next screen" },
-plugins/ui-design/skills/figma/SKILL.md	{ label: "Typography", description: "Change fonts or sizes" }
-plugins/ui-design/skills/figma/SKILL.md	{ label: "Write a story spec", description: "Generate a story spec with acceptance criteria and sub-tasks" },
-plugins/ui-design/skills/figma/SKILL.md	})
-plugins/ui-design/skills/figma/SKILL.md	}]
-plugins/ui-design/skills/figma/SKILL.md	│
-plugins/ui-design/skills/figma/SKILL.md	└── NO → Creating new Figma designs:
-plugins/ui-design/skills/figma/SKILL.md	└── Project exists, feature doesn't? → Workflow C: Enhancement Mockup
-plugins/ui-design/skills/figma/SKILL.md	├── No existing project? → Workflow B: New Project Design
-plugins/ui-design/skills/figma/SKILL.md	├── Running app with feature visible? → Workflow A: Capture Running App
-plugins/ui-design/skills/figma/SKILL.md	├── YES → Workflow D: Figma as Input (specs, plans, or implementation)
+plugins/ui-design/skills/figma/SKILL.md	1. Extract design tokens (`extract-design-tokens.sh`)
+plugins/ui-design/skills/figma/SKILL.md	2. **Serve locally**: `python3 -m http.server 8080 --bind 127.0.0.1 --directory /path/to/mockup` (the standard library, so nothing is downloaded; the bind option keeps it off the network)
+plugins/ui-design/skills/figma/scripts/extract-design-tokens.sh	    echo "<!-- Generated by extract-design-tokens.sh -->"
+plugins/ui-design/skills/figma/scripts/extract-design-tokens.sh	  - CSS custom properties (--name: value) of the top-level rules whose
+plugins/ui-design/skills/figma/scripts/extract-design-tokens.sh	  extract-design-tokens.sh ./frontend
+plugins/ui-design/skills/figma/scripts/extract-design-tokens.sh	  extract-design-tokens.sh ./frontend --format html > mockup-tokens.html
+plugins/ui-design/skills/figma/scripts/extract-design-tokens.sh	  extract-design-tokens.sh ./frontend --format json
+plugins/ui-design/skills/figma/scripts/extract-design-tokens.sh	# css_vars <file> <light|dark|media>: print the "--name: value" lines of one kind of block.
+plugins/ui-design/skills/figma/scripts/extract-design-tokens.sh	# extract-design-tokens.sh — Extracts design tokens from a project's CSS, HTML and Tailwind config
+plugins/ui-design/skills/figma/scripts/extract-design-tokens.sh	Usage: extract-design-tokens.sh [PROJECT_DIR] [OPTIONS]

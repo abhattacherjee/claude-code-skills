@@ -20,6 +20,8 @@ Options:
                         (dependencies, devDependencies, optionalDependencies,
                         peerDependencies) with a version that is not an exact
                         x.y.z is refused. Transitive packages are not checked.
+                        A project with a "workspaces" key is refused too: its member
+                        manifests are not checked.
   --skip-install        The default; still accepted
   -h, --help            Show this help
 
@@ -127,6 +129,17 @@ for (const key of ["dependencies", "devDependencies", "optionalDependencies", "p
 ' -- "$1"
 }
 
+# has_workspaces <package.json>: succeeds when the manifest has a "workspaces" key. Such a root
+# installs its member packages too, and their manifests are not checked here.
+has_workspaces() {
+  node -e '
+const fs = require("fs");
+const pkg = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+process.exit(pkg !== null && typeof pkg === "object" && Object.prototype.hasOwnProperty.call(pkg, "workspaces") ? 0 : 1);
+' -- "$1"
+}
+WORKSPACES_MSG="this project uses npm workspaces; its member manifests are not checked. Pin them and run npm install yourself."
+
 # An existing project keeps its files. With --install the install still runs, so a rerun
 # after a failed install finishes it. npm install is quick when nothing changed.
 if [[ -d "$PROJECT_DIR" ]] && [[ -f "$PROJECT_DIR/remotion.config.ts" ]]; then
@@ -140,9 +153,17 @@ if [[ -d "$PROJECT_DIR" ]] && [[ -f "$PROJECT_DIR/remotion.config.ts" ]]; then
   elif ! FLOATING="$(floating_specs "$PROJECT_DIR/package.json" 2>/dev/null)"; then
     CHECK_WHY="$PROJECT_DIR/package.json could not be read as JSON"
   fi
+  WORKSPACES=false
+  if [[ -z "$CHECK_WHY" ]] && has_workspaces "$PROJECT_DIR/package.json" 2>/dev/null; then
+    WORKSPACES=true
+  fi
   if $INSTALL; then
     if [[ -n "$CHECK_WHY" ]]; then
       echo "Error: cannot check that the dependency versions are exact ($CHECK_WHY). Nothing was installed." >&2
+      exit 1
+    fi
+    if $WORKSPACES; then
+      echo "Error: $WORKSPACES_MSG Nothing was installed." >&2
       exit 1
     fi
     if [[ -n "$FLOATING" ]]; then
@@ -160,6 +181,13 @@ if [[ -d "$PROJECT_DIR" ]] && [[ -f "$PROJECT_DIR/remotion.config.ts" ]]; then
     echo "Would install: the npm packages in $PROJECT_DIR/package.json (npm install)"
     echo "Note: the versions were not checked ($CHECK_WHY)."
     echo "Ask the user, then run again with --install."
+  elif $WORKSPACES; then
+    echo "Would install: nothing. --install refuses this project."
+    echo "Note: $WORKSPACES_MSG"
+    if [[ -n "$FLOATING" ]]; then
+      echo "Note: these root dependencies also float (they are not an exact x.y.z version):"
+      printf '%s\n' "$FLOATING" | sed 's/^/  /'
+    fi
   elif [[ -n "$FLOATING" ]]; then
     echo "Would install: the npm packages in $PROJECT_DIR/package.json (npm install)"
     echo "Note: these dependencies float (they are not an exact x.y.z version), so --install would refuse them until each is set to an exact version:"
