@@ -25,31 +25,34 @@ Claude Code, Cursor, Codex CLI, and Gemini CLI.
 ### Install all skills
 
 ```bash
-git clone https://github.com/{{GITHUB_USER}}/claude-code-skills.git /tmp/claude-code-skills
+CCS="$(mktemp -d)"
+git clone https://github.com/{{GITHUB_USER}}/claude-code-skills.git "$CCS"
 {{SKILL_INSTALL_ALL_COMMANDS}}
-rm -rf /tmp/claude-code-skills
+rm -rf "$CCS"
 ```
 
 ### Install a single skill from the monorepo
 
 ```bash
-# Clone the monorepo
-git clone https://github.com/{{GITHUB_USER}}/claude-code-skills.git /tmp/claude-code-skills
+# Clone the monorepo into a fresh temp dir
+CCS="$(mktemp -d)"
+git clone https://github.com/{{GITHUB_USER}}/claude-code-skills.git "$CCS"
 
 # Copy the skill you want
-cp -r /tmp/claude-code-skills/SKILL_NAME ~/.claude/skills/SKILL_NAME
+cp -r "$CCS"/SKILL_NAME ~/.claude/skills/SKILL_NAME
 
 # Clean up
-rm -rf /tmp/claude-code-skills
+rm -rf "$CCS"
 ```
 
 ### Sparse checkout (single skill, minimal download)
 
 ```bash
-git clone --filter=blob:none --sparse https://github.com/{{GITHUB_USER}}/claude-code-skills.git /tmp/ccs
-cd /tmp/ccs && git sparse-checkout set SKILL_NAME
-cp -r SKILL_NAME ~/.claude/skills/SKILL_NAME
-rm -rf /tmp/ccs
+CCS="$(mktemp -d)"
+git clone --filter=blob:none --sparse https://github.com/{{GITHUB_USER}}/claude-code-skills.git "$CCS"
+git -C "$CCS" sparse-checkout set SKILL_NAME
+cp -r "$CCS"/SKILL_NAME ~/.claude/skills/SKILL_NAME
+rm -rf "$CCS"
 ```
 
 ### Install from individual repo

@@ -4,6 +4,39 @@ All notable changes to the **deep** skill (was `deep-review`) are documented her
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-11-29
+
+### Security
+
+- Every step in the docs that runs code carries a `<!-- gate: run-code -->` marker, and every passage that only names running code carries `<!-- gate: describes: ... -->` (#384). The doc test now accepts a step only by its marker, not by a gate word elsewhere in the paragraph. Three steps the old check let through now say `RUN_CODE=yes`.
+- Phase 0a reads the PR's base from the repository the PR targets, not from `origin` (#384). Base instructions are listed from the same scope as the review diff.
+- T5 and Step 2.6: a `resolved` re-check with no reason is not a sign-off (#388). A confirm-rate guard that fired in T2 goes on the report's first line.
+
+## [1.6.4] - 2026-11-29
+
+### Security
+
+- `references/delegated-verification.md` no longer has you type a branch name into the "branch deleted" checks (#377). You save the branch name to `<RUN_DIR>/deletion-branch` first, and both checks read it from there.
+- `references/audit-trail.md` now tells you to set `claude_confirmed` on an adversary finding Claude confirmed, in every record you write by hand for it, so a fix reply on a PR you did not write is not withheld. The Gemini install hint in `SKILL.md` is pinned to `@google/gemini-cli@0.46.0`.
+
+## [1.6.3] - 2026-11-28
+
+### Fixed
+
+- The Phase 0a trust check no longer stops to ask "run code or report only?" on your own PR because its commits carry a `Co-Authored-By: Claude` trailer (#391). `references/untrusted-input.md` now says trust comes from each commit's git author only.
+
+## [1.6.2] - 2026-11-28
+
+### Changed
+
+- The direct Gemini fallback in `references/untrusted-input.md` is one `gemini-launch.sh` line, so it gets the same minimal environment, hooks-off settings and pinned policy as `gemini-review.sh` (#363). A doc test pins the line.
+
+## [1.6.1] - 2026-11-28
+
+### Security
+
+- Step 1 finds the PR with `b=$(git branch --show-current); [ -n "$b" ] && gh pr list --head "$b"`, and the local audit file is written to `./<branch with / as ->.adversarial-review.md` by a command that works out the name itself. The model never types a branch name, which can hold `$(...)`, backticks or `;`. A detached HEAD is refused (#366).
+
 ## [1.6.0] - 2026-11-28
 
 ### Added

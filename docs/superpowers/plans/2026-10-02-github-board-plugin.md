@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Repo: `/Users/abhishek/dev/claude_workspace/claude-code-skills`, branch `feature/146-github-board-plugin`. All paths below are relative to the repo root. Never use a bare `cd` into a subdirectory; use absolute paths or `( cd dir && cmd )`.
+- Repo: `~/dev/claude_workspace/claude-code-skills`, branch `feature/146-github-board-plugin`. All paths below are relative to the repo root. Never use a bare `cd` into a subdirectory; use absolute paths or `( cd dir && cmd )`.
 - Python floor is 3.9 (CI runs `actions/setup-python` with `"3.9"`): no `match`, no `X | Y` type unions, no 3.10+ APIs. Standard library only.
 - Tests run offline. `gh` is always a fake (a PATH-shimmed executable or a monkeypatched function). Nothing touches live GitHub, the real `launchctl`, the real `~/Library/LaunchAgents`, `~/.config`, `~/.cache` or `~/.local/share`. A `conftest.py` autouse fixture points `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` at `tmp_path` for every test.
 - Run pytest as `python3 -m pytest plugins/github-board/tests -q -p no:cacheprovider` (no `.pytest_cache` in the repo root).
@@ -86,8 +86,8 @@ Also modified: `.claude-plugin/marketplace.json`, `README.md`, `CHANGELOG.md`, `
 Source roots used below:
 
 ```bash
-REPO=/Users/abhishek/dev/claude_workspace/claude-code-skills
-CCC=/Users/abhishek/dev/claude_workspace/claude-code-config
+REPO=~/dev/claude_workspace/claude-code-skills
+CCC=~/dev/claude_workspace/claude-code-config
 P=plugins/github-board
 ```
 
@@ -369,8 +369,8 @@ Expected: FAIL / errors (`plugins/github-board/skills` does not exist).
 - [ ] **Step 4: Copy the sources**
 
 ```bash
-cd /Users/abhishek/dev/claude_workspace/claude-code-skills   # the repo root, not a subdirectory
-CCC=/Users/abhishek/dev/claude_workspace/claude-code-config
+cd ~/dev/claude_workspace/claude-code-skills   # the repo root, not a subdirectory
+CCC=~/dev/claude_workspace/claude-code-config
 P=plugins/github-board
 mkdir -p $P/.claude-plugin $P/skills $P/agents $P/tests
 cp -R ~/.claude/skills/create-gh-board          $P/skills/create-board
@@ -1519,7 +1519,7 @@ git commit -m "feat(github-board): per-user config loader with validation and in
 
 ```bash
 T=plugins/github-board/tests/test_weekly_focus.py
-perl -pi -e 's/Abhattacherjee/Octo-user/g; s/abhattacherjee/octo-user/g; s/marauders-map/frozen-repo/g; s/tiny-vacation-agent/frozen-repo/g; s/fantasy-football-advisor/season-repo/g; s/claude-code-config/tool-a/g' $T
+perl -pi -e 's/Abhattacherjee/Octo-user/g; s/abhattacherjee/octo-user/g; s/marauders-map/frozen-repo/g; s/<private-repo>/frozen-repo/g; s/fantasy-football-advisor/season-repo/g; s/claude-code-config/tool-a/g' $T
 grep -c 'octo-user\|frozen-repo\|season-repo\|tool-a' $T
 ```
 
@@ -4260,7 +4260,7 @@ echo "Moved $KIND #$NUM -> \"$ONAME\" on $REPO board #$PROJECT."
 
 - [ ] **Step 6: Docs and examples**
 
-- `promote-shipped/references/projects-v2-graphql-snippets.md` lines 29 and 182: replace `-f owner=abhattacherjee -f name=tiny-vacation-agent` with `-f owner=OWNER -f name=REPO`.
+- `promote-shipped/references/projects-v2-graphql-snippets.md` lines 29 and 182: replace `-f owner=abhattacherjee -f name=<private-repo>` with `-f owner=OWNER -f name=REPO`.
 - `promote-shipped/SKILL.md`, at the end of `### Phase 1 — Discover boards`, add: ``The board list is cached for 7 days (`--no-cache` skips it). If Phase 2 exits 4 saying the board id did not resolve, `inventory-board.sh` has dropped the cached list: re-run Phase 1 once.``
 - `move-card/SKILL.md`, in `## Key facts`, add: ``- **Lookups are cached** for 7 days under `~/.cache/github-board/` (board list and Status options). A stale id triggers one automatic refetch; `--no-cache` skips the cache.``
 - Add to each skill's `## [2.0.0] - 2026-10-02` CHANGELOG entry (from Task 1), under a `### Added` heading: promote-shipped — ``- `discover-boards.sh` caches the repo's board list for 7 days (`--no-cache` skips it). `inventory-board.sh` drops the cached list when a board id no longer resolves.``; move-card — ``- `board-move.sh` caches the board list and Status options for 7 days and refetches once when a cached id is stale. `--no-cache` skips the cache.``

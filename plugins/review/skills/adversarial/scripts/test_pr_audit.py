@@ -79,6 +79,11 @@ class Harness:
         return subprocess.run([sys.executable, str(PR_AUDIT), *map(str, args)],
                               capture_output=True, text=True, env=self.env, cwd=self.dir, **kw)
 
+    def make_repo(self):
+        repo = self.dir.resolve() / "repo"
+        subprocess.run(["git", "init", "-q", repo], check=True, env=self.env)
+        return repo
+
     def post(self, rec, name="round.json", **kw):
         return self.run("post", "--pr", "7", "--repo", "octo/demo",
                         "--record", self.write(rec, name), "--fallback-out", self.fallback, **kw)
@@ -135,6 +140,68 @@ class InputTests(unittest.TestCase):
 
 
 class LocalTests(unittest.TestCase):
+    def assert_local_recovery(self, run, expected_success, **state):
+        h = Harness(self, **state)
+        out = h.make_repo() / "branch.adversarial-review.md"
+        sentinel = h.dir / "sentinel"
+        sentinel.write_bytes(b"sentinel\x00\xff")
+        out.symlink_to(sentinel)
+        rec = h.write(record([finding()]))
+        res = run(h, rec, out)
+        recovered = rec.with_name(out.name)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn(f"pr-audit: refusing to write through a symlink or non-regular file: {out}",
+                      res.stderr)
+        self.assertIn(f"saved the audit trail to {recovered}", res.stderr)
+        self.assertTrue(out.is_symlink())
+        self.assertEqual(sentinel.read_bytes(), b"sentinel\x00\xff")
+        self.assertIn("Retry loop never resets the backoff", recovered.read_text())
+
+        out.unlink()
+        out.write_text("# existing report\n")
+        res = run(h, rec, out)
+        self.assertEqual(res.returncode, expected_success, res.stderr)
+        self.assertTrue(out.read_text().startswith("# existing report\n"))
+        self.assertIn("Retry loop never resets the backoff", out.read_text())
+
+    def test_local_recovers_from_symlinked_out(self):
+        self.assert_local_recovery(
+            lambda h, rec, out: h.run("local", "--record", rec, "--out", out), 0)
+
+    def test_post_recovers_from_symlinked_fallback_out(self):
+        self.assert_local_recovery(
+            lambda h, rec, out: h.run("post", "--pr", "7", "--record", rec,
+                                      "--fallback-out", out), 1, auth=False)
+
+    def test_local_refuses_a_symlink_at_the_run_dir_destination_too(self):
+        h = Harness(self)
+        out = h.make_repo() / "trail.md"
+        rec = h.write(record([finding()]))
+        out.symlink_to(rec)
+        rec.with_name(out.name).symlink_to(rec)
+        original = rec.read_bytes()
+        res = h.run("local", "--record", rec, "--out", out)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn(f"could not save the audit trail to {rec.with_name(out.name)}", res.stderr)
+        self.assertEqual(rec.read_bytes(), original)
+
+    def test_local_refusal_does_not_append_to_the_input_record(self):
+        h = Harness(self)
+        rec = h.write(record([finding()]))
+        out = h.make_repo() / rec.name
+        out.symlink_to(rec)
+        original = rec.read_bytes()
+        res = h.run("local", "--record", rec, "--out", out)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("it is the input record", res.stderr)
+        self.assertEqual(rec.read_bytes(), original)
+
+    def test_local_refusal_without_a_basename_is_incomplete(self):
+        h = Harness(self)
+        res = h.run("local", "--record", h.write(record([finding()])), "--out", ".")
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("without a basename", res.stderr)
+
     def test_local_appends_markdown_without_markers(self):
         h = Harness(self)
         out = h.dir / "branch.adversarial-review.md"
@@ -205,6 +272,219 @@ class LocalTests(unittest.TestCase):
         text = h.fallback.read_text()
         self.assertNotIn(FAKE_GH, text)
         self.assertIn("[REDACTED:github-token]", text)
+
+
+class SinkTests(unittest.TestCase):
+    def run_local(self, h, repo, report, record=None):
+        extra = ["--record", record] if record else []
+        return subprocess.run(
+            ["bash", HERE / "sink.sh", "--mode", "local", "--branch", "feature/test",
+             "--report-md", report, "--report-json", h.write({"findings": []}, "report.json")] + extra,
+            cwd=repo, env=h.env, capture_output=True, text=True)
+
+    def test_a_refused_report_still_saves_the_audit_trail_next_to_the_record(self):
+        h = Harness(self)
+        repo = h.make_repo()
+        report = h.write("# report\n", "report.md")
+        rec = h.write(record([finding(title="Retry loop never resets the backoff")]),
+                      "round.json")
+        sentinel = h.dir / "sentinel"
+        sentinel.write_bytes(b"sentinel")
+        out = repo / "feature-test.adversarial-review.md"
+        out.symlink_to(sentinel)
+        res = self.run_local(h, repo, report, record=rec)
+        self.assertEqual(res.returncode, 4, res.stderr)
+        self.assertIn(f"WARNING: refused to write the local report to {out}", res.stderr)
+        backup = rec.with_name(out.name)
+        self.assertIn(f"saved the audit trail to {backup}", res.stderr)
+        self.assertIn("Retry loop never resets the backoff", backup.read_text())
+        self.assertEqual(sentinel.read_bytes(), b"sentinel")
+        self.assertTrue(out.is_symlink())
+
+    def test_local_sink_refuses_symlinked_report(self):
+        h = Harness(self)
+        repo = h.make_repo()
+        report = h.write("# report\n", "report.md")
+        sentinel = h.dir / "sentinel"
+        sentinel.write_bytes(b"sentinel\x00\xff")
+        out = repo / "feature-test.adversarial-review.md"
+        out.symlink_to(sentinel)
+        res = self.run_local(h, repo, report)
+        self.assertEqual(res.returncode, 4, res.stderr)
+        self.assertIn("# report", res.stdout)
+        self.assertIn(f"WARNING: refused to write the local report to {out}", res.stderr)
+        self.assertIn(f"the report is at {report}", res.stderr)
+        self.assertTrue(out.is_symlink())
+        self.assertEqual(sentinel.read_bytes(), b"sentinel\x00\xff")
+
+        out.unlink()
+        out.write_text("old, longer report\n")
+        res = self.run_local(h, repo, report)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(out.read_bytes(), report.read_bytes())
+
+    def test_local_sink_warns_for_symlinked_gitignore_and_succeeds(self):
+        h = Harness(self)
+        repo = h.make_repo()
+        report = h.write("# report\n", "report.md")
+        sentinel = h.dir / "sentinel"
+        sentinel.write_bytes(b"sentinel\x00\xff")
+        gitignore = repo / ".gitignore"
+        gitignore.symlink_to(sentinel)
+        res = self.run_local(h, repo, report)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn(f"WARNING: could not add '*.adversarial-review.md' to {gitignore}",
+                      res.stderr)
+        self.assertEqual(sentinel.read_bytes(), b"sentinel\x00\xff")
+        self.assertTrue(gitignore.is_symlink())
+        self.assertEqual((repo / "feature-test.adversarial-review.md").read_bytes(),
+                         report.read_bytes())
+
+        gitignore.unlink()
+        gitignore.write_bytes(b"node_modules")
+        res = self.run_local(h, repo, report)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(gitignore.read_bytes(), b"node_modules\n*.adversarial-review.md\n")
+
+
+class PostingTrustTests(unittest.TestCase):
+    def test_withheld_fields_never_reach_any_write(self):
+        h = Harness(self, pr_author="someone-else")
+        f = finding(title="private title", category="private category", path="private/path",
+                    rationale="private rationale", events=[ev("counter", text="private reply")])
+        rec = record([f, dict(f, id="X-002", path=None, status="rejected")])
+        res = h.post(rec)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("pr-audit: trust=other (author-differs)", res.stdout.splitlines())
+        self.assertEqual(h.posted("thread") + h.posted("reply") + h.resolves(), [])
+        review, = h.posted("review")
+        body = review["input"]["body"]
+        self.assertEqual(body.count("withheld: not confirmed by Claude"), 2)
+        for fid in ("X-001", "X-002"):
+            self.assertIn(f"| {fid} | important | codex |", body)
+        self.assertNotIn("private", json.dumps(h.writes()))
+        self.assertNotIn("<details>", body)
+
+    def test_confirmed_and_claude_findings_post_with_adversary_replies_withheld(self):
+        h = Harness(self, pr_author="someone-else")
+        token = "qY2" * 16
+        events = [ev("verdict", verdict="confirm", text="Claude reason"),
+                  ev("counter", by="gemini", text="private reply")]
+        rec = record([finding(events=events, rationale=token),
+                      finding("C-001", origin="claude", path=None, events=events[1:])])
+        res = h.post(rec)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        state = h.state()
+        self.assertNotIn("private reply", json.dumps(h.writes()))
+        placeholder = "(adversary text not posted on a PR you did not write)"
+        self.assertIn("[REDACTED:encoded]", state["comments"][0]["body"])
+        self.assertIn("Claude reason", state["comments"][1]["body"])
+        self.assertIn("**[Gemini] counter** — " + placeholder, state["comments"][2]["body"])
+        self.assertIn("**[Claude] [important]", state["reviews"][0]["body"])
+        self.assertIn(placeholder, state["reviews"][0]["body"])
+        self.assertIn("Redacted: 1", state["reviews"][0]["body"])
+
+    def test_later_claude_confirmation_opens_withheld_thread(self):
+        h = Harness(self, pr_author="someone-else")
+        f = finding(status="unconfirmed")
+        rec = record([f])
+        self.assertEqual(h.post(rec).returncode, 0)
+        self.assertEqual(h.posted("thread"), [])
+        f.update(status="survivor", events=[ev("verdict", verdict="confirm")])
+        self.assertEqual(h.post(rec).returncode, 0)
+        self.assertEqual(len(h.posted("thread")), 1)
+        self.assertEqual(len(h.posted("reply")), 1)
+        self.assertNotIn("withheld", h.state()["reviews"][0]["body"])
+
+    def test_withheld_finding_skips_even_an_existing_opener(self):
+        h = Harness(self)
+        f = finding()
+        self.assertEqual(h.post(record([f])).returncode, 0)
+        h.set_state(pr_author="someone-else")
+        f.update(status="rejected", events=[ev("verdict", verdict="refute", text="private reason")])
+        post = h.post(record([f], rnd=2, head=SHA2))
+        self.assertEqual(post.returncode, 0, post.stderr)
+        self.assertEqual(h.posted("reply") + h.resolves(), [])
+        self.assertNotIn("private reason", json.dumps(h.writes()))
+        self.assertIn("withheld: not confirmed by Claude", h.state()["reviews"][-1]["body"])
+
+
+    def test_later_self_opens_withheld_thread_and_preserves_existing_replies(self):
+        h = Harness(self, fail=["pr_commits"])
+        event = ev("counter", by="codex", text="full reply")
+        rec = record([finding(events=[event]), finding("C-001", origin="claude", events=[event])])
+        first = h.post(rec)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertIn("pr-audit: trust=other (gh-failed)", first.stdout.splitlines())
+        self.assertEqual(len(h.posted("thread")), 1)
+        prior_reply = h.state()["comments"][1]
+        self.assertNotIn("full reply", prior_reply["body"])
+        h.set_state(fail=[])
+        second = h.post(rec)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertIn("pr-audit: trust=self", second.stdout.splitlines())
+        self.assertEqual(len(h.posted("thread")), 2)
+        self.assertEqual(len(h.posted("reply")), 2)
+        self.assertIn(prior_reply, h.state()["comments"])
+        self.assertIn("full reply", h.state()["comments"][-1]["body"])
+
+    def fix_record(self, confirmed):
+        # The shape review:deep writes by hand for phase2-fix: only a resolution event, so the
+        # only proof that Claude confirmed the adversary's finding is the flag.
+        f = finding(events=[ev("resolution", resolution="fixed", sha=SHA2, text="added a cap")])
+        if confirmed:
+            f["claude_confirmed"] = True
+        return record([f], rnd=4, head=SHA2, phase="phase2-fix")
+
+    def test_a_confirmed_fix_record_posts_its_resolution_on_someone_elses_pr(self):
+        h = Harness(self, pr_author="someone-else")
+        res = h.post(self.fix_record(True))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("pr-audit: trust=other (author-differs)", res.stdout.splitlines())
+        self.assertEqual(len(h.posted("thread")), 1)
+        reply, = h.posted("reply")
+        self.assertIn("added a cap", json.dumps(reply))
+        self.assertNotIn("withheld", h.state()["reviews"][0]["body"])
+
+    def test_the_same_fix_record_without_the_flag_is_withheld(self):
+        h = Harness(self, pr_author="someone-else")
+        res = h.post(self.fix_record(False))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(h.posted("thread") + h.posted("reply"), [])
+        self.assertIn("withheld: not confirmed by Claude", h.state()["reviews"][0]["body"])
+        self.assertNotIn("added a cap", json.dumps(h.writes()))
+
+    def test_recheck_from_a_confirmed_fix_record_keeps_the_flag(self):
+        for confirmed in (True, False):
+            with self.subTest(confirmed=confirmed):
+                h = Harness(self)
+                prior = h.write(self.fix_record(confirmed), "round-4.json")
+                checks = h.write({"adversary": "codex", "findings": [],
+                                  "rechecks": [{"id": "X-001", "result": "resolved", "reason": "ok"}]},
+                                 "recheck-codex.json")
+                out = h.dir / "round-5.json"
+                res = h.run("recheck", "--prior", prior, "--rechecks", checks, "--round", 5,
+                            "--head-sha", SHA3, "--out", out)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertIs(json.loads(out.read_text())["findings"][0]["claude_confirmed"], confirmed)
+
+    def test_trust_checked_once_before_writes_with_discovered_repo(self):
+        h = Harness(self, repo="Org/Project")
+        res = h.run("post", "--pr", 23, "--record", h.write(record([finding()])))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("pr-audit: trust=self", res.stdout.splitlines())
+        reads = [c["argv"] for c in h.calls() if c["t"] < h.writes()[0]["t"]]
+        for ep in ("user", "repos/Org/Project/pulls/23", "repos/Org/Project/pulls/23/commits?per_page=100"):
+            args = ["api", ep] + (["--jq", ".login"] if ep == "user" else [])
+            self.assertEqual(reads.count(args), 1)
+
+    def test_local_file_keeps_literal_mentions(self):
+        h = Harness(self)
+        out = h.dir / "local.md"
+        res = h.run("local", "--record", h.write(record([finding(rationale="@octocat")])), "--out", out)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("@octocat", out.read_text())
+        self.assertNotIn("\u200b", out.read_text())
 
 
 class PostTests(unittest.TestCase):
@@ -390,16 +670,14 @@ class PostTests(unittest.TestCase):
         self.assertTrue(h.fallback.exists(), "fallback file was not written")
 
     def test_unexpected_crash_exits_3_without_traceback(self):
-        # The fallback path is a directory, so writing the local file raises
-        # IsADirectoryError, which nothing inside main() expects.
+        # A missing parent is an I/O error outside the unsafe-path recovery.
         h = Harness(self, auth=False)
-        h.fallback = h.dir / "fallback-dir.md"
-        h.fallback.mkdir()
+        h.fallback = h.dir / "missing" / "fallback.md"
         res = h.post(record([finding()]))
         self.assertEqual(res.returncode, 3, res.stderr)
         self.assertNotIn("Traceback", res.stderr)
         last = res.stderr.strip().splitlines()[-1]
-        self.assertTrue(last.startswith("pr-audit: unexpected error: IsADirectoryError: "), last)
+        self.assertTrue(last.startswith("pr-audit: unexpected error: FileNotFoundError: "), last)
         self.assertIn("audit trail may be partial", last)
         self.assertNotIn("no audit trail", res.stderr)
 
@@ -917,6 +1195,25 @@ class RateLimitTests(unittest.TestCase):
         self.assert_spaced(h.writes(), 0.3)
         self.assertGreaterEqual(json.loads(state.read_text())["last_write"], h.writes()[-1]["t"])
 
+    def test_pacing_refuses_symlinks_in_repo_state_dir(self):
+        for name in ("write-pace.lock", "write-pace.tmp", "write-pace.json"):
+            with self.subTest(name=name):
+                h = Harness(self)
+                pace = h.make_repo() / "pace"
+                pace.mkdir()
+                h.env["PR_AUDIT_STATE_DIR"] = str(pace)
+                sentinel = h.dir / "sentinel"
+                sentinel.write_bytes(b"sentinel")
+                path = pace / name
+                path.symlink_to(sentinel)
+                res = h.post(record([finding()]))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertIn(f"refusing to write through a symlink or non-regular file: {path}",
+                              res.stderr)
+                self.assertEqual(sentinel.read_bytes(), b"sentinel")
+                self.assertTrue(path.is_symlink())
+                self.assertEqual(len(h.posted("review")), 1)
+
     def test_regular_file_as_state_dir_falls_back_to_local_pacing(self):
         h = Harness(self, rate_limit=[self.limit(retry_after=0.4)])
         h.env["PR_AUDIT_WRITE_GAP"] = "0.2"
@@ -1063,13 +1360,56 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(by_id["C-003"]["severity"], "important")
         self.assertEqual(by_id["C-003"]["rationale"], "(severity was 'weird') r3")
 
-    def run_record(self, h, report, adversary="gemini"):
+    def run_record(self, h, report, adversary="gemini", out=None):
         report_path = h.write(json.dumps(report), "extra-report.json")
-        out = h.dir / "extra-round.json"
+        out = out if out is not None else h.dir / "extra-round.json"
         res = h.run("record", "--report-json", report_path, "--run-id", "ar-x-1",
                     "--skill", "adversarial-review", "--phase", "review", "--round", "1",
                     "--adversary", adversary, "--head-sha", SHA1, "--out", out)
         return res, out
+
+    def test_record_sets_confirmation_from_its_own_verdict(self):
+        h = Harness(self)
+        report = {"findings": [
+            finding("X-001", claude_verdict="confirm"),
+            finding("X-002", claude_confirmed=True, events=[ev("verdict", verdict="confirm")]),
+            finding("X-003", claude_verdict="confirm", status="rejected"),
+            finding("C-001", origin="claude", adversary_verdict="confirm", claude_confirmed=True)]}
+        res, out = self.run_record(h, report)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual([f["claude_confirmed"] for f in json.loads(out.read_text())["findings"]],
+                         [True, False, False, False])
+
+    def test_empty_claude_verdict_reason_cannot_import_adversary_text(self):
+        h = Harness(self)
+        f = finding(claude_verdict="confirm", verdict_reason="", kill_reason="from the adversary")
+        res, out = self.run_record(h, {"findings": [f]})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(out.read_text())["findings"][0]["events"][0]["text"], "")
+
+    def test_confirmed_thread_survives_other_pr_recheck_and_repost(self):
+        h = Harness(self, pr_author="someone-else")
+        res, prior = self.run_record(h, {"findings": [finding(claude_verdict="confirm")]}, adversary="codex")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        post = h.run("post", "--record", prior, "--pr", 7)
+        self.assertEqual(post.returncode, 0, post.stderr)
+        self.assertIn("pr-audit: trust=other (author-differs)", post.stdout)
+        rechecks = h.write({"adversary": "codex", "rechecks": [
+            {"id": "X-001", "result": "partly", "reason": "adversary recheck text"}]}, "recheck.json")
+        out = h.dir / "round2.json"
+        res = h.run("recheck", "--prior", prior, "--round", 2, "--head-sha", SHA2,
+                    "--rechecks", rechecks, "--out", out)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        post = h.run("post", "--record", out, "--pr", 7)
+        self.assertEqual(post.returncode, 0, post.stderr)
+        self.assertIn("pr-audit: trust=other (author-differs)", post.stdout)
+        self.assertEqual(len(h.posted("thread")), 1)
+        self.assertEqual(len(h.posted("reply")), 2)
+        self.assertIn("[Codex] re-check: partly", h.posted("reply")[-1]["input"]["body"])
+        self.assertNotIn("adversary recheck text", json.dumps(h.writes()))
+        summary = h.state()["reviews"][-1]["body"]
+        self.assertIn("| re-check: partly | [thread]", summary)
+        self.assertNotIn("withheld", summary)
 
     def test_record_rejects_non_canonical_id(self):
         h = Harness(self)
@@ -1168,6 +1508,25 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(len(h.posted("thread")), 2)
         self.assertEqual(len(h.posted("review")), 1)
 
+    def test_record_refuses_symlinked_out(self):
+        h = Harness(self)
+        out = h.make_repo() / "round.json"
+        sentinel = h.dir / "sentinel"
+        sentinel.write_bytes(b"sentinel")
+        out.symlink_to(sentinel)
+        res, _ = self.run_record(h, REPORT, out=out)
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertIn(f"cannot write --out {out}", res.stderr)
+        self.assertIn("refusing to write through a symlink", res.stderr)
+        self.assertEqual(sentinel.read_bytes(), b"sentinel")
+        self.assertTrue(out.is_symlink())
+
+        out.unlink()
+        out.write_bytes(b"old record")
+        res, _ = self.run_record(h, REPORT, out=out)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(out.read_text())["schema"], "audit-round/v1")
+
 
 class GitignoreTests(unittest.TestCase):
     """write_local (used by `local` and the post-fallback path) must gitignore its
@@ -1212,6 +1571,27 @@ class GitignoreTests(unittest.TestCase):
         self.assertNotIn("Traceback", res.stderr)
         self.assertIn("could not update", res.stderr)
         self.assertTrue(out.exists())
+
+    def test_symlinked_gitignore_is_reported_not_fatal(self):
+        h = Harness(self)
+        repo = h.make_repo()
+        gitignore = repo / ".gitignore"
+        sentinel = h.dir / "sentinel"
+        sentinel.write_bytes(b"node_modules")
+        gitignore.symlink_to(sentinel)
+        out = repo / "branch.adversarial-review.md"
+        res = h.run("local", "--record", h.write(record([finding()])), "--out", out)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn(f"could not update {gitignore}", res.stderr)
+        self.assertEqual(sentinel.read_bytes(), b"node_modules")
+        self.assertTrue(gitignore.is_symlink())
+        self.assertTrue(out.exists())
+
+        gitignore.unlink()
+        gitignore.write_bytes(b"node_modules")
+        res = h.run("local", "--record", h.write(record([finding()])), "--out", out)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(gitignore.read_bytes(), b"node_modules\n*.adversarial-review.md\n")
 
     def test_no_gitignore_write_outside_a_git_repo(self):
         h = Harness(self)
@@ -1260,6 +1640,23 @@ def load_pr_audit():
 class HelperTests(unittest.TestCase):
     def setUp(self):
         self.mod = load_pr_audit()
+
+    def test_post_trust_requires_success_and_an_exact_self_line(self):
+        cases = [(subprocess.CompletedProcess([], 3, "TRUST=self\nREASON=fork-head\n"), "fork-head"),
+                 (subprocess.CompletedProcess([], 0, "prefix TRUST=self\n"), "pr_trust failed"),
+                 (subprocess.TimeoutExpired([], 60), "pr_trust failed"),
+                 (OSError("missing"), "pr_trust failed")]
+        for result, reason in cases:
+            kw = {"side_effect": result} if isinstance(result, Exception) else {"return_value": result}
+            with self.subTest(result=result), mock.patch.object(self.mod.subprocess, "run", **kw) as run:
+                with mock.patch("builtins.print") as output:
+                    self.assertFalse(self.mod.post_trust("octo/demo", 7))
+                    output.assert_called_once_with(f"pr-audit: trust=other ({reason})")
+                self.assertEqual(run.call_args.args[0], [sys.executable, "-I", str(HERE / "pr_trust.py"),
+                                                        "post", "--pr", "7", "--repo", "octo/demo"])
+                self.assertEqual(run.call_args.kwargs["timeout"], 60)
+                self.assertIsNone(run.call_args.kwargs.get("env"))
+
 
     def test_anchor_note_without_subject_type_uses_the_opener_line(self):
         note = self.mod.anchor_note

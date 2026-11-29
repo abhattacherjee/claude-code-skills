@@ -142,12 +142,12 @@ class GeminiRecheckTests(unittest.TestCase):
         self.h = Harness(self)
         self.out = self.h.dir / "round-5.json"
 
-    def recheck(self, origin, *extra):
+    def recheck(self, origin, *extra, prior_status="resolved"):
         fid = {"gemini": "G-001", "claude": "C-001"}.get(origin, "X-001")
         prior = record([finding(fid, origin=origin)], rnd=4, head=SHA2,
                        phase="phase2-fix", adversary="gemini")
         path = self.h.write(prior, "round-4.json")
-        checks = self.h.write({"findings": [], "prior_status": {fid: "resolved"}},
+        checks = self.h.write({"findings": [], "prior_status": {fid: prior_status}},
                               "recheck-gemini.json")
         res = self.h.run("recheck", "--adversary", "gemini", "--prior", path,
                          "--rechecks", checks, "--round", 5, "--head-sha", SHA3,
@@ -155,25 +155,86 @@ class GeminiRecheckTests(unittest.TestCase):
         rec = json.loads(self.out.read_text()) if res.returncode == 0 else None
         return res, rec
 
-    def test_recheck_gemini_closes_resolved_gemini_threads(self):
+    def test_recheck_gemini_legacy_resolved_is_unchecked(self):
+        # #388: A legacy status string supplies no reason, so the thread stays open.
         res, rec = self.recheck("gemini")
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertTrue(ar.should_resolve(rec["findings"][0], rec))
-        self.assertEqual(rec["findings"][0]["events"][0]["by"], "gemini")
+        self.assertEqual(rec["findings"][0]["events"], [])
+        self.assertIn("pr-audit: unchecked=1 (G-001)", res.stderr)
+        self.assertIn("pr-audit: no_reason=1 (G-001)", res.stderr)
+
+    def test_recheck_gemini_unresolved_becomes_a_missed_event_in_both_forms(self):
+        # #388 review C-004: unresolved maps to missed, and keeps its reason when it has one.
+        for value, text in (("unresolved", ""),
+                            ({"status": "unresolved", "reason": "x.py:3 still unguarded"},
+                             "x.py:3 still unguarded")):
+            with self.subTest(value=value):
+                res, rec = self.recheck("gemini", prior_status=value)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertEqual(rec["findings"][0]["events"], [
+                    {"by": "gemini", "kind": "recheck", "result": "missed", "text": text}])
+                self.assertIn("pr-audit: no_reason=0\n", res.stderr)
+
+    def test_recheck_gemini_object_with_reason_closes_resolved_gemini_thread(self):
+        reason = "fixed at x.py:3"
+        res, rec = self.recheck("gemini", prior_status={"status": "resolved", "reason": reason})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        f = rec["findings"][0]
+        self.assertTrue(ar.should_resolve(f, rec))
+        self.assertEqual(f["events"], [{"by": "gemini", "kind": "recheck", "result": "resolved",
+                                        "text": reason}])
+
+    def test_recheck_gemini_object_without_usable_reason_is_unchecked(self):
+        for reason in ("", 123):
+            with self.subTest(reason=reason):
+                res, rec = self.recheck("gemini", prior_status={"status": "resolved", "reason": reason})
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertEqual(rec["findings"][0]["events"], [])
+                self.assertIn("pr-audit: unchecked=1 (G-001)", res.stderr)
+                self.assertIn("pr-audit: no_reason=1 (G-001)", res.stderr)
+
+    def test_recheck_gemini_invalid_prior_status_exits_2(self):
+        for value in ("partly", ["resolved"], {}, {"status": "missed", "reason": "still present"}):
+            with self.subTest(value=value):
+                res, _ = self.recheck("gemini", prior_status=value)
+                self.assertEqual(res.returncode, 2, res.stderr)
+                self.assertIn("pr-audit: invalid prior_status for G-001", res.stderr)
 
     def test_recheck_gemini_closes_resolved_claude_threads(self):
         # Gemini sign-off needs Claude's fixed findings closed too.
-        res, rec = self.recheck("claude")
+        res, rec = self.recheck("claude", prior_status={"status": "resolved", "reason": "added a guard"})
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertTrue(ar.should_resolve(rec["findings"][0], rec))
         self.assertEqual(rec["findings"][0]["events"][0]["by"], "gemini")
 
     def test_recheck_gemini_never_closes_codex_threads(self):
-        res, rec = self.recheck("codex")
+        res, rec = self.recheck("codex", prior_status={"status": "resolved", "reason": "added a guard"})
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertFalse(ar.should_resolve(rec["findings"][0], rec))
         self.assertEqual(rec["findings"][0]["events"], [])
-        self.assertIn("X-001", res.stderr)
+        self.assertIn("X-001 is codex's finding, which Gemini cannot close", res.stderr)
+
+    def test_recheck_gemini_bad_value_on_a_skipped_id_does_not_stop_the_recheck(self):
+        # An unknown id, or an id Gemini cannot close, is skipped with a warning before its
+        # status is checked. The valid entry beside it is still recorded.
+        prior = record([finding("G-001", origin="gemini"), finding("X-001", origin="codex")],
+                       rnd=4, head=SHA2, phase="phase2-fix", adversary="gemini")
+        path = self.h.write(prior, "round-4.json")
+        for skipped in ("Z-999", "X-001"):
+            with self.subTest(skipped=skipped):
+                checks = self.h.write(
+                    {"findings": [],
+                     "prior_status": {skipped: {"status": "maybe"},
+                                      "G-001": {"status": "resolved", "reason": "fixed at x.py:3"}}},
+                    "recheck-gemini.json")
+                res = self.h.run("recheck", "--adversary", "gemini", "--prior", path,
+                                 "--rechecks", checks, "--round", 5, "--head-sha", SHA3,
+                                 "--out", self.out)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                rec = json.loads(self.out.read_text())
+                g = [f for f in rec["findings"] if f["id"] == "G-001"][0]
+                self.assertEqual(g["events"][0]["result"], "resolved")
+                self.assertNotIn("invalid prior_status", res.stderr)
 
     def test_recheck_gemini_sweep_and_adversary_gemini_conflict(self):
         res, _ = self.recheck("gemini", "--gemini-sweep")
@@ -218,15 +279,72 @@ class RecheckTests(unittest.TestCase):
 
     def test_rechecks_become_adversary_events_on_the_earlier_findings(self):
         res, rec = self.recheck({"adversary": "codex", "findings": [], "rechecks": [
-            {"id": "X-003", "result": "resolved", "reason": "cap is there"}]})
+            {"id": "X-003", "result": "resolved", "reason": "fixed at x.py:3"}]})
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual((rec["phase"], rec["round"], rec["run_id"]), ("phase2-recheck", 5, "ar-test-1"))
         self.assertEqual((rec["prev_head_sha"], rec["head_sha"], rec["adversary"]), (SHA2, SHA3, "codex"))
         f = rec["findings"][0]
         self.assertEqual((f["id"], f["title"], f["status"]), ("X-003", "Retry loop never resets the backoff", "survivor"))
         self.assertEqual(f["events"], [{"by": "codex", "kind": "recheck", "result": "resolved",
-                                        "text": "cap is there"}])
+                                        "text": "fixed at x.py:3"}])
         self.assertIn("no re-check for X-004", res.stderr)
+
+    def test_resolved_rechecks_with_blank_reasons_are_unchecked(self):
+        res, rec = self.recheck({"adversary": "codex", "findings": [], "rechecks": [
+            {"id": "X-004", "result": "resolved", "reason": ""},
+            {"id": "X-003", "result": "resolved", "reason": "   "}]})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual([(f["id"], f["events"]) for f in rec["findings"]],
+                         [("X-003", []), ("X-004", [])])
+        self.assertIn("pr-audit: unchecked=2 (X-003, X-004)\n"
+                      "pr-audit: no_reason=2 (X-004, X-003)\n", res.stderr)
+        for fid in ("X-004", "X-003"):
+            self.assertIn(f"pr-audit: warning: {fid} was marked resolved with no reason; "
+                          "counted as unchecked, so its thread stays open", res.stderr)
+        self.assertNotIn("no re-check for", res.stderr)
+
+    def test_all_resolved_rechecks_with_empty_reasons_must_not_produce_signed_off_verdict(self):
+        prior = fix_round()
+        prior["findings"].append(finding("X-005", events=[
+            ev("resolution", resolution="fixed", sha=SHA2, text="corrected the range")]))
+        res, rec = self.recheck({"adversary": "codex", "findings": [], "rechecks": [
+            {"id": f["id"], "result": "resolved", "reason": ""} for f in prior["findings"]]},
+            prior=self.h.write(prior))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("pr-audit: unchecked=3 (X-003, X-004, X-005)", res.stderr)
+        self.assertIn("pr-audit: no_reason=3 (X-003, X-004, X-005)", res.stderr)
+        self.assertEqual([f["events"] for f in rec["findings"]], [[], [], []])
+        self.assertFalse(any(ar.should_resolve(f, rec) for f in rec["findings"]))
+
+    def test_missed_and_partly_rechecks_with_empty_reasons_still_record_events(self):
+        res, rec = self.recheck({"adversary": "codex", "findings": [], "rechecks": [
+            {"id": "X-003", "result": "missed", "reason": ""},
+            {"id": "X-004", "result": "partly", "reason": ""}]})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual([f["events"] for f in rec["findings"]], [
+            [{"by": "codex", "kind": "recheck", "result": result, "text": ""}]
+            for result in ("missed", "partly")])
+        self.assertIn("pr-audit: unchecked=0\npr-audit: no_reason=0\n", res.stderr)
+
+    def test_a_non_string_reason_is_never_copied_into_the_event_text(self):
+        res, rec = self.recheck({"adversary": "codex", "findings": [], "rechecks": [
+            {"id": "X-003", "result": "missed", "reason": {"x": 1}},
+            {"id": "X-004", "result": "resolved", "reason": ["fixed"]}]})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual([f["events"] for f in rec["findings"]],
+                         [[{"by": "codex", "kind": "recheck", "result": "missed", "text": ""}], []])
+        self.assertIn("pr-audit: no_reason=1 (X-004)", res.stderr)
+
+    def test_a_repeat_after_a_no_reason_resolve_cannot_close_the_thread(self):
+        # #388 review C-007: the first entry for X-003 had no reason; a second entry for the same
+        # id is a repeat and is skipped, so it cannot sneak a closing event in.
+        res, rec = self.recheck({"adversary": "codex", "findings": [], "rechecks": [
+            {"id": "X-003", "result": "resolved", "reason": ""},
+            {"id": "X-003", "result": "resolved", "reason": "fixed at x.py:3"}]})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual({f["id"]: f for f in rec["findings"]}["X-003"]["events"], [])
+        self.assertIn("skipped a re-check for unknown or repeated id 'X-003'", res.stderr)
+        self.assertIn("pr-audit: no_reason=1 (X-003)", res.stderr)
 
     def test_unknown_repeated_and_unhashable_ids_are_skipped(self):
         res, rec = self.recheck({"adversary": "codex", "findings": [], "rechecks": [
@@ -239,6 +357,24 @@ class RecheckTests(unittest.TestCase):
                          [("X-003", ["partly"]), ("X-004", [])])
         self.assertIn("X-404", res.stderr)
         self.assertIn("unchecked=1", res.stderr)
+
+    def test_new_codex_finding_cannot_claim_claude_origin_or_confirmation(self):
+        nf = dict(NEW, origin="claude", claude_confirmed=True)
+        res, rec = self.recheck({"adversary": "codex", "findings": [nf], "rechecks": []})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        f = rec["findings"][-1]
+        self.assertEqual(f["origin"], "codex")
+        self.assertIs(f["claude_confirmed"], False)
+
+    def test_legacy_confirm_event_survives_recheck(self):
+        prior = fix_round()
+        prior["findings"][0]["events"] = [
+            {"by": "claude", "kind": "verdict", "verdict": "confirm", "text": "verified"}]
+        res, rec = self.recheck({"adversary": "codex", "findings": [], "rechecks": []},
+                                prior=self.h.write(prior))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIs(rec["findings"][0]["claude_confirmed"], True)
+        self.assertEqual(rec["findings"][0]["events"], [])
 
     def test_new_findings_are_added_unconfirmed(self):
         res, rec = self.recheck({"adversary": "codex", "findings": [NEW], "rechecks": []})
@@ -375,7 +511,7 @@ class RecheckTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual([f["id"] for f in rec["findings"]], ["X-003", "X-004"])
         carried = rec["findings"][1]
-        expected = dict(prior["findings"][1], events=[])
+        expected = dict(prior["findings"][1], events=[], claude_confirmed=False)
         self.assertEqual(carried, expected)
         self.assertIn("unchecked=1", res.stderr)
         self.assertIn("X-004", res.stderr.split("unchecked=1", 1)[1].splitlines()[0])

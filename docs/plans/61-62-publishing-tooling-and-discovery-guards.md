@@ -175,7 +175,7 @@ fi
 
 ```bash
 (cd /tmp && ~/.claude/skills/skill-publishing/scripts/prepare-plugin.sh --dry-run \
-   /Users/abhishek/dev/claude_workspace/claude-code-skills/spec-creator/plugin-manifest.json)
+   ~/dev/claude_workspace/claude-code-skills/spec-creator/plugin-manifest.json)
 # expect: ERROR: skill source not found: spec-creator
 ```
 
@@ -213,7 +213,7 @@ MANIFEST_DIR="$(cd "$(dirname "$MANIFEST_FILE")" && pwd)"
 ```bash
 # (a) the fail-first case now succeeds
 (cd /tmp && ~/.claude/skills/skill-publishing/scripts/prepare-plugin.sh --dry-run \
-   /Users/abhishek/dev/claude_workspace/claude-code-skills/spec-creator/plugin-manifest.json)
+   ~/dev/claude_workspace/claude-code-skills/spec-creator/plugin-manifest.json)
 
 # (b) from three different cwds the dry-run output is IDENTICAL
 # (c) an existing ~-form manifest is unaffected — assemble deep-review to a
@@ -233,7 +233,7 @@ MANIFEST_DIR="$(cd "$(dirname "$MANIFEST_FILE")" && pwd)"
 ```bash
 EMPTY=$(mktemp -d)
 SKILLS_HOME="$EMPTY" ~/.claude/skills/skill-publishing/scripts/sync-monorepo.sh \
-  --dry-run /Users/abhishek/dev/claude_workspace/claude-code-skills 2>&1 | grep -i 'spec-'
+  --dry-run ~/dev/claude_workspace/claude-code-skills 2>&1 | grep -i 'spec-'
 # expect: "SKILL.md not found, skipping" for spec-creator/spec-review/spec-implement,
 # and NO auto-build entry for any of them
 ```

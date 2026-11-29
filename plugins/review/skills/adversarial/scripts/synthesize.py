@@ -5,7 +5,8 @@ synthesize.py — symmetric convergence of Claude↔Gemini adversarial review ro
 Usage:
   synthesize.py --claude-findings FILE --gemini-findings FILE
                 --gemini-verdicts FILE --claude-verdicts FILE
-                [--adversary gemini|codex|claude-only] [--match] [--decisions FILE] [--md FILE] [--json FILE] [--help]
+                [--adversary gemini|codex|claude-only] [--match] [--decisions FILE]
+                [--md FILE] [--json FILE] [--guard-log FILE] [--help]
 
   --adversary-findings and --adversary-verdicts are the same flags as
   --gemini-findings and --gemini-verdicts. The adversary's verdict on a Claude
@@ -47,7 +48,7 @@ Convergence rule (mechanical):
 Exit codes:
   0  Success
   1  Error (file not found, parse error, etc.)
-  2  Usage error
+  2  Usage error or guard log append failure (reports are still written)
   5  A verdicts file the judge got wrong. Either file has no top-level
      "verdicts" list; an entry is not an object or has no non-empty string id;
      an entry's id cannot be attached to any finding (one whose only match
@@ -269,7 +270,7 @@ Convergence rule (mechanical):
 Exit codes:
   0  Success
   1  Error (file not found, parse error, etc.)
-  2  Usage error
+  2  Usage error or guard log append failure (reports are still written)
   5  Bad verdicts file (shape, id, or no confirm/refute under the expected key); no report
 """,
     )
@@ -295,7 +296,20 @@ Exit codes:
                         help="Write human-readable markdown report to this file")
     parser.add_argument("--json", metavar="FILE", dest="json_out",
                         help="Write full structured JSON to this file")
+    parser.add_argument("--guard-log", metavar="FILE",
+                        help="Append a JSON line for each confirm-rate guard that fires")
     args = parser.parse_args()
+    if args.guard_log is not None:
+        guard_path = os.path.realpath(args.guard_log)
+        for path in (args.md, args.json_out):
+            if not path:
+                continue
+            try:
+                same_file = os.path.samefile(path, args.guard_log)
+            except OSError:
+                same_file = False
+            if same_file or os.path.realpath(path) == guard_path:
+                parser.error("--guard-log must use a different file from --md and --json")
     if not args.match:
         missing = [flag for flag, path in (
             ("--gemini-verdicts/--adversary-verdicts", args.gemini_verdicts),
@@ -542,7 +556,7 @@ def classify_findings(
         f = dict(finding)
         if not f.get("id"):
             continue  # skip id-less entries defensively
-        f.setdefault("origin", adversary)
+        f["origin"] = adversary
         f.setdefault("killed_by", None)
         f.setdefault("kill_reason", None)
         f.setdefault("claude_verdict", None)
@@ -872,6 +886,15 @@ def main() -> None:
             "— judge may be rubber-stamping/rubber-rejecting; treat survivors with caution"
         )
 
+    confirm_rate_guard = {
+        direction: {
+            "fired": stats["low_signal"],
+            "confirm_rate": stats["confirm_rate"],
+            "judged": stats["judged"],
+        }
+        for direction, stats in ((f"{adv}_on_claude", gem_stats), (f"claude_on_{adv}", cla_stats))
+    }
+
     # Write JSON output
     if args.json_out:
         output = {
@@ -883,6 +906,7 @@ def main() -> None:
                 "decided": decided,
                 "adversary": adv,
                 "unjudged": {f"{adv}_on_claude": gem_unjudged, f"claude_on_{adv}": cla_unjudged},
+                "confirm_rate_guard": confirm_rate_guard,
             },
             "findings": classified,
         }
@@ -894,6 +918,21 @@ def main() -> None:
         md_content = format_markdown(survivors, unconfirmed, rejected, adv)
         with open(args.md, "w") as f:
             f.write(md_content)
+
+    if args.guard_log is not None:
+        records = [
+            {"direction": direction, "confirm_rate": guard["confirm_rate"], "judged": guard["judged"]}
+            for direction, guard in confirm_rate_guard.items()
+            if guard["fired"]
+        ]
+        if records:
+            try:
+                with open(args.guard_log, "a", encoding="utf-8") as f:
+                    for record in records:
+                        f.write(json.dumps(record, sort_keys=True) + "\n")
+            except OSError as exc:
+                _warn(f"could not append to guard log {args.guard_log!r}: {exc}")
+                sys.exit(2)
 
 
 if __name__ == "__main__":

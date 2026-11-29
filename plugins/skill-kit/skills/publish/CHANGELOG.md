@@ -2,6 +2,56 @@
 
 All notable changes to the **publish** skill (was `skill-publishing`) are documented here.
 
+## [1.4.3] - 2026-11-29
+
+### Security
+
+- `workflow-individual.yml` and `workflow-monorepo.yml` grant `contents: read`, pin `actions/checkout` by commit SHA and set `persist-credentials: false` (#374).
+- `apply-branch-protection.sh` requires the checks each layout reports: `validate-skills` and `validate-plugins` for `claude-code-skills`, `validate` for every other repo. It never changes an existing `main-protection` ruleset: it prints the current and proposed settings, and only the new `--replace` flag overwrites. `--replace` keeps every required check the live ruleset has (with its `integration_id` app binding), adds the proposed checks it lacks, and takes approvals, bypass and the other rules from the proposal. It lists only the repository's own rulesets, so an organization-inherited one is ignored. It matches the ruleset by exact name, exits non-zero when any `gh` call fails or two rulesets share the name, skips archived repos, and its `--help` lists all 7 repos (#374).
+- The install and uninstall snippets the scripts print clone into `CCS="$(mktemp -d)"`, not `/tmp/ccs` or `/tmp/claude-code-skills` (#376).
+
+## [1.4.2] - 2026-11-29
+
+### Security
+
+- A sync stops when a published copy already holds a secret-like file, instead of removing it (#401).
+  - It checks all of `plugins/` and every top-level skill copy, hidden ones included, for `.env*`, `*.pem` and `*.key` names in any letter case and of any file type. Only `.git` folders are skipped.
+  - It names every file and exits 1 before anything is written, on `--dry-run` too. Remove the files and re-run.
+  - A top-level folder that is its own source (an in-repo skill) is not checked. In a plugin-only monorepo, only the `--add-plugin` destination is checked.
+  - The cache clean-up (`__pycache__`, `*.pyc`, `node_modules`) stays.
+
+### Fixed
+
+- A rebuild over a folder copied with a read-only mode (`0555`) no longer stops half-way. The copy makes the folder writable before its clean-up, the temporary build is removed even when read-only, and a failed copy puts the plugin README back (#401).
+- The `--init` secret scan prints paths the same way whatever the user's `core.quotePath` setting (#401).
+
+## [1.4.1] - 2026-11-29
+
+### Fixed
+
+- `validate-plugin.sh` fails an agent `tools:` line whose YAML tag or anchor has nothing after it (`tools: &a # none`, `tools: !!str`), an anchored `*` in a list (`tools: [&a "*"]`), an alias, and any item that is not a tool name (#384).
+
+## [1.4.0] - 2026-11-28
+
+### Security
+
+- `publish` 1.4.0: publishing is stricter about what it copies and where it writes (#370, #379).
+  - A skill, command, agent or hooks source in `plugin-manifest.json` must sit under the manifest's own directory, `$SKILLS_HOME`, `$MONOREPO_DIR`, `~/.claude/commands` or `~/.claude/agents`, and not inside a `.git` directory. Anything else stops `prepare-plugin.sh` and `sync-monorepo.sh` with exit 1 before anything is written, on `--dry-run` too.
+  - A symlinked file, or a symlink inside a skill or hooks directory, is refused with exit 1 and nothing written.
+  - Files named `.env*`, `*.pem`, `*.key`, `__pycache__`, `*.pyc` and `node_modules` are left out of every build and sync.
+  - A symlink anywhere under `plugins/` stops `sync-monorepo.sh`, not only one directly under it.
+  - A command or agent source file named `.env*`, `*.pem` or `*.key` is refused with exit 1 before anything is written.
+  - A resync removes excluded files an older release left in a destination, and `release-monorepo.sh` pushes only `main` and the new tag even when `push.followTags` is set.
+  - A source that does not exist now stops `prepare-plugin.sh` before it clears the output directory.
+  - Skill names, and the GitHub user, typed into `sync-individual-repos.sh` and `prepare-skill-repo.sh` may only use letters, digits, `.`, `_` and `-`, and may not start with `-`.
+  - `sync-monorepo.sh --init` needs the new `--public` flag (it creates a public GitHub repo). Before the first commit it checks file names and added lines for likely secrets, and stops on a hit. There is no override: fix or remove the flagged file and run it again.
+  - `release-monorepo.sh` pushes `main` and the new tag only, not every local tag.
+  - `install-plugin.sh` writes a receipt (`.installed-by`) in each skill it installs. It replaces or removes only skills it installed. A same-named skill of yours is skipped with a message; `--force` replaces it on install. Skills installed before receipts existed are skipped on install until you use `--force`.
+
+### Fixed
+
+- Changes only in a skill's `references/` folder now reach the published plugin on resync.
+
 ## [1.3.2] - 2026-11-28
 
 ### Changed

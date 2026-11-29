@@ -11,7 +11,7 @@ Usage:
                       [--adversary codex|gemini]
                       --head-sha SHA [--phase PHASE] [--gemini-sweep] --out ROUND.json
 
-Each finding with a path gets one thread. It is inline when GitHub accepts the
+Each postable finding with a path gets one thread. It is inline when GitHub accepts the
 line, file-level when GitHub rejects the line (HTTP 422) or there is no line,
 and none when GitHub rejects both. Findings with no thread appear only in the
 summary. Each later event is a reply in the finding's thread. Each round gets
@@ -36,7 +36,10 @@ its new findings are added unconfirmed. An earlier finding the adversary did
 not re-check is carried over unchanged with no events (its thread stays open),
 and stderr reports `unchecked=<N> (<ids>)`; the exit is still 0, since the
 record is valid, so the caller must read that count. A "resolved" re-check by the adversary
-closes the thread when the record is posted. By default `recheck` is Codex-only: only
+closes the thread when the record is posted if it has a nonblank reason. A "resolved"
+re-check with an empty reason closes nothing and counts as unchecked. Stderr also
+reports `no_reason=<N> (<ids>)`, the resolved re-checks with no reason.
+By default `recheck` is Codex-only: only
 `codex-review.sh --mode find --prior` re-checks earlier findings against
 current source, so a prior round whose adversary is not `codex` (Gemini or
 Claude-only) is refused (exit 2). Pass --gemini-sweep when Codex refused the
@@ -45,9 +48,10 @@ output for the fix range: every earlier finding (Codex's and Claude's) is
 carried over unchanged with no events, so no thread closes, and Gemini's
 findings are added with origin gemini. Their severity is mapped as in `record`
 (an unknown spelling becomes important and is noted in the rationale).
-With --adversary gemini, --rechecks is Gemini find output with prior_status:
-resolved findings whose origin is gemini or claude get closing recheck events,
-as a Codex re-check closes Codex and Claude findings. Gemini never closes a
+With --adversary gemini, --rechecks is Gemini find output with prior_status values
+that are either legacy status strings or objects with "status" and "reason" fields.
+Gemini can close Gemini and Claude findings with a "resolved" re-check and a
+nonblank reason. Codex can close Codex and Claude findings. Gemini never closes a
 Codex finding: those stay open and are named on stderr. This cannot be combined with
 --gemini-sweep.
 
@@ -55,11 +59,13 @@ When gh is missing, not logged in, or cannot read the PR, `post` says why on
 stderr and exits 1. It writes the same content to a local markdown file only
 when --fallback-out is given; otherwise it writes nothing. A gh call that
 fails, or returns output that cannot be parsed, is a failed post.
+If a `local` or `post` output is a symlink or non-regular file, the command
+tries to save the trail under the same basename next to --record and exits 1.
 
 Exit codes:
-  0  everything was posted (or `local`/`record` succeeded)
-  1  the trail is incomplete: some posts failed, or `post` could not reach the PR
-     (the trail went to --fallback-out if given, else nowhere)
+  0  everything was posted (or `local`/`record`/`recheck` succeeded)
+  1  the trail is incomplete: some posts failed, `post` could not reach the PR,
+     or the requested local path was refused
   2  usage error (including a bad PR_AUDIT_* setting), invalid record, or invalid report, or `record`/`recheck` could
      not write --out
   3  unexpected error (one line on stderr, no traceback); the trail may be partial
@@ -73,12 +79,12 @@ import re
 import subprocess
 import sys
 import time
-from collections import Counter
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import audit_record as ar  # noqa: E402
+import safe_write  # noqa: E402
 
 LOCAL_SUFFIX = ".adversarial-review.md"
 
@@ -236,7 +242,7 @@ def ensure_gitignored(out):
     without going through sink.sh's own gitignore step, so this covers that path."""
     if not str(out).endswith(LOCAL_SUFFIX):
         return
-    folder = Path(out).resolve().parent
+    folder = Path(out).parent
     try:
         proc = subprocess.run(["git", "-C", str(folder), "rev-parse", "--show-toplevel"],
                               capture_output=True, text=True, timeout=10)
@@ -248,23 +254,46 @@ def ensure_gitignored(out):
         return
     gitignore = Path(proc.stdout.strip()) / ".gitignore"
     try:
-        existing = gitignore.read_text(encoding="utf-8") if gitignore.exists() else ""
+        try:
+            existing = safe_write.read_text(gitignore)
+        except FileNotFoundError:
+            existing = ""
         if GITIGNORE_PATTERN in existing.splitlines():
             return
-        with open(gitignore, "a", encoding="utf-8") as fh:
-            if existing and not existing.endswith("\n"):
-                fh.write("\n")
-            fh.write(GITIGNORE_PATTERN + "\n")
-    except OSError as exc:
+        prefix = "\n" if existing and not existing.endswith("\n") else ""
+        safe_write.write_text(gitignore, prefix + GITIGNORE_PATTERN + "\n", append=True)
+    except (OSError, UnicodeError) as exc:
         print(f"pr-audit: could not update {gitignore}: {exc}", file=sys.stderr)
         return
     print(f"pr-audit: added '{GITIGNORE_PATTERN}' to {gitignore}")
 
 
-def write_local(rec, out):
+def write_local(rec, out, record_path):
+    """Return redaction counts on normal delivery, or None on refusal."""
     text, counts = ar.markdown(rec)
-    with open(out, "a", encoding="utf-8") as fh:
-        fh.write("\n" + text + "\n")
+    trail = "\n" + text + "\n"
+    try:
+        safe_write.write_text(out, trail, append=True)
+    except safe_write.UnsafePath as exc:
+        print(f"pr-audit: {exc}", file=sys.stderr)
+        basename = Path(out).name
+        if not basename:
+            print("pr-audit: cannot save the audit trail next to --record without a basename.",
+                  file=sys.stderr)
+            return None
+        record_path = Path(record_path)
+        backup = record_path.with_name(basename)
+        if backup == record_path:
+            print(f"pr-audit: cannot save the audit trail to {backup}: it is the input record.",
+                  file=sys.stderr)
+            return None
+        try:
+            safe_write.write_text(backup, trail, append=True)
+        except OSError as exc:
+            print(f"pr-audit: could not save the audit trail to {backup}: {exc}", file=sys.stderr)
+        else:
+            print(f"pr-audit: saved the audit trail to {backup} instead.", file=sys.stderr)
+        return None
     ensure_gitignored(out)
     return counts
 
@@ -273,8 +302,7 @@ def write_record(rec, out):
     """Write a built record to --out. On failure say why and return False; the
     caller exits 2, since no usable record was made."""
     try:
-        with open(out, "w", encoding="utf-8") as fh:
-            json.dump(rec, fh, indent=2)
+        safe_write.write_text(out, json.dumps(rec, indent=2))
     except OSError as exc:
         print(f"pr-audit: cannot write --out {out}: {exc}", file=sys.stderr)
         return False
@@ -295,24 +323,26 @@ def default_local_out():
 
 def cmd_local(args):
     rec = load_record(args.record)
-    counts = write_local(rec, args.out)
+    counts = write_local(rec, args.out, args.record)
+    if counts is None:
+        return 1
     print(f"pr-audit: wrote round {rec['round']} to {args.out} "
           f"(redacted {sum(counts.values())})")
     return 0
 
 
-def local_fallback_or_note(rec, reason, out):
+def local_fallback_or_note(rec, reason, args):
     """The post paths' failure sink. An explicit --fallback-out gets the audit
     trail written there; without one, only the error is printed — inventing an
     unknown-branch file next to an unusable run made a failed post look
     recorded (#266)."""
-    if out is None:
+    if args.fallback_out is None:
         print(f"pr-audit: {reason}; pass --fallback-out to keep a local copy.",
               file=sys.stderr)
         return
-    print(f"pr-audit: {reason}; writing the audit trail to {out} instead.",
+    print(f"pr-audit: {reason}; writing the audit trail to {args.fallback_out} instead.",
           file=sys.stderr)
-    write_local(rec, out)
+    write_local(rec, args.fallback_out, args.record)
 
 
 def pacing_number(name, default):
@@ -351,7 +381,7 @@ class WritePacer:
 
     def _read_state(self):
         try:
-            state = json.loads((self.directory / "write-pace.json").read_text(encoding="utf-8"))
+            state = json.loads(safe_write.read_text(self.directory / "write-pace.json"))
         except (FileNotFoundError, ValueError, RecursionError):
             return
         if isinstance(state, dict):
@@ -384,7 +414,9 @@ class WritePacer:
             return True
         try:
             self.directory.mkdir(parents=True, exist_ok=True)
-            lock = files.enter_context((self.directory / "write-pace.lock").open("a"))
+            lock_path = self.directory / "write-pace.lock"
+            lock_fd = safe_write.open_regular(lock_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+            lock = files.enter_context(os.fdopen(lock_fd, "a"))
             if not self._flock(lock):
                 return False
             self._read_state()
@@ -398,8 +430,8 @@ class WritePacer:
             # The exclusive lock also protects the temporary file.
             tmp = self.directory / "write-pace.tmp"
             try:
-                tmp.write_text(json.dumps({"last_write": self.last_write,
-                                           "blocked_until": self.blocked_until}), encoding="utf-8")
+                safe_write.write_text(tmp, json.dumps({"last_write": self.last_write,
+                                                       "blocked_until": self.blocked_until}))
                 os.replace(tmp, self.directory / "write-pace.json")
             except OSError as exc:
                 self._use_local_state(exc)
@@ -475,7 +507,7 @@ def cmd_post(args):
     rec = load_record(args.record)
     ready, reason = gh_ready()
     if not ready:
-        local_fallback_or_note(rec, reason, args.fallback_out)
+        local_fallback_or_note(rec, reason, args)
         return 1
     return post_round(rec, args, pacer)
 
@@ -609,17 +641,34 @@ def error_text(exc):
     return f"bad response from gh: {type(exc).__name__}: {exc}"
 
 
+def post_trust(repo, pr):
+    script = Path(__file__).resolve().with_name("pr_trust.py")
+    reason = "pr_trust failed"
+    try:
+        proc = subprocess.run([sys.executable, "-I", str(script), "post", "--pr", str(pr), "--repo", repo],
+                              capture_output=True, text=True, timeout=60)
+        lines = proc.stdout.splitlines()
+        if proc.returncode == 0 and "TRUST=self" in lines:
+            print("pr-audit: trust=self")
+            return True
+        reason = next((s[7:] for s in lines if s.startswith("REASON=") and s[7:]), reason)
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+        pass
+    print(f"pr-audit: trust=other ({reason})")
+    return False
+
+
 def post_round(rec, args, pacer):
     try:
         repo = args.repo or gh(["repo", "view", "--json", "nameWithOwner",
                                 "-q", ".nameWithOwner"]).strip()
+        self_authored = post_trust(repo, args.pr)
         hub = GitHub(repo, args.pr, pacer)
         me = hub.login()
         existing = hub.comments()
         reviews = hub.reviews()
     except POST_ERRORS as exc:
-        local_fallback_or_note(rec, f"could not read PR #{args.pr}: {exc}",
-                               args.fallback_out)
+        local_fallback_or_note(rec, f"could not read PR #{args.pr}: {exc}", args)
         return 1
 
     posted_markers, openers = set(), {}
@@ -634,9 +683,15 @@ def post_round(rec, args, pacer):
 
     n_posted = n_skipped = n_resolved = n_updated = 0
     failures, rows, no_thread, to_resolve = [], [], [], []
-    redacted = Counter()
-    for f in rec["findings"]:
-        fid = f["id"]
+    phase, redacted = ar.redact(rec["phase"])
+    rec = dict(rec, phase=phase)
+    for finding in rec["findings"]:
+        fid = finding["id"]
+        f = ar.postable_finding(finding, self_authored)
+        if f is None:
+            rows.append({"id": fid, "severity": finding["severity"], "origin": finding.get("origin"),
+                         "outcome": "withheld", "new": False, "thread": None, "note": None})
+            continue
         opener = openers.get(fid)
         note = None
         # "new" means the thread was opened in this round, so a rerun of the same
@@ -663,6 +718,7 @@ def post_round(rec, args, pacer):
         else:
             for idx, event in enumerate(f["events"], start=1):
                 mark = ar.marker(rec["run_id"], fid, rec["round"], idx)
+                # A posted placeholder keeps its marker, even if a later run trusts this PR.
                 if mark in posted_markers:
                     n_skipped += 1
                     continue
@@ -811,6 +867,7 @@ def cmd_record(args):
         return 2
     findings = []
     for f in report.get("findings", []):
+        # This is synthesize's merged report. It assigns origins at the input boundary.
         origin = f.get("origin")
         if origin == "claude":
             judge = args.adversary
@@ -824,8 +881,12 @@ def cmd_record(args):
         if args.adversary != "claude-only" and verdict not in (None, ""):
             norm = VERDICT_ALIASES.get(str(verdict).strip().lower())
             if norm:
-                events.append({"by": judge, "kind": "verdict", "verdict": norm,
-                               "text": f.get("verdict_reason") or f.get("kill_reason") or ""})
+                # Older reports stored a refutation's reason in kill_reason. On
+                # a confirmation that field can still contain the finder's input.
+                reason = f.get("verdict_reason")
+                if not reason and norm == "refute":
+                    reason = f.get("kill_reason")
+                events.append({"by": judge, "kind": "verdict", "verdict": norm, "text": reason or ""})
             else:
                 print(f"pr-audit: warning: {f.get('id')}: verdict '{verdict}' was not recognised; "
                       "no verdict event written", file=sys.stderr)
@@ -834,12 +895,14 @@ def cmd_record(args):
         if line is None and f.get("line") not in (None, ""):
             rationale = f"(line '{f.get('line')}' was not a line number) " + rationale
         severity, rationale = normalize_severity(f.get("severity"), rationale)
-        findings.append({
+        finding = {
             "id": f.get("id"), "origin": origin, "path": f.get("path") or None,
             "line": line, "severity": severity,
             "category": f.get("category") or "other", "title": f.get("title") or "(no title)",
             "rationale": rationale, "status": f.get("status"), "events": events,
-        })
+        }
+        finding["claude_confirmed"] = ar.claude_confirmed(finding)
+        findings.append(finding)
     rec = {"schema": ar.SCHEMA, "run_id": args.run_id, "skill": args.skill, "phase": args.phase,
            "round": args.round, "adversary": args.adversary, "head_sha": args.head_sha,
            "prev_head_sha": args.prev_head_sha, "findings": findings}
@@ -854,7 +917,8 @@ def cmd_record(args):
     return 0
 
 
-RECHECK_KEEP = ("id", "origin", "path", "line", "severity", "category", "title", "rationale", "status")
+RECHECK_KEEP = ("id", "origin", "path", "line", "severity", "category", "title", "rationale", "status",
+                "claude_confirmed")
 
 
 # Origins a Gemini re-check may close: its own and Claude's, never Codex's.
@@ -883,7 +947,7 @@ def cmd_recheck(args):
             return 2
         earlier = {f["id"]: f for f in prior["findings"]}
         rechecks = []
-        for fid, status in out["prior_status"].items():
+        for fid, value in out["prior_status"].items():
             if fid not in earlier:
                 print(f"pr-audit: warning: skipped a re-check for unknown id {fid!r}", file=sys.stderr)
                 continue
@@ -892,10 +956,17 @@ def cmd_recheck(args):
                       "cannot close; its thread stays open",
                       file=sys.stderr)
                 continue
+            # Only a re-check Gemini may act on is validated: a bad value on a skipped id
+            # must not stop the whole re-check.
+            status, reason = value, ""
+            if isinstance(value, dict):
+                status = value.get("status")
+                reason = value.get("reason")
             if status not in ("resolved", "unresolved"):
-                print(f"pr-audit: invalid prior_status for {fid}: {status!r}", file=sys.stderr)
+                print(f"pr-audit: invalid prior_status for {fid}: {value!r}", file=sys.stderr)
                 return 2
-            rechecks.append({"id": fid, "result": "resolved" if status == "resolved" else "missed"})
+            rechecks.append({"id": fid, "result": "resolved" if status == "resolved" else "missed",
+                             "reason": reason if isinstance(reason, str) else ""})
         out = dict(out, rechecks=rechecks, adversary="gemini")
     if args.gemini_sweep:
         # Codex refused the re-check (ADVERSARY_REFUSED), so --rechecks is the
@@ -927,31 +998,42 @@ def cmd_recheck(args):
     by = args.adversary
     earlier = {f["id"]: f for f in prior["findings"]}
     events = {}
+    no_reason = []
     for item in out["rechecks"]:
         rid = item.get("id") if isinstance(item, dict) else None
-        if not isinstance(rid, str) or rid not in earlier or rid in events:
+        if not isinstance(rid, str) or rid not in earlier or rid in events or rid in no_reason:
             print(f"pr-audit: warning: skipped a re-check for unknown or repeated id {rid!r}",
                   file=sys.stderr)
             continue
-        events[rid] = [{"by": by, "kind": "recheck", "result": item.get("result"),
-                        "text": item.get("reason") or ""}]
+        result, reason = item.get("result"), item.get("reason")
+        if result == "resolved" and (not isinstance(reason, str) or not reason.strip()):
+            no_reason.append(rid)
+            print(f"pr-audit: warning: {rid} was marked resolved with no reason; "
+                  "counted as unchecked, so its thread stays open", file=sys.stderr)
+            continue
+        events[rid] = [{"by": by, "kind": "recheck", "result": result,
+                        "text": reason if isinstance(reason, str) else ""}]
     # Every earlier finding stays in the record, in its earlier order. One the
     # adversary did not re-check is carried over unchanged with no events, so its
     # thread stays open and Step 2.6 still sees it as not resolved.
     findings, unchecked = [], []
     for fid, old in earlier.items():
         f = {k: old.get(k) for k in RECHECK_KEEP}
+        # Older records can carry the only proof in this round's verdict event.
+        f["claude_confirmed"] = ar.claude_confirmed(old)
         f["events"] = events.get(fid, [])
         if fid not in events:
             unchecked.append(fid)
             if args.gemini_sweep:
                 print(f"pr-audit: warning: Codex refused the re-check; {fid} not closed "
                       "(carried over with no events, so its thread stays open)", file=sys.stderr)
-            else:
+            elif fid not in no_reason:
                 print(f"pr-audit: warning: no re-check for {fid}; carried over with no events, "
                       "so its thread stays open", file=sys.stderr)
         findings.append(f)
     print(f"pr-audit: unchecked={len(unchecked)}" + (f" ({', '.join(unchecked)})" if unchecked else ""),
+          file=sys.stderr)
+    print(f"pr-audit: no_reason={len(no_reason)}" + (f" ({', '.join(no_reason)})" if no_reason else ""),
           file=sys.stderr)
     for nf in out.get("findings") or []:
         if not isinstance(nf, dict):
@@ -970,13 +1052,13 @@ def cmd_recheck(args):
             rationale = f"(path {path!r} was not a string) " + rationale
         severity, rationale = normalize_severity(nf.get("severity"), rationale)
         findings.append({
-            "id": nf.get("id"), "origin": nf.get("origin") or by,
+            "id": nf.get("id"), "origin": "gemini" if args.gemini_sweep else by,
             "path": path if isinstance(path, str) and path else None,
             "line": _as_line(nf.get("line")), "severity": severity,
             "category": nf["category"] if isinstance(nf.get("category"), str)
             and nf["category"].strip() else "other",
             "title": _as_text(nf.get("title"), "(no title)"),
-            "rationale": rationale, "status": "unconfirmed", "events": [],
+            "rationale": rationale, "status": "unconfirmed", "claude_confirmed": False, "events": [],
         })
     rec = {"schema": ar.SCHEMA, "run_id": prior["run_id"], "skill": prior["skill"],
            "phase": args.phase, "round": args.round, "adversary": by,

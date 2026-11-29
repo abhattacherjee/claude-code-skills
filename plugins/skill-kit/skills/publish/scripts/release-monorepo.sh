@@ -45,7 +45,7 @@ Workflow (skill-kit:publish SKILL.md, Steps 5 and 6):
 
 It refuses to run (exit 1, before any commit or tag) unless HEAD is main and
 main is not behind origin/main. It commits the CHANGELOG on main and pushes
-origin main --tags.
+main and the new release tag to origin.
 EOF
   exit 0
 }
@@ -131,9 +131,8 @@ if [[ -n "$(git status --porcelain)" ]]; then
 fi
 
 # --- Release only from main, and never from a main that is behind origin ---
-# The script commits on the current branch and pushes origin main --tags, so on any
-# other branch it would tag that branch's commit and push it, and from a stale main
-# the push fails after the tag is already pushed. Both checks run before any write.
+# Check the branch before making the release commit and tag. A push from a stale
+# main can publish the tag even if the branch update fails.
 BRANCH="$(git symbolic-ref --short -q HEAD || true)"
 if [[ "$BRANCH" != main ]]; then
   echo "Error: not on main (HEAD is ${BRANCH:-detached}). Merge the sync PR, then:" >&2
@@ -380,7 +379,7 @@ fi
 if $DRY_RUN; then
   echo "WOULD COMMIT  release: v${NEW_VERSION}"
   echo "WOULD TAG     $TAG_NAME"
-  echo "WOULD PUSH    origin main --tags"
+  echo "WOULD PUSH    origin main refs/tags/$TAG_NAME"
   echo "WOULD CREATE  GitHub release for $TAG_NAME"
   echo ""
   echo "Dry run complete. No changes made."
@@ -422,8 +421,8 @@ $PLUGIN_INVENTORY"
 $TAG_BODY"
   echo "TAGGED     $TAG_NAME"
 
-  # Push (branch + tag)
-  git push origin main --tags
+  # --no-follow-tags: push.followTags=true would add other annotated tags.
+  git push --no-follow-tags origin main "refs/tags/$TAG_NAME"
   echo "PUSHED     origin main + $TAG_NAME"
 
   # Create GitHub release from the annotated tag

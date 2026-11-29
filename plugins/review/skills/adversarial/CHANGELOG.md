@@ -4,6 +4,54 @@ All notable changes to the **adversarial** skill (was `adversarial-review`) are 
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-11-29
+
+### Security
+
+- `pr_trust.py author --pr` fetches the PR's base from the repository the PR targets into `refs/review/pr-<N>/base`, never from `origin`, which can be a fork (#384). It deletes that ref before fetching, so a failed fetch cannot leave an old base behind, and prints `BASE_REPO=`, `BASE_REF=` and `BASE_SHA=`. A base it cannot check or fetch gives `REASON=base-fetch-failed`.
+- `pr_trust.py instructions` takes a required `--scope committed|worktree|untracked`, so the changed instruction files come from the same scope as the review diff (#384). A caller that leaves it out stops with exit 2.
+- `pr-audit.py recheck` counts a `resolved` re-check with an empty reason as unchecked: it closes nothing and is listed in `no_reason=` (#388). `gemini-review.sh --prior` asks for a reason for each re-checked id; the old string-only answer counts as no reason.
+
+### Added
+
+- `synthesize.py` writes `summary.confirm_rate_guard` to the JSON report and appends each fired guard to `--guard-log`, which a later pass cannot clear (#388).
+
+## [1.7.0] - 2026-11-29
+
+### Security
+
+- `secret_scan.py --list-files` refuses (exit 3) a diff that changes a file whose name has a non-printable character or a byte that is not UTF-8, so `detect-mode.sh` stops instead of listing a name nobody can open. The refusal message masks a secret in the name.
+- On a PR you did not write, the audit trail posts only adversary findings that Claude confirmed (#364). Other adversary findings get a summary row with their id, severity and origin, and the note "withheld: not confirmed by Claude". Adversary text in replies is replaced with a fixed note; the verdict or re-check result stays. Claude's own findings post as before.
+- New `pr_trust.py post --pr N --repo OWNER/NAME` decides this. A PR is yours only when you opened it from a branch in the same repo, and every commit's author and committer map to you (`web-flow` is allowed as committer). A fork PR, a gh failure, bad data or 100+ commits count as not yours. It does not need your checkout to match the PR head, so a fix commit you have not pushed yet keeps your own audit text.
+- `origin` is now set in code: an adversary finding that calls itself `claude` keeps the adversary's name, in `synthesize.py` and in `pr-audit.py recheck`. A new `claude_confirmed` flag carries Claude's confirmation through re-check rounds.
+- Posted text masks long base64, URL-safe and hex runs as `[REDACTED:encoded]`. 40-character commit SHAs, audit markers and file paths are kept.
+- Posted text writes `@` followed by a zero-width space, so no mention notifies anyone. This also applies inside code spans. The local report file keeps the text as written.
+- `detect-mode.sh` lists changed files with `secret_scan.py --list-files` in both modes, and stops when that fails (#377). An added line that looks like a `+++ b/` header no longer adds a path.
+- `gemini-review.sh` redacts Gemini's stderr and the validator's output before printing them, and caps them at 2,000 characters.
+- The secret scan knows GitLab, npm, Hugging Face, PyPI and SendGrid tokens. The placeholder words `test`, `sample`, `mock`, `fake`, `stub` and `dummy` now count only as whole words.
+- Install hints are pinned: `npm install -g @google/gemini-cli@0.46.0` and `npm install -g @openai/codex@0.155.1`.
+- `detect-mode.sh` builds the file list after the 4,000-line cap, so an oversized diff without `--force` exits 2 before the parser runs.
+
+## [1.6.1] - 2026-11-28
+
+### Fixed
+
+- `pr_trust.py author` no longer calls your own PR foreign because its commits carry a `Co-Authored-By: Claude` trailer (#391). It now trusts each commit by its git author only (the first entry in GitHub's `authors` list) and ignores co-author trailers. It reads `gh pr view --json commits` as JSON, and malformed commit data still gives `foreign-commit-author`.
+
+## [1.6.0] - 2026-11-28
+
+### Added
+
+- `scripts/gemini-launch.sh`, the only place that starts `gemini` for a review (#363). It runs `run_bounded.py` from an empty folder under `~/.cache` with every exported variable off an allowlist unset, so no value is passed as a process argument. A read-only exported variable cannot be unset, so the launcher exits 1 naming it (never its value) and does not start gemini. The allowlist is `ENV_ALLOWLIST` in the script: `HOME`, `PATH`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `TMPDIR`, `TERM`, the Gemini and Google auth variables, the proxy variables (upper and lower case), `SSL_CERT_FILE` and `NODE_EXTRA_CA_CERTS`. It sets `GEMINI_CLI_SYSTEM_SETTINGS_PATH` to the bundled `gemini-review-settings.json`, which turns off the user's Gemini hooks for the call (checked on Gemini CLI 0.46.0: hooks fired without it and not with it). It forwards TERM, INT and HUP to the runner, passes the runner's exit code and timeout marker through, and removes the empty folder on every exit.
+- `scripts/safe_write.py`: writes and appends with `O_NOFOLLOW`, and refuses when the final path component is a symlink or not a regular file (#373). Parent folders are not checked.
+- `secret_scan.py --list-files <diff>` prints the changed paths from the real diff headers.
+
+### Changed
+
+- The lockdown check compares `gemini-review-policy.toml` and `gemini-review-settings.json` with pinned SHA-256 values, in place of the field-by-field policy validator (#363). It also refuses a `system-defaults.json` next to the settings file. `gemini-review.sh --check-lockdown` runs the launcher's check.
+- `gemini-review.sh` notes a diff that changes `.gemini/` or `GEMINI.md`; Gemini runs outside the checkout and does not load them (#363).
+- `sink.sh` and `pr-audit.py` write the local report, the fallback file, `.gitignore`, `record --out` and the pacing state through `safe_write.py` (#373). A refused report path keeps the report in the run dir: `sink.sh` exits 4, and `pr-audit.py` writes the trail next to the round record and exits 1.
+
 ## [1.5.0] - 2026-11-28
 
 ### Added

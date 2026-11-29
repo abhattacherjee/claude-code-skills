@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+from gbtest import ORIGIN_SCP
+
 SCRIPT = (Path(__file__).resolve().parent.parent / "skills" / "prune-branches" / "scripts"
           / "cleanup-branches.sh")
 
@@ -67,7 +69,7 @@ def _run(tmp_path, pr_issues, pkg_issues=(), allow=None, prs=PR, temp_branch=Non
     # The plan names the push URL, so the repo always needs an origin.
     origin = tmp_path / "origin.git"
     subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
-    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", str(origin)], check=True)
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", ORIGIN_SCP], check=True)
     if temp_branch:
         subprocess.run(["git", "-C", str(repo), "push", "-q", "origin",
                         f"main:refs/heads/{temp_branch}", "main"], check=True)

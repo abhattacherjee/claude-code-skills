@@ -11,7 +11,7 @@
 - Plugin name `statusline`, version `1.0.0`. Skills: `install`, `create`, `context-bar`.
 - Every SKILL.md command spells the full `"${CLAUDE_SKILL_DIR}/scripts/..."` path in each fenced block. Never set a shell variable in one block and use it in another (the Bash tool keeps no state).
 - `install` ships custom-statusline's current 3-tier `references/statusline-command.sh` unchanged in behaviour (user decision 2026-10-03).
-- No personal values in published files: no `/Users/abhishek`, no repo names such as `tiny-vacation-agent`.
+- No personal values in published files: no home-directory paths and no names of private repos.
 - bash scripts run on macOS bash 3.2 and Linux bash 5. Python is 3.9+, standard library only.
 - The three old plugin directories stay unchanged in this PR. Only their marketplace entries change (Task 4).
 
@@ -58,7 +58,7 @@ Commit.
 
 **Files:** `skills/context-bar/scripts/context-bar.sh` (+ test).
 
-- Replace the hardcoded `PROJ_DIR=…-tiny-vacation-agent` with a value derived from `$PWD` the way Claude Code names `~/.claude/projects/<dir>`: read how the transcript dir is named from a real example under `~/.claude/projects` (e.g. `/Users/x/dev/a.b c` → check the real mapping for `/`, `.`, space) rather than guessing; encode the rule and test it with those characters.
+- Replace the hardcoded `PROJ_DIR=…-<project>` with a value derived from `$PWD` the way Claude Code names `~/.claude/projects/<dir>`: read how the transcript dir is named from a real example under `~/.claude/projects` (e.g. `/Users/x/dev/a.b c` → check the real mapping for `/`, `.`, space) rather than guessing; encode the rule and test it with those characters.
 - No matching dir → say so and exit 1, never print a fake bar.
 - Commit.
 

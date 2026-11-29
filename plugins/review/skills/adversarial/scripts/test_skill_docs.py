@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,6 +17,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import codex_review as cr  # noqa: E402
+import launch_guard  # noqa: E402
 
 PLUGIN = HERE.parents[2]  # plugins/review
 SKILL = HERE.parent / "SKILL.md"
@@ -29,6 +31,7 @@ def section(text, start, end):
 
 
 WS = re.compile(r"\s+")
+GATE_MARKER_ANY = re.compile(r"[ \t]*<!--\s*gate:.*?-->")
 
 
 def fenced_code(text):
@@ -39,7 +42,7 @@ def fenced_code(text):
 def norm(text):
     """Collapse whitespace/newlines to a single space, so a phrase-match assertion
     doesn't break just because Markdown line-wraps it mid-phrase (#137 tests)."""
-    return WS.sub(" ", text)
+    return WS.sub(" ", GATE_MARKER_ANY.sub("", text))
 
 
 class AdversarialReviewDocTests(unittest.TestCase):
@@ -350,6 +353,13 @@ class DeepReviewDocTests(unittest.TestCase):
         self.assertTrue((DEEP / "SKILL.md").is_file())
         self.assertTrue((DEEP / "references" / "audit-trail.md").is_file())
 
+    def test_audit_trail_tells_the_orchestrator_to_set_claude_confirmed(self):
+        text = norm(self.read("references/audit-trail.md"))
+        self.assertIn('"claude_confirmed": true | false', text)
+        self.assertIn('set `"claude_confirmed": true` in that round\'s record and in every later record', text)
+        self.assertIn("`phase2-fix`", text)
+        self.assertIn("Never set it on a finding Claude did not confirm.", text)
+
     def test_named_adversarial_review_scripts_exist(self):
         text = (self.read("SKILL.md") + self.read("references/audit-trail.md")
                 + self.read("references/untrusted-input.md") + self.read("references/tiered-lane.md"))
@@ -512,12 +522,14 @@ class DeepReviewDocTests(unittest.TestCase):
             self.assertIn("never fall back", part.lower(), start)
 
 
-# A direct gemini call is bounded by run_bounded.py, which kills Gemini's whole
-# process group (#53). perl's alarm killed only the first process, and the Gemini
-# CLI relaunches itself as a child node process that outlived it.
-RUN_BOUNDED_PREFIX = re.compile(
-    r'python3 "<SCRIPTS_DIR>/run_bounded\.py" 540 '
-    r'"<RUN_DIR>/r2-gemini-prompt\.txt" "[^"]+" "[^"]+" "\$MARK" ')
+# The one direct Gemini call goes through gemini-launch.sh, which checks the pinned
+# policy and settings, uses a minimal env and bounds the call with run_bounded.py (#53, #363).
+FALLBACK_LINE = (
+    'set -e; RC=0; MARK="$(mktemp /tmp/deep-gemini-timeout.XXXXXX)"; trap \'rm -f "$MARK"\' EXIT; '
+    '"<SCRIPTS_DIR>/gemini-launch.sh" 540 "<RUN_DIR>/r2-gemini-prompt.txt" "<RUN_DIR>/r2-gemini-raw.json" '
+    '"<RUN_DIR>/r2-gemini-stderr.txt" "$MARK" gemini-2.5-pro '
+    '"Follow the instructions block at the start of this input." || RC=$?; '
+    'echo "exit=$RC marker=$(cat "$MARK")"; exit "$RC"')
 PERL_ALARM = "perl -e 'alarm 540; exec @ARGV' "
 REVIEW_SCRIPT_CALL = re.compile(r'"\$\{CLAUDE_(?:SKILL_DIR|PLUGIN_ROOT)\}[^"]*/(?:codex|gemini)-review\.sh"')
 
@@ -689,8 +701,8 @@ class TimeoutFlagDocTests(unittest.TestCase):
     def test_every_loose_review_command_passes_timeout(self):
         for name, path, _ in self.all_docs():
             for cmd in self.loose_commands(path.read_text(encoding="utf-8").replace("\\\n", " ")):
-                # Skip the self-test, lockdown check, and overview diagram.
-                if "--self-test" in cmd or "--check-lockdown" in cmd or "\u2192" in cmd:
+                # Skip the self-test and overview diagram.
+                if "--self-test" in cmd or "\u2192" in cmd:
                     continue
                 with self.subTest(doc=name, cmd=cmd[:120]):
                     self.assertRegex(cmd, r"--timeout 540\b")
@@ -746,43 +758,71 @@ class UntrustedInputDocTests(unittest.TestCase):
                     self.assertNotRegex(cmd, r'-p\s+"<')
                     if " -p " in cmd:
                         self.assertRegex(cmd, r"\s<\s*\S")
-        # The one direct call takes its prompt file as run_bounded.py's stdin file.
-        runs = [line for line in self.ref.splitlines() if RUN_BOUNDED_PREFIX.search(line)]
-        self.assertEqual(len(runs), 1, runs)
+        # The one direct call takes its prompt file as the launcher's input file.
+        runs = [line for line in self.ref.splitlines() if "gemini-launch.sh" in line and "540" in line]
+        self.assertEqual(runs, [FALLBACK_LINE])
         self.assertNotIn("-p \"<", runs[0])
 
     def test_every_direct_gemini_call_is_bounded(self):
         # #53: a direct gemini call has no wrapper script to time it out, and macOS
-        # has no `timeout`. It runs through run_bounded.py, which kills the group.
+        # has no `timeout`. The launcher runs it through run_bounded.py, which kills the group.
         for name, text in (("deep", self.deep), ("untrusted-input.md", self.ref)):
             with self.subTest(doc=name):
                 self.assertNotIn("perl -e", text)
                 self.assertNotIn("alarm 540", text)
                 self.assertNotRegex(text, r"\b142\b")
-        # Every line that runs gemini with a model (not a mention like `gemini -p`).
-        runs = [line for line in (self.deep + "\n" + self.ref).splitlines()
-                if re.search(r"\bgemini (?:[^;]*? )?-m ", line)]
-        self.assertEqual(len(runs), 1, runs)
-        for cmd in runs:
-            with self.subTest(cmd=cmd):
-                self.assertRegex(cmd, RUN_BOUNDED_PREFIX)
-                setup = cmd[:RUN_BOUNDED_PREFIX.search(cmd).start()]
-                self.assertLess(setup.index('EMPTY_DIR="$(mktemp -d "$HOME/.cache/'), setup.index('cd -P "$EMPTY_DIR"'))
-                self.assertIn('"$MARK" gemini --approval-mode plan --admin-policy "<SCRIPTS_DIR>/gemini-review-policy.toml" ',
-                              cmd)
-                self.assertIn('MARK="$(mktemp ', cmd)
-                self.assertIn('rm -f "$MARK"', cmd)
+                # #363: gemini-launch.sh is the only launch site; no doc starts gemini itself.
+                self.assertNotIn("--approval-mode", text)
+                self.assertNotIn("run_bounded.py\" 540", text)
         ref = norm(self.ref)
         self.assertRegex(ref, r"124[^.]*marker[^.]*timed out")
         self.assertIn("process group", ref)
 
-    def test_the_direct_gemini_fallback_checks_lockdown_and_uses_a_per_run_mcp_name(self):
-        step = section(self.ref, "3. Run this single Bash command", "`run_bounded.py` feeds")
+    def review_docs(self):
+        """name -> text for every review doc that may show a command (not the CHANGELOGs)."""
+        docs = {}
+        for base in (DEEP, SKILL.parent, PLUGIN / "agents"):
+            for path in sorted(base.rglob("*.md")):
+                if path.name != "CHANGELOG.md":
+                    docs[str(path.relative_to(PLUGIN))] = path.read_text(encoding="utf-8")
+        return docs
+
+    def test_the_docs_start_gemini_in_exactly_one_fenced_command(self):
+        # X-006, X-015: the shared shell-token check (launch_guard.py, also run by
+        # test_gemini_review.LaunchGuardTests) finds a `gemini` command word in any fence of
+        # any doc, with or without options, quoted, piped or after a wrapper. Only the pinned
+        # launcher line may start Gemini.
+        docs = self.review_docs()
+        for needed in ("skills/deep/SKILL.md", "skills/deep/references/untrusted-input.md",
+                       "skills/adversarial/SKILL.md"):
+            self.assertIn(needed, docs)
+        sh, md, hits = launch_guard.find_launches(PLUGIN)
+        self.assertGreaterEqual(md, 5, "the walk read almost no docs with a fence")
+        self.assertEqual([h for h in hits if h[0].endswith(".md")], [])
+        starts = [line.strip() for text in docs.values()
+                  for line in fenced_code(text).replace("\\\n", " ").splitlines() if "gemini-launch.sh" in line]
+        self.assertEqual(starts, [FALLBACK_LINE])
+
+    def test_a_second_fenced_gemini_command_in_a_doc_copy_is_reported(self):
+        for fence, close, line in (("```bash", "```", "cat prompt.txt | gemini"),
+                                   ("~~~bash", "~~~", "gemini -m m -p go < in.txt"),
+                                   ("```", "```", '"gemini" -p go'), ("````", "````", "x=$(gemini -p go)")):
+            with self.subTest(fence=fence, line=line):
+                root = Path(tempfile.mkdtemp(prefix="doc-guard-"))
+                self.addCleanup(shutil.rmtree, str(root), True)
+                for name, text in self.review_docs().items():
+                    dst = root / name
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_text(text, encoding="utf-8")
+                with open(str(root / "skills/deep/SKILL.md"), "a", encoding="utf-8") as fh:
+                    fh.write("\n%s\n%s\n%s\n" % (fence, line, close))
+                hits = launch_guard.find_launches(root)[2]
+                self.assertEqual([(h[0], h[3]) for h in hits], [("skills/deep/SKILL.md", "gemini")])
+
+    def test_the_direct_gemini_fallback_is_the_pinned_launcher_line(self):
+        step = section(self.ref, "3. Run this single Bash command", "The launcher passes")
         lines = fenced_code(step).strip().splitlines()
-        self.assertEqual(len(lines), 1, lines)
-        cmd = lines[0]
-        self.assertTrue(cmd.startswith('set -e; "<SCRIPTS_DIR>/gemini-review.sh" --check-lockdown; '), cmd)
-        self.assertIn('--allowed-mcp-server-names "review-no-mcp-${EMPTY_DIR##*.}" -m ', cmd)
+        self.assertEqual(lines, [FALLBACK_LINE])
 
     def test_the_old_argument_forms_are_gone(self):
         for text in (self.deep, self.ref, self.adv):
@@ -866,6 +906,10 @@ class UntrustedInputDocTests(unittest.TestCase):
         self.assertNotRegex(step, r"`git diff <REVIEWED_SHA>")
         self.assertIn('--findings "<RUN_DIR>/round-<K>.json" --status survivor', step)
         self.assertIn("<BASE_REF>...<FIX_SHA>", step)
+        # In PR mode BASE_REF is the BASE_REF= line from Phase 0a (origin can be a fork), the
+        # same ref trust-gate.md uses.
+        self.assertIn("`BASE_REF`: in PR mode the `BASE_REF=` line from Phase 0a; in local mode "
+                      "the Phase 0 base", step)
 
     def test_check_cites_exit_codes_match_the_script(self):
         step = norm(section(self.deep, "### Step 2.5", "### Step 2.6"))
@@ -1582,51 +1626,159 @@ RUN_CODE_WORDS = re.compile(
     # `make` only as a command: the plain verb ("make one dispatch") is not running code.
     r"|`make\b|\bmake (?:test|build|check|install)\b"
     r"|implementer", re.I)
-# A paragraph is gated when it names the yes side (RUN_CODE=yes, or Phase 0a, which decides it),
-# or says that report-only skips or stops it. A bare RUN_CODE mention is not enough: "run it even
-# with RUN_CODE=no" must not pass.
-GATE_WORDS = re.compile(
-    r"RUN_CODE=yes|Phase 0a|RUN_CODE=no`?\)?[^.]{0,80}\b(?:skip|skips|stop|stops|stays)\b"
-    r"|\b(?:skip|skips|stop|stops)\b[^.]{0,80}RUN_CODE=no", re.I)
-
-# Sections that only describe the risk, the gate or the dispatch mechanics, and never tell the
-# orchestrator to run code. Each entry says why.
-GATE_DESCRIBES_ONLY = {
-    # Lists which scripts and references the skill uses; runs nothing.
-    ("SKILL.md", "## Integration"),
-    # Mechanics of delivering results: names implementers among the agents the contract covers.
-    ("dispatch-contract.md", "(top)"),
-    ("dispatch-contract.md", "## Contents"),
-    # The text pasted into every dispatch; its LONG RUNS line is for agents that already have a
-    # shell, and the dispatch itself is gated where it is made.
-    ("dispatch-contract.md", "## The block every dispatch starts with"),
-    # A table of results file names.
-    ("dispatch-contract.md", "## Results files"),
-    # How to chase a silent agent; says how to verify an implementer's claim, not when to run one.
-    ("dispatch-contract.md", "## Silence, the chase cap, and NO REPORT"),
-    ("untrusted-input.md", "## Contents"),
-    # Lists what can run untrusted text; it is the threat, not a step.
-    ("untrusted-input.md", "## Threat model"),
-    # Describes why the gate exists and points at Phase 0a in its next paragraph.
-    ("untrusted-input.md", "## Someone else's PR"),
-}
+# The words above only find the units that need a gate marker (#384). They never accept one: a
+# gate word elsewhere in the same paragraph let two bypasses through on #382. Only a marker on the
+# unit itself accepts it. Threat model: honest drift, a maintainer who adds a step and forgets the
+# gate. Someone who can edit these docs can edit this test too.
+#
+# A unit is a paragraph, a list item (any depth: its first line and the lines after it up to the
+# next item or a blank line), a table row, or a fenced block. Markers:
+#   <!-- gate: run-code -->            on the unit's first line; the unit's text says RUN_CODE=yes.
+#   <!-- gate: describes: <reason> --> on the unit's first line; the unit names running code but
+#                                      tells no one to run it. The reason must not be empty.
+# For a fenced block, the marker is the whole line right above the opening fence. A marker
+# anywhere else is an orphan. Markers inside a fence are ignored.
+GATE_MARKER = re.compile(r"<!--\s*gate:(.*?)-->")
+GATE_MARKER_LINE = re.compile(r"^\s*<!--\s*gate:(.*?)-->\s*$")
+LIST_ITEM = re.compile(r"^\s*(?:\d+\.|[-*+])\s")
+TABLE_ROW = re.compile(r"^\s*\|")
+FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 
 
-def gate_sweep(docs, describes_only=GATE_DESCRIBES_ONLY):
-    """(hits, ungated) over [(file name, text)]. A hit is a paragraph (a blank-line separated
-    block) that mentions running code; it is ungated when that same paragraph names neither
-    RUN_CODE nor Phase 0a and its section is not in `describes_only`."""
-    hits, ungated = 0, []
+def gate_units(text):
+    """(heading, kind, lines, marker_above, intro) for every unit of a Markdown file; kind is
+    para, item, row, fence or orphan. marker_above is the marker line above a fence, else None.
+    intro is the text of the unit right before that marker line, in the same section (the
+    paragraph or item that introduces the fenced command), else "".
+    A fence closes only on a line of the same character, at least as long as the opening run,
+    with nothing after it but whitespace (CommonMark)."""
+    units, heading, cur, pending, intro = [], "(top)", None, None, ""
+    lines = text.split("\n")
+    i = 0
+
+    def flush():
+        nonlocal cur
+        if cur:
+            units.append(cur)
+        cur = None
+
+    while i < len(lines):
+        line = lines[i]
+        m = FENCE.match(line)
+        if m:
+            flush()
+            fence, body = m.group(1), [line]
+            closer = re.compile(r"^ {0,3}" + re.escape(fence[0]) + "{%d,}\\s*$" % len(fence))
+            i += 1
+            while i < len(lines):
+                body.append(lines[i])
+                if closer.match(lines[i]):
+                    break
+                i += 1
+            units.append((heading, "fence", body, pending, intro if pending else ""))
+            pending = None
+            i += 1
+            continue
+        if pending is not None:
+            # A marker line binds only to a fence that opens on the very next line.
+            units.append((heading, "orphan", [pending], None, ""))
+            pending = None
+        if re.match(r"^#{2,4} ", line):
+            flush()
+            if GATE_MARKER.search(line):
+                # A marker binds to a paragraph, item, row or fence, never to a heading.
+                units.append((heading, "orphan", [line], None, ""))
+            heading = line.strip()
+        elif not line.strip():
+            flush()
+        elif GATE_MARKER_LINE.match(line):
+            # The unit before the marker is the one that introduces the fence, if it is in
+            # this section.
+            intro = ""
+            if cur:
+                intro = "\n".join(cur[2])
+            elif units and units[-1][0] == heading and units[-1][1] != "orphan":
+                intro = "\n".join(units[-1][2])
+            flush()
+            pending = line
+        elif LIST_ITEM.match(line) or TABLE_ROW.match(line):
+            flush()
+            cur = (heading, "row" if TABLE_ROW.match(line) else "item", [line], None, "")
+        elif cur is None:
+            cur = (heading, "para", [line], None, "")
+        else:
+            cur[2].append(line)
+        i += 1
+    flush()
+    if pending is not None:
+        units.append((heading, "orphan", [pending], None, ""))
+    return units
+
+
+def gate_marker(body):
+    """'run-code', ('describes', reason) or ('bad', text) for one marker body."""
+    body = body.strip()
+    if body == "run-code":
+        return "run-code"
+    if body.startswith("describes:"):
+        reason = body[len("describes:"):].strip()
+        return ("describes", reason) if reason else ("bad", body)
+    return ("bad", body)
+
+
+def gate_sweep(docs):
+    """(hits, problems, describes) over [(file name, text)]. A hit is a unit whose text (markers
+    removed) has a run-code word. problems lists (file, heading, what, excerpt). describes counts
+    the describes markers per file."""
+    hits, problems, describes = 0, [], {}
     for name, text in docs:
-        for heading, body in md_sections(text):
-            for para in re.split(r"\n\s*\n", body):
-                if not RUN_CODE_WORDS.search(para):
-                    continue
-                hits += 1
-                if (name, heading) in describes_only or GATE_WORDS.search(para):
-                    continue
-                ungated.append((name, heading, para.strip()[:120]))
-    return hits, ungated
+        describes.setdefault(name, 0)
+        for heading, kind, lines, above, intro in gate_units(text):
+            excerpt = " ".join(x.strip() for x in lines)[:120]
+            if kind == "orphan":
+                problems.append((name, heading, "orphan marker", excerpt))
+                continue
+            if kind == "fence":
+                markers = [above] if above else []
+                found = GATE_MARKER.findall(above) if above else []
+                content = "\n".join(lines)
+            else:
+                first, rest = lines[0], lines[1:]
+                found = GATE_MARKER.findall(first)
+                if any(GATE_MARKER.search(x) for x in rest):
+                    problems.append((name, heading, "orphan marker", excerpt))
+                content = GATE_MARKER.sub("", "\n".join(lines))
+            hit = bool(RUN_CODE_WORDS.search(content))
+            hits += hit
+            if len(found) > 1:
+                problems.append((name, heading, "more than one marker", excerpt))
+                continue
+            kind_of = gate_marker(found[0]) if found else None
+            if isinstance(kind_of, tuple) and kind_of[0] == "bad":
+                problems.append((name, heading, "unknown marker", excerpt))
+            elif kind_of is None:
+                if hit:
+                    problems.append((name, heading, "no gate marker", excerpt))
+            elif kind_of == "run-code":
+                # A fence takes RUN_CODE=yes from the unit that introduces it.
+                gate_text = intro if kind == "fence" else content
+                if "RUN_CODE=yes" not in gate_text:
+                    problems.append((name, heading, "run-code marker without RUN_CODE=yes", excerpt))
+            else:
+                describes[name] += 1
+                if not hit:
+                    problems.append((name, heading, "stale describes marker", excerpt))
+    return hits, problems, describes
+
+
+# describes markers per file (#384). Adding one is a test edit, so review sees it.
+DESCRIBES_PINNED = {
+    "SKILL.md": 4,
+    "delegated-verification.md": 1,
+    "dispatch-contract.md": 7,
+    "trust-gate.md": 3,
+    "untrusted-input.md": 6,
+}
 
 
 def md_sections(text):
@@ -1673,11 +1825,12 @@ class TrustGateDocTests(unittest.TestCase):
 
     def test_phase_0a_runs_the_check_in_both_modes(self):
         n = norm(section(self.p0a, "\n1. ", "\n2. "))
-        lookup = n.index("gh pr view <PR> --json baseRefName --jq .baseRefName")
-        fetch = n.index('git fetch origin "+refs/heads/$BASE:refs/remotes/origin/$BASE"')
-        self.assertLess(lookup, fetch)
-        self.assertLess(fetch, n.index('"<SCRIPTS_DIR>/pr_trust.py" author --pr <PR>'))
+        self.assertIn('"<SCRIPTS_DIR>/pr_trust.py" author --pr <PR>`. It fetches the PR\'s base itself', n)
+        self.assertIn("never from `origin`: when `origin` is a fork", n)
+        self.assertIn("With `REASON=base-fetch-failed` there is no `BASE_REF=` line: stop and report it.", n)
         self.assertIn('"<SCRIPTS_DIR>/pr_trust.py" author --local --base <BASE>', n)
+        # #384: no doc step fetches the PR base from origin any more.
+        self.assertNotIn("refs/remotes/origin/$BASE", self.p0a)
         self.assertTrue((HERE / "pr_trust.py").is_file())
 
     def test_any_exit_but_zero_is_run_code_no(self):
@@ -1697,7 +1850,10 @@ class TrustGateDocTests(unittest.TestCase):
 
     def test_instructions_come_from_the_base_ref(self):
         n = norm(self.p0a)
-        self.assertIn('"<SCRIPTS_DIR>/pr_trust.py" instructions --base origin/<BASE> --out "<RUN_DIR>/base-instructions"', n)
+        self.assertIn('"<SCRIPTS_DIR>/pr_trust.py" instructions --base <BASE_REF> --scope <SCOPE> '
+                      '--out "<RUN_DIR>/base-instructions"', n)
+        self.assertIn("in PR mode `<BASE_REF>` is the `BASE_REF=` line and `<SCOPE>` is `committed`", n)
+        self.assertIn("`<SCOPE>` is `worktree`, or `untracked` when Phase 0 passed `--include-untracked`", n)
         self.assertIn("`CHANGED_INSTRUCTION=` list", n)
         self.assertIn("never a local branch name", n)
         self.assertIn("Claude Code reads the checked-out `CLAUDE.md` when it starts", n)
@@ -1736,36 +1892,99 @@ class TrustGateDocTests(unittest.TestCase):
         self.assertEqual(len(row), 1)
         self.assertIn("only with `RUN_CODE=yes`", row[0])
 
-    def test_no_paragraph_mentions_running_code_without_the_gate(self):
-        # A sweep, so a new "run the tests" step cannot slip in ungated. Each paragraph that
-        # mentions running code names the gate itself; describe-only sections are listed in
-        # GATE_DESCRIBES_ONLY.
-        files = [DEEP / "SKILL.md"] + sorted((DEEP / "references").glob("*.md"))
-        docs = [(f.name, f.read_text(encoding="utf-8")) for f in files]
-        hits, ungated = gate_sweep(docs)
-        self.assertEqual(ungated, [])
-        self.assertGreaterEqual(hits, 25)  # positive control: 29 measured on 2026-11-28
+    def deep_docs(self):
+        files = [DEEP / "SKILL.md"] + sorted((DEEP / "references").rglob("*.md"))
+        return [(f.name, f.read_text(encoding="utf-8")) for f in files]
 
-    def test_the_gate_sweep_catches_an_ungated_paragraph(self):
-        planted = ("SKILL.md", "## Phase 9 — Build\n\nRun `npm run build`.\n")
-        gated = ("SKILL.md", "## Phase 9 — Build\n\nOnly with `RUN_CODE=yes`, run `npm run build`.\n")
-        far = ("SKILL.md", "## Phase 9\n\nThis needs `RUN_CODE=yes`.\n\nRun `cargo test`.\n")
-        self.assertEqual(len(gate_sweep([planted])[1]), 1)
-        self.assertEqual(gate_sweep([gated])[1], [])
-        # The gate must sit in the same paragraph, not just the same section.
-        self.assertEqual(len(gate_sweep([far])[1]), 1)
-        # Naming RUN_CODE is not gating: the paragraph must name the yes side or a skip.
-        inverted = ("SKILL.md", "## Phase 9\n\nRun `npm test` even with `RUN_CODE=no`.\n")
-        bare = ("SKILL.md", "## Phase 9\n\nWhatever RUN_CODE says, run the tests.\n")
-        skipped = ("SKILL.md", "## Phase 9\n\nWith `RUN_CODE=no`, skip `npm test`.\n")
-        self.assertEqual(len(gate_sweep([inverted])[1]), 1)
-        self.assertEqual(len(gate_sweep([bare])[1]), 1)
-        self.assertEqual(gate_sweep([skipped])[1], [])
+    def test_every_run_code_unit_carries_a_gate_marker(self):
+        # #384: a marker on the unit itself, not a gate word nearby, accepts a step that runs code.
+        hits, problems, _ = gate_sweep(self.deep_docs())
+        self.assertEqual(problems, [])
+        self.assertGreaterEqual(hits, 30)  # positive control: the units the detector finds today
+
+    def test_describes_exemptions_are_pinned(self):
+        # Each new exemption is a test edit, so review sees it. Count from the files, per file.
+        _, _, describes = gate_sweep(self.deep_docs())
+        self.assertEqual({k: v for k, v in describes.items() if v}, DESCRIBES_PINNED)
+
+    def test_the_gate_sweep_catches_an_unmarked_step(self):
+        def problems(text, name="SKILL.md"):
+            return [p[2] for p in gate_sweep([(name, text)])[1]]
+        ok = "## Phase 9\n\nOnly with `RUN_CODE=yes`, run `npm run build`. <!-- gate: run-code -->\n"
+        self.assertEqual(problems(ok), [])
+        # A new section with an unmarked step fails.
+        self.assertEqual(problems("## Phase 9 — Build\n\nRun `npm run build`.\n"), ["no gate marker"])
+        # Gate words in the same paragraph no longer count (the two #382 bypasses).
+        for text in ("Only with `RUN_CODE=yes` (Phase 0a), run `npm test`.\n",
+                     "With `RUN_CODE=no`, skip lint. Then run `npm test`.\n",
+                     "Run `npm test` even with `RUN_CODE=no`.\n"):
+            with self.subTest(text=text):
+                self.assertEqual(problems("## H\n\n" + text), ["no gate marker"])
+        # A marker binds to its own unit: not a sibling list item, not the next paragraph.
+        sibling = ("## H\n\n1. Only with `RUN_CODE=yes`, run lint. <!-- gate: run-code -->\n"
+                   "2. Run `cargo test`.\n")
+        self.assertEqual(problems(sibling), ["no gate marker"])
+        far = "## H\n\nNeeds `RUN_CODE=yes`. <!-- gate: run-code -->\n\nRun `go test`.\n"
+        self.assertEqual(problems(far), ["no gate marker"])
+        # The marker must sit on the unit's first line.
+        late = "## H\n\nRun `go test`\nwhen `RUN_CODE=yes`. <!-- gate: run-code -->\n"
+        self.assertEqual(sorted(problems(late)), ["no gate marker", "orphan marker"])
+        # A run-code marker needs RUN_CODE=yes in the unit's own text.
+        self.assertEqual(problems("## H\n\nRun `npm test`. <!-- gate: run-code -->\n"),
+                         ["run-code marker without RUN_CODE=yes"])
+        # Unknown markers, an empty reason, and a stale exemption all fail.
+        self.assertEqual(problems("## H\n\nRun `npm test`. <!-- gate: yes -->\n"), ["unknown marker"])
+        self.assertEqual(problems("## H\n\nRun `npm test`. <!-- gate: describes:  -->\n"),
+                         ["unknown marker"])
+        self.assertEqual(problems("## H\n\nMake one dispatch. <!-- gate: describes: x -->\n"),
+                         ["stale describes marker"])
+        self.assertEqual(problems("## H\n\nThe installer. <!-- gate: describes: x --> <!-- gate: run-code -->\n"),
+                         ["more than one marker"])
+        # Table rows are units of their own.
+        table = ("## H\n\n| a | b |\n|---|---|\n| preflight | ok <!-- gate: describes: a name -->|\n"
+                 "| run the tests | x |\n")
+        self.assertEqual(problems(table), ["no gate marker"])
+        # A fence needs the marker on the line right above it; a marker inside it does not count,
+        # and a blank line inside the fence does not end it.
+        fence = "## H\n\n```bash\n<!-- gate: run-code -->\n\npytest -q\n```\n"
+        self.assertEqual(problems(fence), ["no gate marker"])
+        marked = ("## H\n\nOnly with `RUN_CODE=yes`, run:\n\n<!-- gate: run-code -->\n"
+                  "```bash\n\npytest -q\n```\n")
+        self.assertEqual(problems(marked), [])
+        # A run-code marker on a fence needs RUN_CODE=yes in the unit right before the marker.
+        self.assertEqual(problems("## H\n\n<!-- gate: run-code -->\n```bash\npytest -q\n```\n"),
+                         ["run-code marker without RUN_CODE=yes"])
+        self.assertEqual(problems("## H\n\nRun:\n\n<!-- gate: run-code -->\n```bash\npytest -q\n```\n"),
+                         ["run-code marker without RUN_CODE=yes"])
+        # ...and not from an earlier section.
+        self.assertEqual(problems("## A\n\nNeeds `RUN_CODE=yes`.\n\n## B\n\n<!-- gate: run-code -->\n"
+                                  "```bash\npytest -q\n```\n"),
+                         ["run-code marker without RUN_CODE=yes"])
+        # A fence closes only on a line with the same character, at least as long, and nothing
+        # after it. An inner ``` line does not close a ```` fence, so the pytest stays inside.
+        nested = ("## H\n\nOnly with `RUN_CODE=yes`, run:\n\n<!-- gate: run-code -->\n````md\n```\n"
+                  "x\n```\n````\n\nThen run `pytest -q`.\n")
+        self.assertEqual(problems(nested), ["no gate marker"])
+        # With the old close rule the inner ``` ended the fence; the text after it would then be
+        # a plain paragraph. Plant an unmarked step inside the long fence: it must not be found
+        # as a paragraph (one fence unit, marked, no problem).
+        inside = ("## H\n\nOnly with `RUN_CODE=yes`, run:\n\n<!-- gate: run-code -->\n````md\n```\n```\n"
+                  "run `pytest -q`\n````\n")
+        self.assertEqual(problems(inside), [])
+        # A closing line with trailing text, or fewer characters, does not close either.
+        self.assertEqual(problems("## H\n\n```bash\n```x\n```\nrun `pytest`\n"), ["no gate marker"])
+        # A marker on a heading line is an orphan.
+        self.assertEqual(problems("## Foo <!-- gate: run-code -->\n\nMake one dispatch.\n"),
+                         ["orphan marker"])
+        orphan = "## H\n\n<!-- gate: run-code -->\n\n```bash\npytest -q\n```\n"
+        self.assertEqual(sorted(problems(orphan)), ["no gate marker", "orphan marker"])
+        # Every detector word is caught.
         for phrase in ("run tests", "running tests", "npm test", "`make`", "make test", "go test",
-                       "the build", "implementer"):
+                       "the build", "implementer", "preflight", "installer", "pytest",
+                       "run-tests.sh", "full suite", "test/build"):
             with self.subTest(phrase=phrase):
-                self.assertEqual(len(gate_sweep([("x.md", "## H\n\nThen %s.\n" % phrase)])[1]), 1)
-        self.assertEqual(gate_sweep([("x.md", "## H\n\nMake one dispatch.\n")]), (0, []))
+                self.assertEqual(problems("## H\n\nThen %s.\n" % phrase), ["no gate marker"])
+        self.assertEqual(gate_sweep([("x.md", "## H\n\nMake one dispatch.\n")])[:2], (0, []))
 
     def test_reviewers_get_the_base_instructions(self):
         # Phase 0a makes <RUN_DIR>/base-instructions; every reviewer dispatch must pass it, and
@@ -1838,6 +2057,103 @@ class TrustGateDocTests(unittest.TestCase):
         self.assertIn("Commit emails can be forged", n)
         self.assertIn("Review someone else's PR to this repo from a separate worktree", n)
         self.assertIn("4. **Anything the run executes.**", self.untrusted)
+
+
+class InstallHintsArePinnedTests(unittest.TestCase):
+    """Every npm install command under plugins/review is one of a short list of exact,
+    pinned commands. A new form has to be added to the list on purpose."""
+
+    ALLOWED_INSTALL_HINTS = (
+        "npm install -g @google/gemini-cli@0.46.0",
+        "npm i -g @google/gemini-cli@0.46.0",
+        "npm install -g @openai/codex@0.155.1",
+    )
+    # `npm` then `i` or `install` as a word (a space, a tab or the end of the line follows it).
+    INSTALL = re.compile(r"\bnpm[ \t]+(?:i|install)(?=[ \t]|$)", re.M)
+    # Where the command text stops: a backtick, quote, `;`, `&&`, `|`, `)`, or a shell comment.
+    STOP = re.compile(r"""[`'";|)]|&&|[ \t]#""")
+    SUFFIXES = (".md", ".sh", ".py", ".json", ".toml")
+
+    @classmethod
+    def commands(cls, text):
+        """Each npm install in `text`: from `npm` to the first stop or the end of the line."""
+        found = []
+        for m in cls.INSTALL.finditer(text):
+            line = text[m.start():].split("\n", 1)[0]
+            stop = cls.STOP.search(line)
+            found.append((line[:stop.start()] if stop else line).rstrip())
+        return found
+
+    @classmethod
+    def not_allowed(cls, text):
+        return [c for c in cls.commands(text) if c not in cls.ALLOWED_INSTALL_HINTS]
+
+    def hints(self):
+        found = []
+        for path in sorted(PLUGIN.rglob("*")):
+            if (not path.is_file() or "__pycache__" in path.parts or path.suffix not in self.SUFFIXES
+                    or path.resolve() == Path(__file__).resolve()):
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            found.extend((path, cmd) for cmd in self.commands(text))
+        return found
+
+    def test_every_npm_install_is_an_allowed_pinned_command(self):
+        hints = self.hints()
+        self.assertGreaterEqual(len(hints), 1)  # positive control: the walk saw real hints
+        for path, cmd in hints:
+            self.assertIn(cmd, self.ALLOWED_INSTALL_HINTS, "%s: not an allowed install command" % path)
+
+    def test_every_allowed_hint_is_used(self):
+        used = {cmd for _, cmd in self.hints()}
+        for allowed in self.ALLOWED_INSTALL_HINTS:
+            self.assertIn(allowed, used, "stale allowlist entry: %s" % allowed)
+
+    def test_the_check_passes_each_allowed_form(self):
+        for allowed in self.ALLOWED_INSTALL_HINTS:
+            for text in (allowed, "`%s`" % allowed, "run %s; then" % allowed, "x=\"%s   # alt: brew\"" % allowed,
+                         "(%s)" % allowed):
+                with self.subTest(text=text):
+                    self.assertEqual(self.not_allowed(text), [])
+
+    def test_the_check_fails_each_planted_form(self):
+        for text in ("npm i -g @google/gemini-cli", "npm install --global @google/gemini-cli@0.46.0",
+                     "npm i -g @google/gemini-cli@0.46.0 other-pkg",
+                     "npm i -g '@google/gemini-cli@0.46.0 - 0.47.0'",
+                     "npm i -g @google/gemini-cli@^0.46.0"):
+            for wrapped in (text, "`%s`" % text, "run: %s" % text):
+                with self.subTest(text=wrapped):
+                    self.assertEqual(len(self.not_allowed(wrapped)), 1)
+        # The quote ends the command text, so a range inside quotes is not read as a pin.
+        self.assertEqual(self.commands("npm i -g '@google/gemini-cli@0.46.0 - 0.47.0'"), ["npm i -g"])
+
+
+class SignOffEvidenceDocTests(unittest.TestCase):
+    """#388: a sign-off carries its evidence: re-check reasons, and any fired confirm-rate guard."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.skill = (DEEP / "SKILL.md").read_text(encoding="utf-8")
+        cls.tiered = (DEEP / "references" / "tiered-lane.md").read_text(encoding="utf-8")
+
+    def test_step_2_4_writes_the_guard_log(self):
+        step = norm(section(self.skill, "### Step 2.4", "### Step 2.5"))
+        self.assertIn('--json "<RUN_DIR>/report.json" --guard-log "<RUN_DIR>/guard-log.jsonl"', step)
+
+    def test_t5_puts_a_fired_guard_on_the_first_line(self):
+        t5 = norm(section(self.tiered, "### T5 Re-check and sign-off", "### T6 Fallbacks"))
+        self.assertIn("`<RUN_DIR>/guard-log.jsonl`", t5)
+        self.assertIn("never clears it", t5)
+        self.assertIn("(confirm-rate guard fired in T2: <direction> <confirm_rate> over <judged>)", t5)
+
+    def test_a_resolved_recheck_with_no_reason_is_not_a_sign_off(self):
+        t5 = norm(section(self.tiered, "### T5 Re-check and sign-off", "### T6 Fallbacks"))
+        self.assertIn("A `resolved` re-check with no reason is not evidence", t5)
+        self.assertIn("`Not signed off: re-check gave no reasons`", t5)
+        t6 = norm(section(self.tiered, "### T6 Fallbacks", "\n## "))
+        self.assertIn("every re-checked finding resolved with a reason) is a sign-off", t6)
+        step26 = norm(section(self.skill, "### Step 2.6", "## Tiered lane"))
+        self.assertIn("marked `resolved` with no reason (also listed in `pr-audit: no_reason=`)", step26)
 
 
 if __name__ == "__main__":

@@ -23,6 +23,13 @@ FAKE_JWT = "eyJ" + "hbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jV
 FAKE_GOOGLE = "AI" + "za" + "SyEXAMPLEexampleEXAMPLEexample12345"
 FAKE_STRIPE = "sk" + "_live_" + "EXAMPLEexample1234"
 FAKE_URL = "postgres" + "://admin:" + "hunter2pass@db.internal/app"
+PROVIDER_TOKENS = {
+    "gitlab-token": "glpat-" + "A" * 20,
+    "npm-token": "npm_" + "a" * 36,
+    "huggingface-token": "hf_" + "A" * 34,
+    "pypi-token": "pypi-" + "AgEIcHlwaS5vcmc" + "_" * 50,
+    "sendgrid-key": "SG." + "B" * 22 + "." + "-" * 43,
+}
 PASS_WORD = "pass" + "word"
 PEM_HEAD = "-----BEGIN RSA " + "PRIVATE" + " KEY-----"
 PEM_TAIL = "-----END RSA " + "PRIVATE" + " KEY-----"
@@ -98,6 +105,23 @@ class PatternTests(Base):
                 self.assertEqual(res.returncode, 4, res.stdout + res.stderr)
                 self.assertIn("src/conf.py:2 %s" % name, res.stdout)
                 self.assertNotIn(value, res.stdout + res.stderr)
+
+    def test_new_provider_tokens_and_near_misses(self):
+        import audit_record
+        for name, token in PROVIDER_TOKENS.items():
+            with self.subTest(name=name):
+                res = self.run_scan(self.put("tokens.diff", diff("tokens", token, token[:-1], "x" + token)))
+                self.assertEqual(res.returncode, 4)
+                self.assertEqual(res.stdout.splitlines(), ["tokens:1 " + name])
+                self.assertEqual(audit_record.redact(token)[0], "[REDACTED:%s]" % name)
+
+    def test_placeholder_words_need_alphanumeric_boundaries(self):
+        for word in ("test", "sample", "mock", "fake", "stub", "dummy"):
+            for value, code in (("X" + word + "9abcdefgh", 4), (word + "_value_123", 0),
+                                (word + "-token", 0), ("a." + word + "/abcdef", 0)):
+                with self.subTest(value=value):
+                    res = self.run_scan(self.put("config", '%s = "%s"' % (PASS_WORD, value)))
+                    self.assertEqual(res.returncode, code, res.stdout)
 
     def test_a_quoted_or_env_style_secret_assignment_is_found(self):
         # Split so this file passes its own scan (test_self_scan.py).
@@ -331,6 +355,7 @@ class LinearTimeTests(unittest.TestCase):
         "url long user": ("a", "x://"),
         "private-key header": ("A ", "-----BEGIN "),
         "private-key lines": ("-----BEGIN RSA " + "PRIVATE" + " KEY-----\n", ""),
+        **{name: (token[:-1] + "!", "") for name, token in PROVIDER_TOKENS.items()},
         "github": ("ghp_" + "a" * 35 + "_", ""),
         "github pat": ("github_" + "pat_", ""),
         "aws": ("AKIA", ""),
@@ -354,6 +379,15 @@ class LinearTimeTests(unittest.TestCase):
                                    check=True, timeout=self.LIMIT, capture_output=True)
                 except subprocess.TimeoutExpired:
                     self.fail("%s: scanning a 2 MB line took over %d s" % (name, self.LIMIT))
+
+    def test_encoded_callbacks_scan_a_2_mb_line(self):
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import audit_record as a; "
+                "unit = sys.argv[2]; line = unit * (int(sys.argv[3]) // len(unit)); "
+                "a.redact(line)")
+        for unit in ("q1Z", "a", "m/", "q1Z_", "Xy+8/"):
+            with self.subTest(unit=unit):
+                subprocess.run([sys.executable, "-c", code, str(HERE), unit, str(self.SIZE)],
+                               check=True, timeout=self.LIMIT)
 
     def test_the_env_rule_still_needs_a_secret_word_in_the_name(self):
         import secret_scan
@@ -404,6 +438,109 @@ class UnescapeAtTests(Base):
         self.assertEqual(self.run_scan("--unescape-at", path).returncode, 0)
         self.assertEqual(self.run_scan("--unescape-at", self.put("a2.txt", text.replace("README.md", ".env"))
                                        ).returncode, 4)
+
+
+def diff_header(escaped):
+    """A diff entry for one path written C-quoted, as git writes it, with a one-line hunk."""
+    return ('diff --git "a/%s" "b/%s"\nnew file mode 100644\n--- /dev/null\n+++ "b/%s"\n@@ -0,0 +1 @@\n+x\n'
+            % (escaped, escaped, escaped))
+
+
+class ListFilesTests(Base):
+    def test_a_spoofed_header_inside_a_hunk_is_not_a_path(self):
+        text = ("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,1 +1,3 @@\n ctx\n"
+                "+++ b/evil\n+diff --git a/z b/z\n")
+        res = self.run_scan("--list-files", self.put("spoof.diff", text))
+        self.assertEqual((res.returncode, res.stdout), (0, "x\n"), res.stderr)
+
+    def test_a_quoted_path_is_decoded(self):
+        text = ('diff --git "a/q\\303\\251" "b/q\\303\\251"\n--- "a/q\\303\\251"\n+++ "b/q\\303\\251"\n'
+                "@@ -1 +1 @@\n-a\n+b\n")
+        res = self.run_scan("--list-files", self.put("quoted.diff", text))
+        self.assertEqual((res.returncode, res.stdout), (0, "q\u00e9\n"), res.stderr)
+
+    def test_a_deletion_lists_the_old_path_and_each_file_once(self):
+        text = ("diff --git a/gone b/gone\ndeleted file mode 100644\n--- a/gone\n+++ /dev/null\n"
+                "@@ -1,1 +0,0 @@\n-x\n" + diff("src/new.py", "y = 1"))
+        res = self.run_scan("--list-files", self.put("del.diff", text))
+        self.assertEqual((res.returncode, res.stdout), (0, "gone\nsrc/new.py\n"), res.stderr)
+
+    def list_files(self, name, text):
+        res = self.run_scan("--list-files", self.put(name, text))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return res.stdout
+
+    def test_a_printable_path_with_a_backslash_is_listed_as_written(self):
+        # The header quotes the backslash as two; the list holds the real path so a reader can open it.
+        text = diff_header("dir\\\\file.txt")
+        self.assertEqual(self.list_files("bs.diff", text), "dir\\file.txt\n")
+
+    def test_a_path_with_a_newline_is_refused_with_exit_3(self):
+        # Escaped it would read like a backslash-n path, and neither is a file a reviewer can open.
+        # ok.py comes first, so a scanner that prints as it checks would leave it on stdout.
+        res = self.run_scan("--list-files", self.put("nl.diff", diff("ok.py", "x") + diff_header("a\\nb")))
+        self.assertEqual((res.returncode, res.stdout), (3, ""), res.stderr)
+        self.assertIn("a changed file name has a non-printable character: a\\nb; refusing to list files", res.stderr)
+
+    def test_the_refusal_masks_a_key_in_the_file_name(self):
+        key = "AKIA" + "ABCDEFGHIJKLMNOP"
+        res = self.run_scan("--list-files", self.put("key.diff", diff_header("x\\n" + key + "\\nx.txt")))
+        self.assertEqual((res.returncode, res.stdout), (3, ""), res.stderr)
+        self.assertNotIn(key, res.stderr)
+        self.assertIn("REDACTED", res.stderr)
+
+    def test_a_name_with_a_byte_that_is_not_utf8_is_refused(self):
+        # unquote() turns \377 into U+FFFD, which prints and could match a real U+FFFD name.
+        res = self.run_scan("--list-files", self.put("ff.diff", diff("ok.py", "x") + diff_header("f\\377.txt")))
+        self.assertEqual((res.returncode, res.stdout), (3, ""), res.stderr)
+
+    def test_a_backslash_path_and_a_normal_path_are_listed_as_written(self):
+        text = diff_header("dir\\\\file.txt") + diff("ok.py", "x")
+        res = self.run_scan("--list-files", self.put("both.diff", text))
+        self.assertEqual((res.returncode, res.stdout), (0, "dir\\file.txt\nok.py\n"), res.stderr)
+
+    def test_a_removed_and_an_added_line_that_look_like_headers_are_not_paths(self):
+        # The removed line "-- a/evil" shows as "--- a/evil" next to the added "++ b/evil"
+        # as "+++ b/evil" in one hunk: the hunk counts keep both inside the hunk.
+        text = ("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n--- a/evil\n+++ b/evil\n ctx\n")
+        self.assertEqual(self.list_files("rm.diff", text), "x\n")
+
+    def test_a_pure_rename_lists_the_new_name(self):
+        text = "diff --git a/old.py b/new.py\nsimilarity index 100%\nrename from old.py\nrename to new.py\n"
+        self.assertEqual(self.list_files("rename.diff", text), "new.py\n")
+        # With no usable new side in the header, only the "rename to" line can supply the name.
+        text = 'diff --git "a/old.py" "/dev/null"\nsimilarity index 100%\nrename from old.py\nrename to new.py\n'
+        self.assertEqual(self.list_files("rename2.diff", text), "new.py\n")
+
+    def test_a_binary_file_is_listed_once(self):
+        text = ("diff --git a/img.png b/img.png\nindex 1..2 100644\n"
+                "Binary files a/img.png and b/img.png differ\n")
+        self.assertEqual(self.list_files("bin.diff", text), "img.png\n")
+
+    def test_a_name_with_a_space_is_listed_whole(self):
+        text = "diff --git a/a b b/a b\n--- a/a b\t\n+++ b/a b\t\n@@ -1 +1 @@\n-a\n+b\n"
+        self.assertEqual(self.list_files("space.diff", text), "a b\n")
+
+    def test_a_spaced_name_that_only_the_diff_header_carries_is_listed_whole(self):
+        # C-010: no ---/+++ and no rename lines, so header_paths is the only source.
+        text = ("diff --git a/dir x/a b b/dir x/a b\nold mode 100644\nnew mode 100755\n"
+                "diff --git a/img 1.png b/img 1.png\nindex 1..2 100644\n"
+                "Binary files a/img 1.png and b/img 1.png differ\n")
+        self.assertEqual(self.list_files("space-header.diff", text), "dir x/a b\nimg 1.png\n")
+
+    def test_a_deletion_whose_header_has_no_new_side_lists_the_old_path(self):
+        text = ('diff --git "a/gone" "/dev/null"\ndeleted file mode 100644\n--- "a/gone"\n'
+                "+++ /dev/null\n@@ -1 +0,0 @@\n-x\n")
+        self.assertEqual(self.list_files("gone.diff", text), "gone\n")
+
+    def test_the_same_path_in_two_entries_is_listed_once(self):
+        text = diff("src/a.py", "x = 1") + diff("src/b.py", "y = 1") + diff("src/a.py", "z = 1")
+        self.assertEqual(self.list_files("dup.diff", text), "src/a.py\nsrc/b.py\n")
+
+    def test_an_unreadable_input_exits_2(self):
+        res = self.run_scan("--list-files", self.dir / "missing.diff")
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("cannot read", res.stderr)
 
 
 class SharedPatternTests(unittest.TestCase):

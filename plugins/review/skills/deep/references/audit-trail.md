@@ -51,6 +51,7 @@ Keep these values in your notes for the whole run:
     "severity": "critical | important | minor", "category": "bug",
     "title": "...", "rationale": "...",
     "status": "survivor | rejected | unconfirmed",
+    "claude_confirmed": true | false,
     "events": [ only THIS round's events, in order ]
   }]
 }
@@ -61,6 +62,15 @@ Keep these values in your notes for the whole run:
    `{"by": ..., "kind": "resolution", "resolution": "fixed|pushback|deferred", "sha": "<40 hex, only once committed>", "text": "..."}`,
    `{"by": ..., "kind": "recheck", "result": "resolved|partly|missed", "text": "..."}`.
 
+   `claude_confirmed`: for a finding raised by an adversary (`origin` is `codex` or `gemini`) that
+   Claude confirmed, set `"claude_confirmed": true` in that round's record and in every later
+   record you write by hand for that finding (`phase2-r3`, `phase2-fix`). Claude confirmed it when
+   its R2 verdict was `confirm`, or when it became a survivor in R3 because Claude backed down. On a
+   PR you did not write, a record without the flag withholds the adversary's text, because a
+   `phase2-fix` record holds only resolution events. Everywhere else leave the key out or set it to
+   `false`. Never set it on a finding Claude did not confirm. The `recheck` mode of `pr-audit.py`
+   carries it forward, so do not add it to a re-check record by hand.
+
 3. Post it. In PR mode, unless `NO_POST` is true:
 
 ```bash
@@ -70,8 +80,12 @@ python3 "<SCRIPTS_DIR>/pr-audit.py" post --pr "<PR>" --record "<RUN_DIR>/round-<
    In local mode, or when `NO_POST` is true, write it to the local file instead:
 
 ```bash
-python3 "<SCRIPTS_DIR>/pr-audit.py" local --record "<RUN_DIR>/round-<K>.json" --out "<branch with / as ->.adversarial-review.md"
+b=$(git branch --show-current | tr / -); [ -n "$b" ] || { echo "detached HEAD: pass --out with a file name you choose" >&2; false; } && python3 "<SCRIPTS_DIR>/pr-audit.py" local --record "<RUN_DIR>/round-<K>.json" --out "./$b.adversarial-review.md"
 ```
+
+   Run it as one command: the shell works out the branch name, so you never type it. A branch
+   name is untrusted text (git allows backticks and `;` in it). The `./` keeps a name that starts
+   with `-` from being read as an option.
 
    pr-audit.py only trusts markers in comments written by the logged-in `gh` user, so post with
    the same account every round.

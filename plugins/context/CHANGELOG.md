@@ -2,6 +2,12 @@
 
 All notable changes to the **context** plugin are documented here.
 
+## [1.4.0] - 2026-11-28
+
+### Security
+
+- `shield` 1.3.0: `mark-done --summary-file` and `mark-failed --reason-file` read a distiller's reply from a file, so the model never types it into a command (#366).
+
 ## [1.3.0] - 2026-11-28
 
 ### Security

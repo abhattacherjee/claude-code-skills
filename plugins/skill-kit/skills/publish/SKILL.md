@@ -2,7 +2,7 @@
 name: publish
 description: "Was the skill-publishing skill. Publishes Claude Code skills as installable plugins and syncs them to a GitHub monorepo. Plugin-first: every skill with a plugin-manifest.json is auto-assembled and synced as a plugin. Also supports bare skill publishing and individual repos. Use when: (1) user says 'publish', 'share', or 'sync' a skill, (2) a skill needs to be made installable by others, (3) syncing skills/plugins to the monorepo, (4) creating a versioned monorepo release, (5) assembling a plugin from skills + commands, (6) user says 'publish plugin' or 'package plugin'."
 metadata:
-  version: 1.3.2
+  version: 1.4.3
 ---
 
 # Publish Skills & Plugins
@@ -14,6 +14,8 @@ metadata:
 **Plugin-first publishing** for Claude Code skills. Every skill with a `plugin-manifest.json`
 is automatically assembled and synced as an installable plugin. Bare skills (without manifests)
 are synced as standalone directories. Both live in the `claude-code-skills` monorepo.
+
+> **Safety checks (#370, #379).** Manifest sources must sit under the manifest dir, the `SKILLS_HOME` and `MONOREPO_DIR` directories, `~/.claude/commands` or `~/.claude/agents`. Symlinks in what is copied are refused. Secret-like files are left out of every copy, and a published copy that already holds one stops the sync with exit 1, naming each file (#401). `--init` needs `--public`. `install-plugin.sh` touches only skills it installed (`--force` replaces). Details and exit paths: [references/safety-checks.md](references/safety-checks.md).
 
 ## Quick Reference
 
@@ -27,7 +29,7 @@ are synced as standalone directories. Both live in the `claude-code-skills` mono
 "${CLAUDE_SKILL_DIR}/scripts/sync-monorepo.sh" --add my-new-skill "<MONOREPO_DIR>"
 
 # --- Monorepo (initialize; there is no default skill set) ---
-"${CLAUDE_SKILL_DIR}/scripts/sync-monorepo.sh" --init --skills my-skill "<MONOREPO_DIR>"
+"${CLAUDE_SKILL_DIR}/scripts/sync-monorepo.sh" --init --public --skills my-skill "<MONOREPO_DIR>"
 
 # --- Monorepo release (version tag) ---
 "${CLAUDE_SKILL_DIR}/scripts/release-monorepo.sh" patch "<MONOREPO_DIR>"   # Bug fixes
@@ -236,7 +238,7 @@ If `status` lists nothing, skip the `add` and `commit` lines. Skip the push and 
 
 ### Step 6: Monorepo Release (MANDATORY)
 
-**After every sync that changes skill content, ALWAYS create a monorepo release** once the sync PR has merged. `release-monorepo.sh` commits the CHANGELOG on `main` and pushes `origin main --tags` itself, so run it only when the user has approved that push. It refuses (exit 1, before any commit or tag) when HEAD is not `main` or `main` is behind `origin/main`. Pass the commit attribution line your session gives you with `--co-author`; with none, leave the flag out (no trailer). A Git Flow monorepo such as `claude-code-skills` releases through its own release flow (`git-flow:release`) instead of this script.
+**After every sync that changes skill content, ALWAYS create a monorepo release** once the sync PR has merged. `release-monorepo.sh` commits the CHANGELOG on `main` and pushes `main` and the new tag to `origin` itself, so run it only when the user has approved that push. It refuses (exit 1, before any commit or tag) when HEAD is not `main` or `main` is behind `origin/main`. Pass the commit attribution line your session gives you with `--co-author`; with none, leave the flag out (no trailer). A Git Flow monorepo such as `claude-code-skills` releases through its own release flow (`git-flow:release`) instead of this script.
 
 ```bash
 # Determine bump level from what changed:
@@ -328,7 +330,7 @@ correct username.
 ### Step 5: Verify
 
 After pushing:
-1. Clone to a temp dir: `git clone <url> /tmp/test-skill`
+1. Clone to a fresh temp dir: `git clone <url> "$(mktemp -d)/test-skill"`
 2. Confirm `SKILL.md` is at root with correct frontmatter
 3. Confirm `scripts/` and `references/` are present (if applicable)
 4. Check that `.claude/` was NOT committed
@@ -338,10 +340,10 @@ After pushing:
 ### First Time: Initialize the Monorepo
 
 ```bash
-"${CLAUDE_SKILL_DIR}/scripts/sync-monorepo.sh" --init --skills my-skill,other-skill "<MONOREPO_DIR>"
+"${CLAUDE_SKILL_DIR}/scripts/sync-monorepo.sh" --init --public --skills my-skill,other-skill "<MONOREPO_DIR>"
 ```
 
-This creates the directory, syncs the skills you name with `--skills` (or `--add`), generates the root README with a catalog table, and creates + pushes the GitHub repo. There is no default skill set: the old one named top-level skills that #167 deleted, so `--init` with no skill named exits 1 before creating anything.
+This creates the directory, syncs the skills you name with `--skills` (or `--add`), generates the root README with a catalog table, and creates + pushes the GitHub repo. `--init` needs `--public` (the repo is public) and scans the first commit for secrets first: on a hit it stops, with no override, and you fix or remove the file and run it again ([references/safety-checks.md](references/safety-checks.md)). There is no default skill set: the old one named top-level skills that #167 deleted, so `--init` with no skill named exits 1 before creating anything.
 
 ### Ongoing: Sync Changes
 
@@ -395,7 +397,7 @@ The script:
 - Updates the CHANGELOG top entry from "Monorepo sync" to a versioned section
 - Commits the changelog update
 - Creates an annotated tag with skill inventory
-- Pushes to `origin main --tags`
+- Pushes `main` and the new tag only (`--no-follow-tags origin main refs/tags/<tag>`), not every local tag
 
 Use `--dry-run` to preview without making changes.
 
@@ -463,9 +465,10 @@ Then commit `plugins/<plugin-name>/` and the catalogue files the sync lists on a
 ### Step 5: Install (Consumer)
 
 ```bash
-git clone https://github.com/USER/claude-code-skills.git /tmp/ccs
-"${CLAUDE_SKILL_DIR}/scripts/install-plugin.sh" /tmp/ccs/plugins/<plugin-name>
-rm -rf /tmp/ccs
+CCS="$(mktemp -d)"
+git clone https://github.com/USER/claude-code-skills.git "$CCS"
+"${CLAUDE_SKILL_DIR}/scripts/install-plugin.sh" "$CCS/plugins/<plugin-name>"
+rm -rf "$CCS"
 ```
 
 ## Key Decisions

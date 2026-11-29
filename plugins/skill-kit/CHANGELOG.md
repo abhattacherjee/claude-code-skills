@@ -2,6 +2,30 @@
 
 All notable changes to the **skill-kit** plugin are documented here.
 
+## [1.4.3] - 2026-11-29
+
+### Security
+
+- `publish` 1.4.3: the workflow templates grant `contents: read`, pin checkout by SHA and do not persist credentials. `apply-branch-protection.sh` requires the checks each layout reports, never changes an existing ruleset without `--replace` (which keeps the live required checks and their app binding, adds the proposed ones, and takes approvals and bypass from the proposal), ignores rulesets inherited from an organization, exits non-zero on any failed `gh` call and skips archived repos. Printed install snippets clone into `mktemp -d` (#374, #376).
+
+## [1.4.2] - 2026-11-29
+
+### Security
+
+- `publish` 1.4.2: a published copy that holds a secret-like file stops the sync with exit 1, naming each file; nothing is cleaned up in place. A rebuild over a read-only folder finishes and keeps the plugin README. See `skills/publish/CHANGELOG.md` (#401).
+
+## [1.4.1] - 2026-11-29
+
+### Fixed
+
+- `publish` 1.4.1: `validate-plugin.sh` reads YAML tags, anchors and aliases in an agent's `tools:` line, and fails any item that is not a tool name (#384).
+
+## [1.4.0] - 2026-11-28
+
+### Security
+
+- `publish` 1.4.0: publishing refuses sources outside its allowed roots and symlinks in what it copies, `--init` needs `--public` and a clean secret scan, `install-plugin.sh` only replaces or removes skills it installed, and `release-monorepo.sh` pushes only `main` and the new tag. Skills installed before install receipts existed are skipped on install until you use `--force`. See `skills/publish/CHANGELOG.md` (#370, #379).
+
 ## [1.3.2] - 2026-11-28
 
 ### Changed

@@ -2,6 +2,31 @@
 
 All notable changes to the **github-board** plugin are documented here.
 
+## [1.8.3] - 2026-11-29
+
+### Security
+
+- `promote-shipped` 2.1.6: temp files go in a fresh `mktemp -d` run directory, not fixed `/tmp/release-board-*.json` names (#376).
+
+## [1.8.2] - 2026-11-29
+
+### Security
+
+- `prune-branches` 2.1.2: the script asks gh about origin's repo and passes `--repo <origin's url>` to all six `gh pr` and `gh issue` calls (#400). Before, they went to gh's default repo, so in a fork whose default is upstream, a merged upstream PR with the same branch name and tip marked a `temp-*` branch for deletion, an upstream open PR decided `ACTIVE`, and Dependabot PRs were read and closed in upstream. `GH_REPO` and `gh repo set-default` no longer change the repo. Origin must be a remote URL (https or ssh), not a local path: a local path, a `file://` URL, or an origin gh cannot read as a GitHub repo (an SSH host alias such as `git@work:owner/repo.git`) now exits 1 before the audit and before any gh call. A push URL that resolves to another repo or another host (gh's url is compared, not just owner/name), that is a local path, or that gh cannot read makes `--delete` exit 2 before any write; the dry run warns. The manual recipe in `SKILL.md` passes `--repo` too, stops when origin cannot be read, and refuses a local path.
+
+### Fixed
+
+- `plan-milestones` 2.3.2 and `plan-week` 2.3.3: a mid-line unclosed `<!--` no longer hides the rest of a PR body (#400). GitHub shows it as text unless `-->` closes it in the same paragraph, so a `Closes #N` after it counts again. A `<!--` that starts a line, or follows only block quote or list markers (`> <!-- x`, `- <!-- x`, `1. <!-- x`), still hides the rest, as on GitHub. Reading stays linear. The two parsers stay identical. Known limit: indented code (4 spaces or a tab) is never stripped.
+
+## [1.8.1] - 2026-11-28
+
+### Security
+
+- `prune-branches` 2.1.1: a `hotfix/*` or `release/*` branch is deleted only when its tip is in `origin/main` AND equals the head commit of a merged PR from the same repo (#378). Before, being in `origin/main` was enough, so a branch pushed from main with no commits of its own was deleted. Such a branch, a reused name, or a release merged locally with no PR is now reported as `KEPT (on main, no merged PR at this tip)`. A failed PR lookup reports `UNKNOWN`, leaves the branch alone, and exits 3.
+- `lib/config.py` writes the config file, cache entries and the milestone cache as mode 600, also when it replaces an older 644 file. A new cache directory is made mode 700; an existing directory keeps its mode. The temp file has a random name and is removed when a write fails.
+- `plan-milestones` 2.3.1 and `plan-week` 2.3.2: an unclosed `<!--` in a PR body now hides the rest of the body, and reading such a body takes linear time (a 64 KB body took 3 s before). GitHub does the same when the comment starts a line. After a mid-line unclosed `<!--`, GitHub still shows later text, so a `Closes #N` there is no longer counted. The two parsers stay identical.
+- `create-board` 3.0.3: `link-repo.sh` passes the project and repo ids with `-f`, not `-F` (`-F` type-infers and reads `@file`). `sync-workflows.sh` refuses a `--new-number` that is not a number (exit 2). `move-card` 2.1.2, `plan-milestones` and `promote-shipped` 2.1.5: a milestone or issue number is checked as digits before it goes to `gh api -F`.
+
 ## [1.8.0] - 2026-11-28
 
 ### Changed

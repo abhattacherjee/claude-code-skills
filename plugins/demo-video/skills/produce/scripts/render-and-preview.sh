@@ -87,10 +87,10 @@ case "$OUTPUT" in -*) OUTPUT="./$OUTPUT" ;; esac
 # Ensure output directory exists
 mkdir -p -- "$(dirname -- "$OUTPUT")"
 
-# Lint check first. Run the project's own eslint and tsc, so a missing one is
+# Lint check first. Run the project's own eslint, tsc and remotion, so a missing one is
 # reported as missing, not as lint errors, and npx never downloads anything.
 echo "Running lint checks..."
-for tool in eslint tsc; do
+for tool in eslint tsc remotion; do
   if [[ ! -x "node_modules/.bin/$tool" ]]; then
     echo "Error: $tool is not installed in this project (no node_modules/.bin/$tool)." >&2
     echo "Run npm install in the project directory first." >&2
@@ -120,7 +120,8 @@ echo "✓ Lint passed"
 # Render
 echo ""
 echo "Rendering $COMP_ID → $OUTPUT ..."
-npx remotion render "$COMP_ID" "$OUTPUT" $QUALITY
+# --no-install: use the project's pinned remotion; never download one.
+npx --no-install remotion render "$COMP_ID" "$OUTPUT" $QUALITY
 
 # Show specs
 echo ""

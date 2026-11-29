@@ -7,6 +7,35 @@ Format: Monorepo-level events only. For per-skill change details, see `plugins/<
 
 ## [Unreleased]
 
+## [4.6.0] - 2026-11-29
+
+### Added
+
+- **Skills pass untrusted text to the shell by file, and installs are pinned and asked for (#366, #371).** review:deep works out branch names in the shell; context:shield takes `--summary-file`/`--reason-file`; demo-video's curator returns a URL that the new `fetch-music.sh` checks against an allow-list, and its narrator runs `generate-voiceover.sh`. demo-video pins every package and installs nothing without `--install`; figma serves with `python3 -m http.server` on 127.0.0.1. review 1.7.0, context 1.4.0, demo-video 1.2.0, ui-design 1.1.2.
+
+### Changed
+
+- CI: bump actions/checkout to v7.0.1 and actions/setup-python to v7.1.0, still SHA-pinned (#392).
+
+### Fixed
+
+- **review:deep no longer treats your own PR as someone else's because of a `Co-Authored-By: Claude` trailer (#391).** The trust check reads each commit's git author only. review 1.7.2
+
+### Security
+
+- **skill-kit 1.4.3: the workflow templates and `apply-branch-protection.sh` are safer, and printed install snippets use a private temp directory (#374, #376).** The templates grant `contents: read`, pin checkout by SHA and do not persist credentials. `apply-branch-protection.sh` requires the checks each layout reports, never changes an existing ruleset without `--replace`, exits non-zero when a `gh` call fails, and skips archived repos. `--replace` keeps the live required checks and their app binding, adds the proposed ones, and takes approvals and bypass from the proposal. Rulesets inherited from an organization are ignored. Install and uninstall snippets clone into `mktemp -d`, not `/tmp/ccs`.
+- **github-board 1.8.3: promote-shipped keeps its temp files in a private run directory (#376).** It no longer writes fixed `/tmp/release-board-*.json` names.
+- **ui-design 1.1.3: figma Workflow C writes `tokens.html` into a `mktemp -d` directory (#376).** It no longer uses `/tmp/tokens.html`.
+- **CI installs pytest from a hash-pinned requirements file, and docs no longer carry home paths (#374, #375).**
+- **skill-kit 1.4.2: publish stops when a published copy holds a secret-like file, instead of cleaning it up (#401).** A sync names every `.env*`, `*.pem` or `*.key` file (any letter case) in `plugins/` or a top-level skill copy and exits 1 with nothing written. A rebuild over a read-only folder now finishes and keeps the plugin README. The `--skills` scope and symlink time-of-check items moved to #409.
+- **github-board 1.8.2: prune-branches checks PRs in origin's repo, not gh's default repo (#400).** In a fork whose gh default is upstream, an upstream PR no longer counts as proof that a branch merged, and PR closes go to origin. Origin must be a remote URL: a local path, a `file://` URL or an origin gh cannot read (an SSH host alias) stops the run before the audit. A push URL for another repo or host, or one gh cannot read, makes `--delete` refuse. plan-milestones and plan-week: a mid-line unclosed `<!--` no longer hides a later `Closes #N`, as on GitHub.
+- **review 1.9.0: the trust check reads the PR's base from the PR's own repository, and a re-check with no reasons is not a sign-off (#384, #388).** A fork `origin` no longer supplies the base, changed instruction files come from the same scope as the review diff, and every run-code step in review:deep's docs carries an explicit gate marker. A `resolved` re-check with an empty reason closes nothing, and a fired confirm-rate guard is shown next to the sign-off. skill-kit 1.4.1: `validate-plugin.sh` reads YAML tags, anchors and aliases in agent `tools:` lines. See `plugins/review/CHANGELOG.md`.
+- **review 1.8.0: on a PR you did not write, the audit trail posts only adversary findings Claude confirmed (#364), plus small hardening (#377).** Other adversary findings get a summary row with no text, and adversary text in replies is withheld. A new `pr_trust.py post` decides who wrote the PR: you opened it from a branch in this repo, and every commit maps to you. Posted text masks long encoded runs, and its @mentions notify nobody. The changed-file list can no longer be forged by an added line. Gemini error output is redacted. The secret scan knows GitLab, npm, Hugging Face, PyPI and SendGrid tokens. Install hints are pinned. See `plugins/review/CHANGELOG.md`.
+- **review 1.7.1: one locked-down way to start Gemini, and no review file written when the file itself is a symlink (#363, #373).** New `gemini-launch.sh` is the only place that starts `gemini` for a review. It runs Gemini with a minimal environment and your own Gemini hooks turned off, and stops when the bundled policy or settings bytes differ from their pinned SHA-256 values. New `safe_write.py` refuses to write the local report, the fallback audit file or `.gitignore` when the file itself is a symlink or not a regular file (parent folders are not checked). See `plugins/review/CHANGELOG.md`.
+- **skill-kit 1.4.0: publish refuses sources outside its allowed roots and symlinks in what it copies; `--init` needs `--public` and a clean secret scan (#370).** `prepare-plugin.sh` and `sync-monorepo.sh` stop with exit 1, before writing, on a skill, command, agent or hooks source outside the manifest dir, `$SKILLS_HOME`, `$MONOREPO_DIR`, `~/.claude/commands` and `~/.claude/agents`, and on any symlink in what they copy or under `plugins/`. `.env*`, `*.pem`, `*.key`, `__pycache__`, `*.pyc` and `node_modules` are left out. Typed skill names and GitHub users in `sync-individual-repos.sh` and `prepare-skill-repo.sh` are limited to letters, digits, `.`, `_` and `-`. `sync-monorepo.sh --init` needs `--public` and stops on a likely secret in the first commit, with no override.
+- **skill-kit 1.4.0, dev-flow 1.2.0, demo-video 1.3.0: small hardening (#379).** `install-plugin.sh` replaces or removes only skills it installed (a receipt per skill; `--force` replaces; skills installed before receipts existed are skipped on install until `--force`). `release-monorepo.sh` pushes `main` and the new tag only. `dev-flow:worktree create` installs dependencies only with the new `--install` flag. demo-video writes verifier frames under the analysis directory, the scaffold ships a `.gitignore`, and `record` tells you the whole screen is captured.
+- **github-board: small hardening items (#378).** prune-branches deletes a finished hotfix or release branch only when a merged PR from this repo has its exact tip. Config and cache files are written mode 600. A PR body full of unclosed `<!--` no longer takes seconds to read. `gh api` gets ids with `-f`, and every `-F` value is checked as a number first. github-board 1.8.1.
+
 ## [4.5.0] - 2026-11-28
 
 ### Added

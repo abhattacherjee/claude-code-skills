@@ -81,7 +81,10 @@ if [[ ! -f "$MANIFEST_FILE" ]]; then
   echo "Error: manifest file not found: $MANIFEST_FILE" >&2
   exit 1
 fi
-MANIFEST_DIR="$(cd "$(dirname "$MANIFEST_FILE")" && pwd)"
+MANIFEST_DIR="$MANIFEST_FILE"
+[[ "$MANIFEST_DIR" == /* ]] || MANIFEST_DIR="$PWD/$MANIFEST_DIR"
+MANIFEST_DIR=${MANIFEST_DIR%/*}
+MANIFEST_DIR=${MANIFEST_DIR:-/}
 
 # --- Normalise the manifest's shape, once, before anything reads it (#73) ---
 #
@@ -142,8 +145,10 @@ for _ARRAY_KEY in commands agents; do
   fi
 done
 
-if ! name_errors=$(manifest_name_errors "$MANIFEST_FILE"); then
-  while IFS= read -r line; do printf '  ERROR: %s\n' "$line" >&2; done <<< "$name_errors"
+if ! errors=$(manifest_name_errors "$MANIFEST_FILE") ||
+   ! errors=$(manifest_source_errors "$MANIFEST_FILE" "$MANIFEST_DIR") ||
+   ! errors=$(manifest_missing_sources "$MANIFEST_FILE" "$MANIFEST_DIR"); then
+  while IFS= read -r line; do printf '  ERROR: %s\n' "$line" >&2; done <<< "$errors"
   printf '         in %s\n' "$MANIFEST_SOURCE_PATH" >&2
   exit 1
 fi
@@ -203,6 +208,9 @@ fi
 if [[ $SKILL_COUNT -gt 0 ]]; then
   echo ""
   echo "--- Skills ---"
+  SKILL_EXCLUDES=("${PUBLISH_EXCLUDES[@]}" --exclude='.github' --exclude='README.md'
+    --exclude='CONTRIBUTING.md' --exclude='LICENSE' --exclude='.gitignore'
+    --exclude='plugin-manifest.json' --exclude='build')
   for ((i=0; i<SKILL_COUNT; i++)); do
     SKILL_NAME_I=$(jq -r ".skills[$i].name" "$MANIFEST_FILE")
     SKILL_SRC=$(jq -r ".skills[$i].source" "$MANIFEST_FILE")
@@ -216,16 +224,11 @@ if [[ $SKILL_COUNT -gt 0 ]]; then
     SKILL_DST="$OUTPUT_DIR/skills/$SKILL_NAME_I"
 
     if $DRY_RUN; then
-      local_count=$(find "$SKILL_SRC" -type f ! -path '*/.git/*' ! -path '*/.claude/*' ! -name '.DS_Store' | wc -l | tr -d ' ')
+      local_count=$(publish_file_count "${SKILL_EXCLUDES[@]}" "$SKILL_SRC/")
       echo "  WOULD COPY  skills/$SKILL_NAME_I/ ($local_count files)"
     else
       mkdir -p "$SKILL_DST"
-      rsync -a \
-        --exclude='.git' --exclude='.claude' --exclude='.DS_Store' \
-        --exclude='.github' --exclude='README.md' --exclude='CONTRIBUTING.md' \
-        --exclude='LICENSE' --exclude='.gitignore' \
-        --exclude='plugin-manifest.json' --exclude='build' \
-        "$SKILL_SRC/" "$SKILL_DST/"
+      rsync -a "${SKILL_EXCLUDES[@]}" "$SKILL_SRC/" "$SKILL_DST/"
       # Preserve execute permissions on scripts
       find "$SKILL_DST" -name '*.sh' -exec chmod +x {} \; 2>/dev/null || true
       echo "  COPIED  skills/$SKILL_NAME_I/"
@@ -321,7 +324,7 @@ if [[ $HOOK_COUNT -gt 0 ]]; then
         echo "  WOULD COPY  hooks/"
       else
         mkdir -p "$OUTPUT_DIR/hooks"
-        rsync -a --exclude='.DS_Store' "$HOOKS_SRC/" "$OUTPUT_DIR/hooks/"
+        rsync -a "${PUBLISH_EXCLUDES[@]}" "$HOOKS_SRC/" "$OUTPUT_DIR/hooks/"
         echo "  COPIED  hooks/"
       fi
     else
@@ -370,9 +373,12 @@ write_file "$OUTPUT_DIR/LICENSE" "$LICENSE_CONTENT" "LICENSE"
 
 # CHANGELOG.md — copy from source skill if available, else generate template
 # The first skill's directory is the canonical source for the plugin's changelog
-FIRST_SKILL_SOURCE=$(jq -r '.skills[0].source' "$MANIFEST_FILE")
-FIRST_SKILL_SOURCE=$(resolve_source_path "$FIRST_SKILL_SOURCE" "$MANIFEST_DIR")
-SOURCE_CHANGELOG="$FIRST_SKILL_SOURCE/CHANGELOG.md"
+FIRST_SKILL_SOURCE=""
+if [[ "$SKILL_COUNT" -gt 0 ]]; then
+  FIRST_SKILL_SOURCE=$(jq -r '.skills[0].source' "$MANIFEST_FILE")
+  FIRST_SKILL_SOURCE=$(resolve_source_path "$FIRST_SKILL_SOURCE" "$MANIFEST_DIR")
+fi
+SOURCE_CHANGELOG="${FIRST_SKILL_SOURCE:+$FIRST_SKILL_SOURCE/CHANGELOG.md}"
 
 if [[ -f "$SOURCE_CHANGELOG" ]]; then
   copy_file "$SOURCE_CHANGELOG" "$OUTPUT_DIR/CHANGELOG.md" "CHANGELOG.md (from source skill)"
@@ -406,9 +412,7 @@ fi
 
 # README.md — enriched extraction from SKILL.md, commands, agents
 # Primary skill provides What It Does, Key Features, Usage, See Also
-PRIMARY_SKILL_SRC=$(jq -r '.skills[0].source' "$MANIFEST_FILE")
-PRIMARY_SKILL_SRC=$(resolve_source_path "$PRIMARY_SKILL_SRC" "$MANIFEST_DIR")
-PRIMARY_SKILL_MD="$PRIMARY_SKILL_SRC/SKILL.md"
+PRIMARY_SKILL_MD="${FIRST_SKILL_SOURCE:+$FIRST_SKILL_SOURCE/SKILL.md}"
 
 # readme_section <SKILL.md> <heading>: the section to copy into the README, or
 # nothing. Every SKILL.md section the README inlines goes through here. A
@@ -642,9 +646,10 @@ README_CONTENT="$README_CONTENT
 ### Via Script
 
 \`\`\`bash
-git clone https://github.com/$GITHUB_USER/claude-code-skills.git /tmp/ccs
-/tmp/ccs/scripts/install-plugin.sh /tmp/ccs/plugins/$PLUGIN_NAME
-rm -rf /tmp/ccs
+CCS=\"\$(mktemp -d)\"
+git clone https://github.com/$GITHUB_USER/claude-code-skills.git \"\$CCS\"
+\"\$CCS/scripts/install-plugin.sh\" \"\$CCS/plugins/$PLUGIN_NAME\"
+rm -rf \"\$CCS\"
 \`\`\`
 
 ### Manual
@@ -662,9 +667,10 @@ $MANUAL_CMD_STEP
 /plugin uninstall $PLUGIN_NAME@claude-code-skills
 
 # Via script
-git clone https://github.com/$GITHUB_USER/claude-code-skills.git /tmp/ccs
-/tmp/ccs/scripts/install-plugin.sh --uninstall /tmp/ccs/plugins/$PLUGIN_NAME
-rm -rf /tmp/ccs
+CCS=\"\$(mktemp -d)\"
+git clone https://github.com/$GITHUB_USER/claude-code-skills.git \"\$CCS\"
+\"\$CCS/scripts/install-plugin.sh\" --uninstall \"\$CCS/plugins/$PLUGIN_NAME\"
+rm -rf \"\$CCS\"
 \`\`\`"
 
 # See Also

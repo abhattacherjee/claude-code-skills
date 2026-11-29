@@ -8,7 +8,7 @@ A plugin-only monorepo has `plugins/*/.claude-plugin/plugin.json` and no top-lev
 |---|---|
 | plain | Runs `validate-plugin.sh` on every plugin. Any failure: exit 1, nothing written. Then `catalogue.py` writes the catalogue. |
 | `--dry-run` | The same validation, then `catalogue.py` with `--check`. Prints the drift and writes nothing. |
-| `--add-plugin <name>` | Validates `./build/<name>/`, then validates every plugin and runs `catalogue.py` with `--check` on a staging copy with the build in it. Only if that passes does it copy the build to `plugins/<name>/` and write the catalogue. `--dry-run --add-plugin` runs the same checks. |
+| `--add-plugin <name>` | Validates `./build/<name>/`. If `plugins/<name>/` already holds a secret-like file (`.env*`, `*.pem`, `*.key`, any letter case), it names each one and exits 1 with nothing written (#401); only that folder is checked, because the other plugins are sources here. Then it validates every plugin and runs `catalogue.py` with `--check` on a staging copy with the build in it. Only if that passes does it copy the build to `plugins/<name>/` and write the catalogue. `--dry-run --add-plugin` runs the same checks. |
 | `--skills`, `--add`, `--init` | Refused: exit 1, nothing written. |
 | `--json` | Prints one JSON object on stdout: `{"layout": "plugin-only", "validated": N, "catalogue": "written"}`. `catalogue` is `"written"`, `"clean"`, `"drift"`, or `"not-run"` when the run stopped before `catalogue.py` ran (a refusal, a failed validation, or a missing or unreadable standalone list); a failed run adds `"error"`. The log goes to stderr. `--json` is refused in other layouts. |
 

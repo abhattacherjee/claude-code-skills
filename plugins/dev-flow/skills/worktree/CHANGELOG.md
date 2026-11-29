@@ -2,6 +2,12 @@
 
 All notable changes to the **worktree** skill (was `worktree`, a bare skill) are documented here.
 
+## [1.2.0] - 2026-11-28
+
+### Security
+
+- `create` installs dependencies only with `--install`. Without it, the script prints the `install <branch>` command to run later. `--no-install` is still accepted and does nothing (#379).
+
 ## [1.1.0] - 2026-10-09
 
 ### Changed
