@@ -310,6 +310,11 @@ for jn, job in jobs.items():
         prob("job %s is not a mapping" % jn); continue
     if "permissions" in job:
         prob("job %s sets permissions" % jn)
+    if "uses" in job:  # reusable workflow call
+        n += 1
+        ju = job["uses"]
+        if not (isinstance(ju, str) and re.fullmatch(r"[^@]+@[0-9a-f]{40}", ju)):
+            prob("job %s: uses %r is not a full-SHA pin" % (jn, ju))
     for i, st in enumerate(job.get("steps") or []):
         if not isinstance(st, dict) or "uses" not in st:
             continue
@@ -317,7 +322,7 @@ for jn, job in jobs.items():
         u = st["uses"]
         if not (isinstance(u, str) and re.fullmatch(r"[^@]+@[0-9a-f]{40}", u)):
             prob("job %s step %d: uses %r is not a full-SHA pin" % (jn, i, u))
-        if isinstance(u, str) and u.startswith("actions/checkout@"):
+        if isinstance(u, str) and "@" in u and u.split("@", 1)[0].lower() == "actions/checkout":
             shas.add(u.split("@", 1)[1])
             w = st.get("with")
             if not (isinstance(w, dict) and w.get("persist-credentials") is False):
@@ -365,10 +370,19 @@ scan_expect() { # <label> <file> <substring of a problem>
 GF=$(guard_wf good "$GOOD_PERMS" "" "$GOOD_STEP")
 check "scan: a good workflow has no problems" "" "$(scan_problems "$GF")"
 check "scan: a good workflow counts one uses step" "steps=1" "$(template_scan "$GF" | sed -n 1p)"
-check "scan: the ruby parser agrees on the good workflow" "steps=1|" "$(CI_YAML_FORCE_RUBY=1 template_scan "$GF" | sed -n 1p)|$(CI_YAML_FORCE_RUBY=1 template_scan "$GF" | sed -n 's/^problem: //p')"
+HAVE_RUBY=0; ruby -ryaml -e 1 >/dev/null 2>&1 && HAVE_RUBY=1
+if [[ "$HAVE_RUBY" -eq 1 ]]; then
+  check "scan: the ruby parser agrees on the good workflow" "steps=1|" "$(CI_YAML_FORCE_RUBY=1 template_scan "$GF" | sed -n 1p)|$(CI_YAML_FORCE_RUBY=1 template_scan "$GF" | sed -n 's/^problem: //p')"
+else
+  echo "SKIP: scan: the ruby parser agrees on the good workflow (ruby with yaml not available)"
+fi
 GF=$(guard_wf m1 "$GOOD_PERMS" "" $'      - "uses": actions/checkout@v4\n        with:\n          persist-credentials: false')
 scan_expect 'a quoted "uses" key with @v4' "$GF" "full-SHA pin"
-CI_YAML_FORCE_RUBY=1 template_scan "$GF" | grep -q "full-SHA pin" && ok "scan catches it under ruby too" || bad "scan catches it under ruby too"
+if [[ "$HAVE_RUBY" -eq 1 ]]; then
+  CI_YAML_FORCE_RUBY=1 template_scan "$GF" | grep -q "full-SHA pin" && ok "scan catches it under ruby too" || bad "scan catches it under ruby too"
+else
+  echo "SKIP: scan catches it under ruby too (ruby with yaml not available)"
+fi
 GF=$(guard_wf m2 "$GOOD_PERMS" '    "permissions": {contents: write}' "$GOOD_STEP")
 scan_expect 'a JSON-style job-level "permissions"' "$GF" "sets permissions"
 GF=$(guard_wf m3 "$GOOD_PERMS" "" $'      - uses: actions/checkout@'"$PIN_SHA"$' # v7.0.1\n        env:\n          X: |\n            persist-credentials: false')
@@ -381,6 +395,12 @@ GF=$(guard_wf m6 "$GOOD_PERMS" "" "      - run: echo hi")
 scan_expect "a template with no steps using actions" "$GF" "no step uses an action"
 GF=$(guard_wf m7 "$GOOD_PERMS" "" $'      - uses: actions/checkout@'"$PIN_SHA"$' # v7.0.1\n        with:\n          persist-credentials: "false"')
 scan_expect "persist-credentials as the string false" "$GF" "persist-credentials"
+GF=$(guard_wf m9 "$GOOD_PERMS" '    uses: owner/repo/.github/workflows/ci.yml@main' "$GOOD_STEP")
+scan_expect "a job-level reusable workflow not pinned to a SHA" "$GF" "full-SHA pin"
+GF=$(guard_wf m10 "$GOOD_PERMS" '    uses: owner/repo/.github/workflows/ci.yml@'"$PIN_SHA" "$GOOD_STEP")
+check "scan: a pinned job-level uses counts toward the steps total" "steps=2" "$(template_scan "$GF" | sed -n 1p)"
+GF=$(guard_wf m11 "$GOOD_PERMS" "" $'      - uses: Actions/checkout@'"$PIN_SHA"$' # v7.0.1')
+scan_expect "a mixed-case Actions/checkout without persist-credentials" "$GF" "persist-credentials"
 GF=$(guard_wf m8 "$GOOD_PERMS" "" $'      - uses: actions/checkout@'"$PIN_SHA"$'\n        with:\n          persist-credentials: false')
 check "pin comment: a pin without a version comment is flagged" "1|      - uses: actions/checkout@$PIN_SHA" "$(pin_comments "$GF" | sed -n 1p)|$(pin_comments "$GF" | sed -n 2p)"
 GF=$(guard_wf good2 "$GOOD_PERMS" "" "$GOOD_STEP")
