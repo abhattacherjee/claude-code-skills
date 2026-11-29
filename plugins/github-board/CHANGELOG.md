@@ -2,11 +2,21 @@
 
 All notable changes to the **github-board** plugin are documented here.
 
-## [1.8.2] - 2026-11-29
+## [1.8.3] - 2026-11-29
 
 ### Security
 
 - `promote-shipped` 2.1.6: temp files go in a fresh `mktemp -d` run directory, not fixed `/tmp/release-board-*.json` names (#376).
+
+## [1.8.2] - 2026-11-29
+
+### Security
+
+- `prune-branches` 2.1.2: the script asks gh about origin's repo and passes `--repo <origin's url>` to all six `gh pr` and `gh issue` calls (#400). Before, they went to gh's default repo, so in a fork whose default is upstream, a merged upstream PR with the same branch name and tip marked a `temp-*` branch for deletion, an upstream open PR decided `ACTIVE`, and Dependabot PRs were read and closed in upstream. `GH_REPO` and `gh repo set-default` no longer change the repo. Origin must be a remote URL (https or ssh), not a local path: a local path, a `file://` URL, or an origin gh cannot read as a GitHub repo (an SSH host alias such as `git@work:owner/repo.git`) now exits 1 before the audit and before any gh call. A push URL that resolves to another repo or another host (gh's url is compared, not just owner/name), that is a local path, or that gh cannot read makes `--delete` exit 2 before any write; the dry run warns. The manual recipe in `SKILL.md` passes `--repo` too, stops when origin cannot be read, and refuses a local path.
+
+### Fixed
+
+- `plan-milestones` 2.3.2 and `plan-week` 2.3.3: a mid-line unclosed `<!--` no longer hides the rest of a PR body (#400). GitHub shows it as text unless `-->` closes it in the same paragraph, so a `Closes #N` after it counts again. A `<!--` that starts a line, or follows only block quote or list markers (`> <!-- x`, `- <!-- x`, `1. <!-- x`), still hides the rest, as on GitHub. Reading stays linear. The two parsers stay identical. Known limit: indented code (4 spaces or a tab) is never stripped.
 
 ## [1.8.1] - 2026-11-28
 
