@@ -2,6 +2,26 @@
 
 All notable changes to the **shield** skill (was `context-shield`) are documented here.
 
+## [1.2.0] - 2026-11-28
+
+### Added
+
+- `manage-manifest.sh create` no longer needs `--output-dir`. Without it, the script makes a private directory (mode 700) and prints the manifest path in the `Manifest created:` line and the directory in the `Output:` line (#367).
+
+### Security
+
+- `manage-manifest.sh` refuses a `--batch-size` or a manifest `batchSize`, `currentBatch` or `iteration` that is not a plain whole number, before doing any sums with it (#367).
+- `create` makes a new `--output-dir` private (mode 700). It refuses a run directory or `manifest.json` that is a symlink, a directory owned by another user, and an existing directory that group or others can write to. Every command refuses a `--manifest` that is a symlink (#367).
+- `visualize.sh` refuses `--count`, `--batch`, `--done`, `--total`, `--iteration` and `--remaining` values that are not whole numbers (#367).
+- The examples no longer use fixed `/tmp/cs-*` paths (#367).
+
+## [1.1.0] - 2026-11-28
+
+### Changed
+
+- Figma sources: the orchestrator calls `get_design_context`, saves the result to `<OUTPUT_DIR>/figma-<index>.md` and passes that path to `content-distiller`, which has no Figma tool (#361). Ralph mode does the same.
+- Figma results go into context once: when Claude Code saved the MCP result to a file, that path is the item's location and there is no second Write. Figma nodes are fetched one at a time, so results do not pile up across a batch (#361). Ralph mode does the same.
+
 ## [1.0.2] - 2026-10-09
 
 ### Changed

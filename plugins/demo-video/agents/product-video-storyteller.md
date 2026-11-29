@@ -1,6 +1,7 @@
 ---
 name: product-video-storyteller
 description: "Crafts compelling product video narratives with scene-by-scene scripts. NOT user-invocable — spawned by the produce skill (demo-video:produce)."
+tools: Read
 model: opus
 ---
 

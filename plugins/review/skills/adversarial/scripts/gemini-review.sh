@@ -4,6 +4,7 @@
 #                         [--model <m>] [--out <file>] [--strict]
 #                         [--timeout <secs>] [--id-start <n>] [--allow-secret-match]
 #                         [--prior <round.json>] [--help]
+#        gemini-review.sh --check-lockdown
 # Exit codes: 0=ok, 1=error, 2=usage, 3=adversary-unavailable, 4=secret-suspected
 #
 # Each gemini call runs through run_bounded.py in its own process group, with a
@@ -37,6 +38,8 @@ ALLOW_SECRET_MATCH=false
 DEFAULT_TIMEOUT=540
 TIMEOUT=""
 ID_START=""
+CHECK_LOCKDOWN=false
+REVIEW_POLICY="$SCRIPT_DIR/gemini-review-policy.toml"
 
 # A whole number of 1 or more, leading zeros dropped; prints nothing otherwise.
 positive_int() {
@@ -53,6 +56,7 @@ Usage: $SCRIPT_NAME --diff <file> [--findings <r1.json>] [--mode find|judge]
                     [--model <m>] [--out <file>] [--strict]
                     [--timeout <secs>] [--id-start <n>] [--allow-secret-match]
                     [--prior <round.json>] [--help]
+       $SCRIPT_NAME --check-lockdown
 
 Run Gemini in one of two modes:
 
@@ -93,6 +97,7 @@ Options:
                       Send the inputs even when secret_scan.py finds a
                       suspected secret in them (exit 4 otherwise). Pass it
                       only after the user confirms.
+  --check-lockdown    Check the review policy and system policy directory, then exit
   --help              Show this help and exit
 
 Input: the diff and the findings go to Gemini on stdin only, in tagged blocks
@@ -180,6 +185,8 @@ while [[ $# -gt 0 ]]; do
       shift 2 ;;
     --allow-secret-match)
       ALLOW_SECRET_MATCH=true; shift ;;
+    --check-lockdown)
+      CHECK_LOCKDOWN=true; shift ;;
     --help) usage; exit 0 ;;
     *)
       echo "Error: unknown argument: $1" >&2
@@ -189,6 +196,91 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+check_lockdown() {
+  local SYSTEM_POLICIES
+
+  # Gemini splits --admin-policy paths at commas and ignores missing policies.
+  if [[ ! -f "$REVIEW_POLICY" || ! -r "$REVIEW_POLICY" || ! -s "$REVIEW_POLICY" || "$REVIEW_POLICY" == *,* ]]; then
+    echo "gemini-review: cannot load the review policy at $REVIEW_POLICY" >&2
+    return 1
+  fi
+  if ! python3 -I - "$REVIEW_POLICY" <<'PYEOF'
+import re
+import sys
+
+try:
+    import tomllib
+except ImportError:
+    tomllib = None
+
+
+def read_rules(policy):
+    if tomllib is not None:
+        return tomllib.load(policy).get("rule", [])
+    # Older Python accepts only the simple TOML used by the bundled policy.
+    rules = []
+    for raw in policy:
+        line = raw.decode("utf-8").removesuffix("\r\n").removesuffix("\n")
+        if re.search(r"[\x00-\x08\x0a-\x1f\x7f]", line):
+            raise ValueError("invalid control character")
+        line = line.partition("#")[0].strip(" \t")
+        if not line:
+            continue
+        if line == "[[rule]]":
+            rules.append({})
+            continue
+        key, sep, value = (part.strip(" \t") for part in line.partition("="))
+        if not rules or not sep or not re.fullmatch(r"[A-Za-z0-9_-]+", key) or key in rules[-1]:
+            raise ValueError("invalid rule key")
+        if re.fullmatch(r"""(?:"[^"\\]*"|'[^']*')""", value):
+            rules[-1][key] = value[1:-1]
+        elif re.fullmatch(r"[+-]?(?:0|[1-9](?:_?[0-9])*)", value):
+            rules[-1][key] = int(value)
+        else:
+            raise ValueError("unsupported rule value")
+    return rules
+
+
+try:
+    with open(sys.argv[1], "rb") as policy:
+        rules = read_rules(policy)
+except (OSError, ValueError):
+    sys.exit(1)
+valid_priorities = isinstance(rules, list) and all(
+    isinstance(rule, dict)
+    and type(rule.get("priority")) is int
+    and 0 <= rule["priority"] <= 999
+    for rule in rules
+)
+deny_all = valid_priorities and any(
+    rule.keys() == {"toolName", "decision", "priority"}
+    and rule["toolName"] == "*"
+    and rule["decision"] == "deny"
+    for rule in rules
+)
+sys.exit(0 if deny_all else 1)
+PYEOF
+  then
+    echo "gemini-review: invalid review policy at $REVIEW_POLICY (expected a wildcard deny rule with integer priority)" >&2
+    return 1
+  fi
+  # Gemini ignores --admin-policy when the system policy directory contains TOML.
+  case "$(uname -s)" in
+    Darwin) SYSTEM_POLICIES="/Library/Application Support/GeminiCli/policies" ;;
+    MINGW*|MSYS*|CYGWIN*) SYSTEM_POLICIES="C:/ProgramData/gemini-cli/policies" ;;
+    *) SYSTEM_POLICIES="/etc/gemini-cli/policies" ;;
+  esac
+  if (shopt -s nullglob dotglob; policies=("$SYSTEM_POLICIES"/*.toml); (( ${#policies[@]} > 0 ))); then
+    echo "gemini-review: Gemini's system policies in $SYSTEM_POLICIES prevent loading $REVIEW_POLICY" >&2
+    return 1
+  fi
+}
+
+if $CHECK_LOCKDOWN; then
+  check_lockdown || exit 1
+  exit 0
+fi
+
 # ---- the time-limit runner must be here before anything runs ----
 # Without it every call would fail and read as "Gemini is down" (exit 3); this
 # is an install problem, so it is exit 1.
@@ -196,6 +288,7 @@ if [[ ! -f "$SCRIPT_DIR/run_bounded.py" ]]; then
   echo "gemini-review: internal error: $SCRIPT_DIR/run_bounded.py is missing; reinstall the review plugin. Nothing was sent." >&2
   exit 1
 fi
+check_lockdown || exit 1
 
 # ---- time limit: --timeout, else GEMINI_REVIEW_TIMEOUT, else the default ----
 if [[ -z "$TIMEOUT" ]]; then
@@ -624,8 +717,10 @@ VALIDATE_ERR_FILE="$(mktemp /tmp/adversarial-validate-err.XXXXXX)"
 # only when it kills a call for running too long. It is our own mktemp file, not a
 # name derived from another one, so no other local user can plant it.
 TIMEOUT_MARKER_FILE="$(mktemp /tmp/adversarial-gemini-timeout.XXXXXX)"
+EMPTY_DIR=""
 
-trap 'rm -f "$SENT_FINDINGS_FILE" "$SENT_PRIOR_FILE" "$BRIEF_FILE" "$COMBINED_INPUT_FILE" "$RAW_OUTPUT_FILE" "$EXTRACTED_JSON_FILE" "$GEMINI_STDERR_FILE" "$VALIDATE_ERR_FILE" "$TIMEOUT_MARKER_FILE"' EXIT
+trap 'rm -f "$SENT_FINDINGS_FILE" "$SENT_PRIOR_FILE" "$BRIEF_FILE" "$COMBINED_INPUT_FILE" "$RAW_OUTPUT_FILE" "$EXTRACTED_JSON_FILE" "$GEMINI_STDERR_FILE" "$VALIDATE_ERR_FILE" "$TIMEOUT_MARKER_FILE"
+      rm -rf "$EMPTY_DIR"' EXIT
 
 # A signal to this script alone (a harness kill sends SIGTERM to one pid) must
 # not leave the runner and gemini running until the time limit. The runner runs
@@ -704,10 +799,29 @@ call_gemini() {
   : > "$TIMEOUT_MARKER_FILE"
   : > "$GEMINI_STDERR_FILE"
   : > "$RAW_OUTPUT_FILE"
+  # Start each attempt outside the checkout so Gemini cannot load its project settings.
+  # The empty directory sits under $HOME: from a directory outside it (such as /tmp),
+  # Gemini does not load ~/.gemini/.env and fails with no API key (measured on 0.46.0).
+  mkdir -p "$HOME/.cache" || exit 1
+  EMPTY_DIR="$(mktemp -d "$HOME/.cache/adversarial-gemini-cwd.XXXXXX")" || exit 1
+  local empty_path repo_top
+  empty_path="$(cd "$EMPTY_DIR" && pwd -P)" || exit 1
+  EMPTY_DIR="$empty_path"
+  if repo_top="$(git rev-parse --show-toplevel 2>/dev/null)"; then
+    repo_top="$(cd "$repo_top" && pwd -P)" || exit 1
+    if [[ "$EMPTY_DIR/" == "${repo_top%/}/"* ]]; then
+      echo "gemini-review: working directory $EMPTY_DIR is inside the checkout at $repo_top" >&2
+      exit 1
+    fi
+  fi
   RUNNER_STARTING=1
-  python3 "$SCRIPT_DIR/run_bounded.py" "$TIMEOUT" "$COMBINED_INPUT_FILE" "$RAW_OUTPUT_FILE" \
-    "$GEMINI_STDERR_FILE" "$TIMEOUT_MARKER_FILE" \
-    gemini -p "$GEMINI_P_CONSTANT" -o json -m "$MODEL" &
+  (
+    cd "$EMPTY_DIR" && exec python3 "$SCRIPT_DIR/run_bounded.py" "$TIMEOUT" \
+      "$COMBINED_INPUT_FILE" "$RAW_OUTPUT_FILE" "$GEMINI_STDERR_FILE" "$TIMEOUT_MARKER_FILE" \
+      gemini --approval-mode plan --admin-policy "$REVIEW_POLICY" \
+        --allowed-mcp-server-names "review-no-mcp-${EMPTY_DIR##*.}" \
+        -p "$GEMINI_P_CONSTANT" -o json -m "$MODEL"
+  ) &
   RUNNER_PID=$!
   wait "$RUNNER_PID" || gemini_rc=$?
   PREV_RUNNER_PID="$RUNNER_PID"
@@ -749,6 +863,7 @@ call_gemini() {
 if ! call_gemini "$FORCE_STRICT"; then
   # Retry with strict prompt (always true on retry)
   echo "Warning: Failed to parse Gemini output, retrying with stricter prompt..." >&2
+  rm -rf "$EMPTY_DIR"
   if ! call_gemini "true"; then
     echo "ADVERSARY_UNAVAILABLE: Could not extract valid JSON from Gemini output after retry" >&2
     exit 3

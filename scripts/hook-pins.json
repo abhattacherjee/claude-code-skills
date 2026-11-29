@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "watch": [
+    ".claude/hooks/",
+    ".claude/settings.json",
+    ".claude/settings.local.json",
+    ".codex/",
+    ".mcp.json"
+  ],
+  "files": [
+    {
+      "path": ".claude/hooks/prevent-direct-push.py",
+      "sha256": "f073830fa07476af74fcf6f0d02ad9d56d7939b613af69724fc4027323368232",
+      "source": "repo-hardener",
+      "version": "1.5.0",
+      "template": "templates/hooks/prevent-direct-push.py"
+    },
+    {
+      "path": ".claude/hooks/require-preflight.py",
+      "sha256": "c32291d9d3386f01ff6eaa26bf646621f91a9f07426e42d5d8f538076f86ed80",
+      "source": "repo-hardener",
+      "version": "1.3.2",
+      "template": "templates/hooks/require-preflight.py"
+    },
+    {
+      "path": ".claude/hooks/update-changelog-before-pr.py",
+      "sha256": "358aedb88689b4b3c326703d099b40428cd6f40000f98fd4548327acebc35b95",
+      "source": "repo-hardener",
+      "version": "1.5.0",
+      "template": "templates/hooks/update-changelog-before-pr.py"
+    },
+    {
+      "path": ".claude/hooks/validate-branch-name.py",
+      "sha256": "903b28bce0bd876158af456a741da47478fa54e1dda2c102c43bc5b6f4a3a8e2",
+      "source": "repo-hardener",
+      "version": "1.5.0",
+      "template": "templates/hooks/validate-branch-name.py"
+    },
+    {
+      "path": "scripts/pre-commit.sh",
+      "sha256": "ef219ff2bc690882e7a44fab7962b6be0830b0b8e4f5ffbf124ee85f365b07c7",
+      "source": "repo-hardener",
+      "version": "1.5.0",
+      "template": "templates/scripts/pre-commit.sh"
+    },
+    {
+      "path": ".claude/settings.json",
+      "sha256": "ef01f071bec217ba5b4ef4603351a5990b78a4f0d759b38c1a986b965151cf85",
+      "source": "local"
+    },
+    {
+      "path": ".codex/hooks.json",
+      "sha256": "dd0e2803076810db754e72e398ef4403b786f5352e6679700df94967bcb016d7",
+      "source": "local"
+    }
+  ]
+}

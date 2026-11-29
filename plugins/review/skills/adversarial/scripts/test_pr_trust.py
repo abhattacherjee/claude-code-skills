@@ -1,0 +1,608 @@
+"""Tests for pr_trust.py (author trust gate and base-ref instruction files).
+
+Each test builds a temp git repo and a stub `gh` placed first on PATH.
+Set PR_TRUST_SCRIPT to point the tests at another copy of the script.
+"""
+import contextlib
+import io
+import os
+import runpy
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPT = os.environ.get("PR_TRUST_SCRIPT") or os.path.join(HERE, "pr_trust.py")
+
+STUB_GH = r'''#!/usr/bin/env python3
+import os, sys
+args = sys.argv[1:]
+joined = " ".join(args)
+fail = os.environ.get("STUB_FAIL")
+if fail and fail in joined:
+    sys.stderr.write("stub failure\n")
+    sys.exit(1)
+if args[:2] == ["pr", "view"]:
+    if "author" in args:
+        sys.stdout.write(os.environ.get("STUB_PR_LOGIN", "") + "\n")
+    elif args[3:] == ["--json", "commits", "--jq",
+                      '.commits[] | [.oid, (.authors | map(.login) | join(","))] | @tsv']:
+        sys.stdout.write(os.environ.get("STUB_COMMITS_" + args[2], ""))
+    elif args[3:] == ["--json", "headRefOid,baseRefName", "--jq", "[.headRefOid, .baseRefName] | @tsv"]:
+        sys.stdout.write(os.environ.get("STUB_HEAD", "") + "\t" + os.environ.get("STUB_BASE", "main") + "\n")
+    else:
+        sys.exit(1)
+elif args[:2] == ["api", "user"]:
+    sys.stdout.write(os.environ.get("STUB_ME", "") + "\n")
+elif args and args[0] == "api" and "/pulls" in joined:
+    if args[-2:] != ["--jq", ".[] | [.number, .user.login] | @tsv"]:
+        sys.exit(1)
+    log = os.environ.get("STUB_ARGLOG")
+    if log:
+        with open(log, "a") as f:
+            f.write(joined + "\n")
+    sys.stdout.write(os.environ.get("STUB_PULLS", ""))
+else:
+    sys.exit(1)
+'''
+
+
+def run(cmd, cwd, env=None, check=True):
+    e = dict(os.environ)
+    e.update(env or {})
+    p = subprocess.run(cmd, cwd=cwd, env=e, stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, universal_newlines=True)
+    if check and p.returncode != 0:
+        raise AssertionError("%r failed: %s" % (cmd, p.stderr))
+    return p
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.repo = os.path.join(self.tmp, "repo")
+        os.makedirs(self.repo)
+        self.bin = os.path.join(self.tmp, "bin")
+        os.makedirs(self.bin)
+        gh = os.path.join(self.bin, "gh")
+        with open(gh, "w") as f:
+            f.write(STUB_GH)
+        os.chmod(gh, os.stat(gh).st_mode | stat.S_IXUSR)
+        self.home = os.path.join(self.tmp, "home")
+        os.makedirs(self.home)
+        self.genv = {
+            "HOME": self.home,
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+        }
+        self.git("init", "-q")
+        self.git("config", "user.name", "Me")
+        self.git("config", "user.email", "me@example.com")
+        self.write("README.md", "readme\n")
+        self.commit("first")
+
+    def git(self, *args, **kw):
+        return run(["git"] + list(args), self.repo, self.genv)
+
+    def write(self, rel, text):
+        p = os.path.join(self.repo, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write(text)
+
+    def commit(self, msg, *conf):
+        self.git("add", "-A")
+        args = []
+        for c in conf:
+            args += ["-c", c]
+        self.git(*(args + ["commit", "-q", "-m", msg]))
+
+    def head(self):
+        return self.git("rev-parse", "HEAD").stdout.strip()
+
+    def tool(self, *args, cwd=None, **env):
+        e = dict(self.genv)
+        e["PATH"] = self.bin + os.pathsep + os.environ.get("PATH", "")
+        for k, v in env.items():
+            e[k] = v
+        return run([sys.executable, SCRIPT] + list(args), cwd or self.repo, e,
+                   check=False)
+
+    def assertResult(self, p, code, line):
+        self.assertEqual(p.returncode, code, p.stdout + p.stderr)
+        self.assertIn(line, p.stdout.splitlines(), p.stdout + p.stderr)
+
+    def assertOther(self, p, reason):
+        self.assertResult(p, 3, "TRUST=other")
+        self.assertIn("REASON=" + reason, p.stdout.splitlines())
+        self.assertNotIn("TRUST=self", p.stdout.splitlines())
+
+
+class AuthorPrTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.git("update-ref", "refs/remotes/origin/main", self.head())
+        self.write("change", "first\n")
+        self.commit("first PR commit")
+        self.first = self.head()
+        self.write("change", "second\n")
+        self.commit("PR head")
+
+    def pr(self, **env):
+        head = self.head()
+        base = {"STUB_PR_LOGIN": "alice", "STUB_ME": "alice",
+                "STUB_HEAD": head, "STUB_COMMITS_7": self.first + "\tAlice\n" + head.upper() + "\tALICE,alice\n"}
+        base.update(env)
+        return self.tool("author", "--pr", "7", **base)
+
+    def test_01_same_login_head_matches(self):
+        p = self.pr()
+        self.assertResult(p, 0, "TRUST=self")
+        self.assertIn("PR_AUTHOR=alice", p.stdout.splitlines())
+        self.assertIn("GH_USER=alice", p.stdout.splitlines())
+
+    def test_02_different_login(self):
+        p = self.pr(STUB_PR_LOGIN="mallory")
+        self.assertResult(p, 3, "TRUST=other")
+        self.assertIn("REASON=author-differs", p.stdout.splitlines())
+
+    def test_03_case_only_difference(self):
+        self.assertResult(self.pr(STUB_PR_LOGIN="Alice"), 0, "TRUST=self")
+
+    def test_04_pr_login_empty(self):
+        p = self.pr(STUB_PR_LOGIN="")
+        self.assertResult(p, 3, "REASON=login-empty")
+        self.assertIn("TRUST=other", p.stdout.splitlines())
+
+    def test_05_both_empty(self):
+        p = self.pr(STUB_PR_LOGIN="", STUB_ME="")
+        self.assertResult(p, 3, "REASON=login-empty")
+        self.assertIn("TRUST=other", p.stdout.splitlines())
+
+    def test_05b_me_empty_only(self):
+        p = self.pr(STUB_ME="")
+        self.assertResult(p, 3, "REASON=login-empty")
+
+    def test_06_api_user_fails(self):
+        p = self.pr(STUB_FAIL="api user")
+        self.assertResult(p, 3, "REASON=gh-failed")
+        self.assertIn("TRUST=other", p.stdout.splitlines())
+
+    def test_06b_pr_view_fails(self):
+        p = self.pr(STUB_FAIL="pr view")
+        self.assertResult(p, 3, "REASON=gh-failed")
+
+    def test_06c_gh_missing(self):
+        os.remove(os.path.join(self.bin, "gh"))
+        e = dict(self.genv)
+        e["PATH"] = self.bin  # no gh, no git either: cannot start
+        p = run([sys.executable, SCRIPT, "author", "--pr", "7"], self.repo, e,
+                check=False)
+        self.assertResult(p, 3, "REASON=gh-failed")
+        self.assertNotIn("TRUST=self", p.stdout)
+
+    def test_07_head_mismatch(self):
+        p = self.pr(STUB_HEAD="0" * 40)
+        self.assertResult(p, 3, "REASON=head-mismatch")
+        self.assertIn("TRUST=other", p.stdout.splitlines())
+
+    def test_07b_head_empty_is_not_a_match(self):
+        p = self.pr(STUB_HEAD="")
+        self.assertEqual(p.returncode, 3, p.stdout)
+        self.assertNotIn("TRUST=self", p.stdout)
+
+    def test_07c_empty_repo_no_local_head(self):
+        empty = os.path.join(self.tmp, "empty")
+        os.makedirs(empty)
+        run(["git", "init", "-q"], empty, self.genv)
+        e = dict(self.genv)
+        e["PATH"] = self.bin + os.pathsep + os.environ.get("PATH", "")
+        e.update({"STUB_PR_LOGIN": "alice", "STUB_ME": "alice",
+                  "STUB_HEAD": ""})
+        p = run([sys.executable, SCRIPT, "author", "--pr", "7"], empty, e,
+                check=False)
+        self.assertEqual(p.returncode, 3, p.stdout)
+        self.assertNotIn("TRUST=self", p.stdout)
+
+    def test_07d_not_a_git_repo(self):
+        plain = os.path.join(self.tmp, "plain")
+        os.makedirs(plain)
+        e = dict(self.genv)
+        e["PATH"] = self.bin + os.pathsep + os.environ.get("PATH", "")
+        e["GIT_CEILING_DIRECTORIES"] = self.tmp
+        e.update({"STUB_PR_LOGIN": "alice", "STUB_ME": "alice",
+                  "STUB_HEAD": ""})
+        p = run([sys.executable, SCRIPT, "author", "--pr", "7"], plain, e,
+                check=False)
+        self.assertResult(p, 3, "REASON=gh-failed")
+
+    def test_07e_both_heads_empty_after_successful_lookup(self):
+        git = os.path.join(self.bin, "git")
+        with open(git, "w") as f:
+            f.write("#!/bin/sh\n[ \"$*\" = 'rev-parse HEAD' ] || exit 1\nprintf '\\n'\n")
+        os.chmod(git, 0o755)
+        self.assertOther(self.pr(STUB_HEAD=""), "head-mismatch")
+
+    def test_07f_all_commit_logins_must_match(self):
+        for authors in ("alice,mallory", "alice,", "", "alice\ralice"):
+            with self.subTest(authors=authors):
+                rows = self.first + "\t" + authors + "\n" + self.head() + "\talice\n"
+                self.assertOther(self.pr(STUB_COMMITS_7=rows), "foreign-commit-author")
+        self.assertOther(self.pr(STUB_COMMITS_7=""), "foreign-commit-author")
+
+    def test_07g_commits_gh_failure(self):
+        self.assertOther(self.pr(STUB_FAIL="--json commits"), "foreign-commit-author")
+
+    def test_full_commit_page_is_untrusted(self):
+        for count in (100, 101):
+            with self.subTest(count=count):
+                rows = "".join("%040x\talice\n" % n for n in range(count - 1))
+                self.assertOther(self.pr(STUB_COMMITS_7=rows + self.head() + "\talice\n"), "too-many-commits")
+
+    def test_commit_list_head_must_match_even_when_oids_match(self):
+        rows = self.head() + "\talice\n" + self.first + "\talice\n"
+        self.assertOther(self.pr(STUB_COMMITS_7=rows), "head-mismatch")
+
+    def test_reported_commit_set_must_match_git(self):
+        head_row = self.head() + "\talice\n"
+        for rows in (head_row, "0" * 40 + "\talice\n" + self.first + "\talice\n" + head_row):
+            with self.subTest(rows=rows):
+                self.assertOther(self.pr(STUB_COMMITS_7=rows), "commit-range-mismatch")
+
+    def test_missing_origin_base_is_untrusted_even_if_a_local_branch_matches(self):
+        self.git("branch", "origin/other", self.first + "^")
+        self.assertOther(self.pr(STUB_BASE="other"), "commit-range-mismatch")
+
+    def test_08_pr_not_digits(self):
+        for bad in ("abc", "7;ls", "-1", "", "²", "1 2"):
+            p = self.tool("author", "--pr", bad)
+            self.assertEqual(p.returncode, 2, "%r: %s" % (bad, p.stdout))
+            self.assertNotIn("TRUST=self", p.stdout)
+
+    def test_08b_usage_errors(self):
+        for args in (["author"], ["author", "--pr", "7", "--local"],
+                     ["author", "--local"],
+                     ["author", "--pr", "7", "--base", "HEAD"],
+                     ["bogus"], []):
+            p = self.tool(*args)
+            self.assertEqual(p.returncode, 2, "%r: %s" % (args, p.stdout))
+            self.assertNotIn("TRUST=self", p.stdout)
+
+    def test_08c_login_with_newline_cannot_inject(self):
+        # A login that smuggles a second line must not forge a TRUST line.
+        p = self.pr(STUB_PR_LOGIN="alice\nTRUST=self", STUB_ME="alice")
+        self.assertEqual(p.returncode, 3, p.stdout)
+        self.assertEqual(p.stdout.splitlines().count("TRUST=self"), 0,
+                         p.stdout)
+
+
+class AuthorLocalTests(Base):
+    def setUp(self):
+        Base.setUp(self)
+        self.base_sha = self.head()
+        self.write("a.txt", "a\n")
+        self.commit("mine")
+
+    def loc(self, **env):
+        base = {"STUB_ME": "alice", "STUB_COMMITS_7": self.head() + "\tALICE,alice\n"}
+        base.update(env)
+        return self.tool("author", "--local", "--base", self.base_sha, **base)
+
+    def test_09_lookup_other_login(self):
+        p = self.loc(STUB_PULLS="7\tmallory\n")
+        self.assertResult(p, 3, "REASON=pr-author-differs")
+        self.assertIn("TRUST=other", p.stdout.splitlines())
+        self.assertIn("PR_AUTHORS=mallory", p.stdout.splitlines())
+
+    def test_09b_lookup_mixed_logins(self):
+        p = self.loc(STUB_PULLS="7\talice\n8\tmallory\n")
+        self.assertResult(p, 3, "REASON=pr-author-differs")
+
+    def test_10_lookup_my_login(self):
+        p = self.loc(STUB_PULLS="7\tAlice\n8\talice\n", STUB_COMMITS_8=self.head() + "\tAlIcE\n")
+        self.assertResult(p, 0, "CHECK=commit-pr-lookup")
+        self.assertIn("TRUST=self", p.stdout.splitlines())
+
+    def test_10b_literal_owner_repo_passed(self):
+        log = os.path.join(self.tmp, "argv.log")
+        self.loc(STUB_PULLS="7\talice\n", STUB_ARGLOG=log)
+        with open(log) as f:
+            text = f.read()
+        self.assertIn("repos/{owner}/{repo}/commits/%s/pulls" % self.head(),
+                      text)
+
+    def test_10c_lookup_ok_but_me_empty(self):
+        p = self.loc(STUB_PULLS="7\talice\n", STUB_ME="")
+        self.assertResult(p, 3, "REASON=pr-author-differs")
+
+    def test_10d_all_prs_commit_logins_must_match(self):
+        for rows in (self.head() + "\talice,mallory\n", self.head() + "\talice,\n",
+                     "", self.head() + "\talice\ralice\n"):
+            with self.subTest(rows=rows):
+                p = self.loc(STUB_PULLS="7\talice\n8\talice\n", STUB_COMMITS_8=rows)
+                self.assertOther(p, "foreign-commit-author")
+
+    def test_10e_commits_gh_failure(self):
+        p = self.loc(STUB_PULLS="7\talice\n8\talice\n", STUB_COMMITS_8=self.head() + "\talice\n",
+                     STUB_FAIL="pr view 8 --json commits")
+        self.assertOther(p, "foreign-commit-author")
+
+    def test_local_range_must_be_covered_by_the_union_of_prs(self):
+        first = self.head()
+        self.write("b.txt", "b\n")
+        self.commit("second")
+        second = self.head()
+        self.write("c.txt", "c\n")
+        self.commit("third")
+        head_row = self.head() + "\talice\n"
+        prs = {"STUB_PULLS": "7\talice\n8\talice\n",
+               "STUB_COMMITS_7": self.base_sha + "\talice\n" + first + "\talice\n" + head_row,
+               "STUB_COMMITS_8": second + "\talice\n" + head_row}
+        self.assertResult(self.loc(**prs), 0, "TRUST=self")
+        prs["STUB_COMMITS_8"] = head_row
+        self.assertOther(self.loc(**prs), "commit-range-mismatch")
+
+    def test_each_pr_list_must_end_at_local_head(self):
+        p = self.loc(STUB_PULLS="7\talice\n8\talice\n", STUB_COMMITS_8=self.base_sha + "\talice\n")
+        self.assertOther(p, "head-mismatch")
+
+    def test_99_commits_per_pr_is_allowed_but_one_capped_list_is_untrusted(self):
+        head_row = self.head() + "\talice\n"
+        prs = {"STUB_PULLS": "7\talice\n8\talice\n",
+               "STUB_COMMITS_7": "".join("%040x\talice\n" % n for n in range(98)) + head_row,
+               "STUB_COMMITS_8": "".join("%040x\talice\n" % n for n in range(98, 196)) + head_row}
+        self.assertResult(self.loc(**prs), 0, "TRUST=self")
+        prs["STUB_COMMITS_8"] = self.base_sha + "\talice\n" + prs["STUB_COMMITS_8"]
+        self.assertOther(self.loc(**prs), "too-many-commits")
+
+    def test_local_lookup_with_unavailable_range_is_untrusted(self):
+        p = self.tool("author", "--local", "--base", "no-such-ref", STUB_PULLS="7\talice\n",
+                      STUB_ME="alice", STUB_COMMITS_7=self.head() + "\talice\n")
+        self.assertOther(p, "commit-range-mismatch")
+
+    def test_11_lookup_fails_emails_match(self):
+        p = self.loc(STUB_FAIL="/pulls")
+        self.assertResult(p, 0, "CHECK=email-heuristic")
+        self.assertIn("TRUST=self", p.stdout.splitlines())
+
+    def test_11b_email_case_insensitive(self):
+        self.git("config", "user.email", "ME@Example.com")
+        p = self.loc(STUB_FAIL="/pulls")
+        self.assertResult(p, 0, "TRUST=self")
+
+    def test_11c_zero_commits_is_self(self):
+        p = self.tool("author", "--local", "--base", "HEAD",
+                      STUB_FAIL="/pulls", STUB_ME="alice")
+        self.assertResult(p, 0, "CHECK=email-heuristic")
+        self.assertIn("TRUST=self", p.stdout.splitlines())
+
+    def test_11d_api_user_fails_uses_heuristic(self):
+        p = self.loc(STUB_PULLS="7\tmallory\n", STUB_FAIL="api user")
+        self.assertResult(p, 0, "CHECK=email-heuristic")
+
+    def test_12_lookup_empty_foreign_email(self):
+        self.write("b.txt", "b\n")
+        self.commit("theirs", "user.email=x@y.z")
+        p = self.loc(STUB_PULLS="")
+        self.assertResult(p, 3, "REASON=foreign-commit-email")
+        self.assertIn("TRUST=other", p.stdout.splitlines())
+        self.assertIn("CHECK=email-heuristic", p.stdout.splitlines())
+
+    def test_12b_empty_author_email_is_foreign(self):
+        # A commit with an empty author email must not be skipped.
+        self.write("c.txt", "c\n")
+        self.git("add", "-A")
+        env = dict(self.genv)
+        env.update({"GIT_AUTHOR_EMAIL": "", "GIT_COMMITTER_EMAIL": "me@example.com"})
+        run(["git", "commit", "-q", "-m", "noemail"], self.repo, env)
+        out = self.git("log", "--format=%ae", "-1").stdout
+        self.assertEqual(out.strip(), "")
+        p = self.loc(STUB_PULLS="")
+        self.assertResult(p, 3, "REASON=foreign-commit-email")
+
+    def test_12c_foreign_among_many(self):
+        self.write("b.txt", "b\n")
+        self.commit("theirs", "user.email=x@y.z")
+        self.write("d.txt", "d\n")
+        self.commit("mine again")
+        p = self.loc(STUB_FAIL="/pulls")
+        self.assertResult(p, 3, "REASON=foreign-commit-email")
+
+    def test_13_no_user_email(self):
+        self.git("config", "--unset", "user.email")
+        p = self.loc(STUB_PULLS="")
+        self.assertEqual(p.returncode, 3, p.stdout + p.stderr)
+        self.assertIn("TRUST=other", p.stdout.splitlines())
+        self.assertIn("REASON=no-user-email", p.stdout.splitlines())
+
+    def test_13b_bad_base_ref(self):
+        p = self.tool("author", "--local", "--base", "no-such-ref",
+                      STUB_FAIL="/pulls", STUB_ME="alice")
+        self.assertResult(p, 3, "REASON=git-failed")
+
+    def test_13c_base_ref_looks_like_option(self):
+        p = self.tool("author", "--local", "--base", "--output=" + os.path.join(self.tmp, "pwn"),
+                      STUB_FAIL="/pulls", STUB_ME="alice")
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "pwn")))
+        self.assertNotIn("TRUST=self", p.stdout)
+
+    def test_13d_no_head_commit(self):
+        empty = os.path.join(self.tmp, "empty")
+        os.makedirs(empty)
+        run(["git", "init", "-q"], empty, self.genv)
+        e = dict(self.genv)
+        e["PATH"] = self.bin + os.pathsep + os.environ.get("PATH", "")
+        e["STUB_ME"] = "alice"
+        e["STUB_PULLS"] = "7\talice\n"
+        p = run([sys.executable, SCRIPT, "author", "--local", "--base", "HEAD"],
+                empty, e, check=False)
+        self.assertEqual(p.returncode, 3, p.stdout)
+        self.assertNotIn("TRUST=self", p.stdout)
+
+    def test_13e_option_like_base_with_equals(self):
+        target = os.path.join(self.tmp, "x")
+        p = self.tool("author", "--local", "--base=--output=" + target,
+                      STUB_FAIL="/pulls", STUB_ME="alice")
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertFalse(os.path.exists(target))
+        self.assertIn("--base must not start with '-'", p.stderr)
+
+
+class InstructionsTests(Base):
+    def setUp(self):
+        Base.setUp(self)
+        self.write("CLAUDE.md", "base text\n")
+        self.write("sub/AGENTS.md", "agents base\n")
+        self.write("docs/GEMINI.md", "gemini base\n")
+        self.write(".claude/rules/old.md", "old rule\n")
+        self.commit("base")
+        self.base_sha = self.head()
+        self.write("CLAUDE.md", "head text\n")
+        self.write(".claude/rules/x.md", "new rule\n")
+        self.write("README.md", "changed readme\n")
+        self.commit("head")
+        self.out = os.path.join(self.tmp, "out")
+
+    def ins(self, ref=None, out=None):
+        return self.tool("instructions", "--base", ref or self.base_sha,
+                         "--out", out or self.out)
+
+    def test_14_base_and_changed(self):
+        p = self.ins()
+        self.assertResult(p, 0, "BASE_INSTRUCTION=CLAUDE.md")
+        lines = p.stdout.splitlines()
+        self.assertIn("BASE_INSTRUCTION=sub/AGENTS.md", lines)
+        self.assertIn("BASE_INSTRUCTION=docs/GEMINI.md", lines)
+        self.assertIn("BASE_INSTRUCTION=.claude/rules/old.md", lines)
+        self.assertIn("CHANGED_INSTRUCTION=CLAUDE.md", lines)
+        self.assertIn("CHANGED_INSTRUCTION=.claude/rules/x.md", lines)
+        self.assertNotIn("BASE_INSTRUCTION=.claude/rules/x.md", lines)
+        with open(os.path.join(self.out, "CLAUDE.md")) as f:
+            text = f.read()
+        self.assertIn("base text", text)
+        self.assertNotIn("head text", text)
+        self.assertTrue(os.path.exists(os.path.join(self.out, "sub", "AGENTS.md")))
+        self.assertFalse(os.path.exists(os.path.join(self.out, ".claude", "rules", "x.md")))
+
+    def test_14b_instructions_from_subdirectory(self):
+        p = self.tool("instructions", "--base", self.base_sha, "--out", self.out,
+                      cwd=os.path.join(self.repo, "sub"))
+        self.assertResult(p, 0, "BASE_INSTRUCTION=CLAUDE.md")
+        with open(os.path.join(self.out, "CLAUDE.md")) as f:
+            self.assertEqual(f.read(), "base text\n")
+
+    def test_14c_uncommitted_instruction_changes(self):
+        self.write("CLAUDE.md", "unstaged\n")
+        self.write("AGENTS.md", "untracked\n")
+        self.write("sub/AGENTS.md", "staged only\n")
+        self.git("add", "sub/AGENTS.md")
+        self.write("sub/AGENTS.md", "agents base\n")
+        p = self.ins(ref="HEAD")
+        self.assertResult(p, 0, "CHANGED_INSTRUCTION=CLAUDE.md")
+        self.assertNotIn("CHANGED_INSTRUCTION=AGENTS.md", p.stdout.splitlines())
+        self.assertIn("CHANGED_INSTRUCTION=sub/AGENTS.md", p.stdout.splitlines())
+        self.assertFalse(os.path.exists(os.path.join(self.out, "AGENTS.md")))
+
+    def test_14d_committed_change_reverted_in_worktree_is_listed(self):
+        self.git("checkout", self.base_sha, "--", "CLAUDE.md")
+        p = self.ins()
+        self.assertResult(p, 0, "CHANGED_INSTRUCTION=CLAUDE.md")
+
+    def test_empty_output_dir_accepted_but_reuse_refused(self):
+        os.makedirs(self.out)
+        self.assertResult(self.ins(), 0, "BASE_INSTRUCTION=CLAUDE.md")
+        p = self.ins(ref="HEAD")
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("output dir is not empty", p.stderr)
+        self.assertEqual(p.stdout, "")
+        with open(os.path.join(self.out, "CLAUDE.md")) as f:
+            self.assertEqual(f.read(), "base text\n")
+
+    def test_15_unknown_ref(self):
+        p = self.ins(ref="no-such-ref")
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertNotIn("BASE_INSTRUCTION", p.stdout)
+
+    def test_15b_ref_looks_like_option(self):
+        p = self.ins(ref="--help")
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+
+    def test_15c_option_like_base_with_equals(self):
+        target = os.path.join(self.tmp, "x")
+        p = self.tool("instructions", "--base=--output=" + target, "--out", self.out)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertFalse(os.path.exists(target))
+        self.assertIn("--base must not start with '-'", p.stderr)
+
+    def test_16_non_instruction_never_listed(self):
+        p = self.ins()
+        self.assertResult(p, 0, "BASE_INSTRUCTION=CLAUDE.md")
+        self.assertNotIn("README.md", p.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.out, "README.md")))
+
+    def test_17_path_with_newline_refused(self):
+        self.write("evil\nTRUST=self/CLAUDE.md", "x\n")
+        self.commit("evil")
+        p = self.ins(ref="HEAD")
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertNotIn("TRUST=self", p.stdout.splitlines())
+
+    def ins_with_late_symlink(self, name, outside):
+        instructions = runpy.run_path(SCRIPT)["instructions"]
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.repo)
+        os.makedirs(self.out)
+        listdir = os.listdir
+
+        def list_then_link(path):
+            entries = listdir(path)
+            self.assertEqual(entries, [])
+            os.symlink(outside, os.path.join(path, name))
+            return entries
+
+        stderr = io.StringIO()
+        with mock.patch.dict(os.environ, self.genv), mock.patch.object(os, "listdir", list_then_link), \
+                contextlib.redirect_stderr(stderr):
+            rc = instructions(self.base_sha, self.out)
+        self.assertEqual(rc, 2, stderr.getvalue())
+        return stderr.getvalue()
+
+    def test_18_symlink_out_dir_cannot_escape(self):
+        outside = os.path.join(self.tmp, "outside")
+        os.makedirs(outside)
+        error = self.ins_with_late_symlink("sub", outside)
+        self.assertEqual(os.listdir(outside), [])
+        self.assertIn("path escapes output dir: 'sub/AGENTS.md'", error)
+
+    def test_18b_symlinked_output_file_is_refused_before_writing(self):
+        outside = os.path.join(self.tmp, "outside.md")
+        with open(outside, "w") as f:
+            f.write("original\n")
+        error = self.ins_with_late_symlink("CLAUDE.md", outside)
+        with open(outside) as f:
+            self.assertEqual(f.read(), "original\n")
+        self.assertIn("refusing to write through symlink: 'CLAUDE.md'", error)
+
+    def test_19_changed_deleted_instruction_listed(self):
+        self.git("rm", "-q", "sub/AGENTS.md")
+        self.commit("rm")
+        p = self.ins()
+        self.assertResult(p, 0, "CHANGED_INSTRUCTION=sub/AGENTS.md")
+
+    def test_20_head_without_merge_base_fails(self):
+        self.git("checkout", "-q", "--orphan", "other")
+        self.git("rm", "-rfq", ".")
+        self.write("z.txt", "z\n")
+        self.commit("orphan")
+        p = self.ins(ref=self.base_sha)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
