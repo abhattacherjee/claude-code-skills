@@ -503,14 +503,25 @@ for name in prepare-plugin validate-plugin validate-pre-sync sync-monorepo relea
   check "$name: --help exits 0" 0 "Usage: $name\\.sh"
 done
 
-echo "release-monorepo.sh: main-only guard and --co-author (temp repo, bare remote, no network)"
+echo "release-monorepo.sh: main-only guard, release push and --co-author (local bare remote)"
+if grep -Eq '^[[:space:]]*git[[:space:]]+push[[:space:]].*[[:space:]]--tags([[:space:]]|$)' "$PUBLISH/release-monorepo.sh"; then
+  bad "release push omits --tags" "found an all-tags push"
+else
+  ok "release push omits --tags"
+fi
+if grep -Fq 'git push origin main "refs/tags/$TAG_NAME"' "$PUBLISH/release-monorepo.sh"; then
+  ok "release push names main and the release tag ref"
+else
+  bad "release push names main and the release tag ref" "expected an explicit release tag ref"
+fi
+
 # A bare remote and a clone with one plugin skill, committed and pushed on main. `gh` fails
 # (the stub on CLEAN_PATH), so the GitHub release step only warns.
 REL="$TMP/rel"
 mkdir -p "$REL"
-git init -q --bare "$REL/remote.git"
-git -C "$REL/remote.git" symbolic-ref HEAD refs/heads/main
 rel_git() { env -i PATH="$CLEAN_PATH" HOME="$TMP/home" GIT_CONFIG_NOSYSTEM=1 git -c user.name=T -c user.email=t@example.invalid -c commit.gpgsign=false -c tag.gpgsign=false "$@"; }
+rel_git init -q --bare "$REL/remote.git"
+rel_git -C "$REL/remote.git" symbolic-ref HEAD refs/heads/main
 rel_clone() {
   rm -rf "$1"
   rel_git clone -q "$REL/remote.git" "$1" 2>/dev/null
@@ -543,9 +554,21 @@ check "main behind origin/main: refuses, non-zero" nonzero "" 'behind origin/mai
   && ok "…before any commit or tag, locally or on the remote" || bad "…before any commit or tag, locally or on the remote" "local: $(rel_git -C "$REL/b" tag -l) remote: $(rel_git --git-dir="$REL/remote.git" tag -l)"
 
 rel_clone "$REL/d"
+rel_git -C "$REL/d" tag -a local-only -m "Local fixture tag"
 rel_run --co-author "Co-Authored-By: Fixture Bot <bot@example.invalid>" patch "$REL/d"
 check "on main, up to date: releases v0.0.1, exit 0" 0 'PUSHED'
 rel_git --git-dir="$REL/remote.git" tag -l | grep -qx v0.0.1 && ok "…the tag reaches the remote" || bad "…the tag reaches the remote" "$(rel_git --git-dir="$REL/remote.git" tag -l)"
+if [[ "$(rel_git -C "$REL/d" rev-parse refs/heads/main)" == "$(rel_git --git-dir="$REL/remote.git" rev-parse refs/heads/main)" ]]; then
+  ok "the release commit reaches remote main"
+else
+  bad "the release commit reaches remote main" "local and remote main differ"
+fi
+if rel_git -C "$REL/d" show-ref --verify --quiet refs/tags/local-only &&
+  ! rel_git --git-dir="$REL/remote.git" show-ref --verify --quiet refs/tags/local-only; then
+  ok "the unrelated tag stays local"
+else
+  bad "the unrelated tag stays local" "expected the tag only in the release clone"
+fi
 MSG="$(rel_git -C "$REL/d" log -1 --format=%B)"
 printf '%s' "$MSG" | grep -qx 'Co-Authored-By: Fixture Bot <bot@example.invalid>' && ok "--co-author: the release commit ends with that line" || bad "--co-author: the release commit ends with that line" "$MSG"
 
@@ -560,6 +583,7 @@ rel_git -C "$REL/f" remote set-url origin "$REL/no-such-remote.git"
 REFS_BEFORE="$(rel_git -C "$REL/f" for-each-ref)"
 rel_run --dry-run patch "$REL/f"
 check "--dry-run with an unreachable origin still previews, exit 0" 0 'Dry run complete'
+check "--dry-run previews pushing main and the release tag ref" 0 '^WOULD PUSH +origin main refs/tags/v0\.1\.1$'
 [[ "$(rel_git -C "$REL/f" for-each-ref)" == "$REFS_BEFORE" && -z "$(rel_git -C "$REL/f" status --porcelain)" ]] \
   && ok "…and writes no refs and no files" || bad "…and writes no refs and no files" "$(rel_git -C "$REL/f" for-each-ref; rel_git -C "$REL/f" status --porcelain)"
 grep -q 'Opus 4.6' "$PUBLISH/release-monorepo.sh" && bad "release-monorepo.sh hard-codes no model name" "found Opus 4.6" || ok "release-monorepo.sh hard-codes no model name"
