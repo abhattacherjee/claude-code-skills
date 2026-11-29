@@ -2,6 +2,21 @@
 
 All notable changes to the **publish** skill (was `skill-publishing`) are documented here.
 
+## [1.4.1] - 2026-11-29
+
+### Security
+
+- A sync stops when a published copy already holds a secret-like file, instead of removing it (#401).
+  - It checks all of `plugins/` and every top-level skill copy, hidden ones included, for `.env*`, `*.pem` and `*.key` names in any letter case and of any file type. Only `.git` folders are skipped.
+  - It names every file and exits 1 before anything is written, on `--dry-run` too. Remove the files and re-run.
+  - A top-level folder that is its own source (an in-repo skill) is not checked. In a plugin-only monorepo, only the `--add-plugin` destination is checked.
+  - The cache clean-up (`__pycache__`, `*.pyc`, `node_modules`) stays.
+
+### Fixed
+
+- A rebuild over a folder copied with a read-only mode (`0555`) no longer stops half-way. The copy makes the folder writable before its clean-up, the temporary build is removed even when read-only, and a failed copy puts the plugin README back (#401).
+- The `--init` secret scan prints paths the same way whatever the user's `core.quotePath` setting (#401).
+
 ## [1.4.0] - 2026-11-28
 
 ### Security
