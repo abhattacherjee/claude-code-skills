@@ -10,7 +10,7 @@ set -euo pipefail
 # to its own location, or does not quote a path, fails here.
 #
 # Nothing here touches the network, the screen, npm, Homebrew or a TTS service. The
-# scripts run with stub `brew`, `pip`, `pip3`, `npm`, `npx`, `curl` and `open` first on
+# scripts run with stub `brew`, `pip`, `pip3`, `npm`, `npx`, `curl`, `gh` and `open` first on
 # PATH. A stub only logs its call, and the run fails at the end if any call was
 # logged, so a script that starts an install or a request cannot pass.
 #
@@ -26,7 +26,7 @@ export PYTHONDONTWRITEBYTECODE=1
 
 TMP="$(cd "$(mktemp -d)" && pwd -P)"
 trap 'rm -rf "$TMP"' EXIT
-mkdir -p "$TMP/plugin copy" "$TMP/home" "$TMP/proj" "$TMP/work" "$TMP/stubs" "$TMP/nocv"
+mkdir -p "$TMP/plugin copy" "$TMP/home" "$TMP/proj" "$TMP/work" "$TMP/stubs" "$TMP/nocv" "$TMP/tmp"
 # Copy everything but tests/, so a scan of the copy does not read this file.
 for item in .claude-plugin skills agents README.md CHANGELOG.md LICENSE; do
   cp -R "$PLUGIN/$item" "$TMP/plugin copy/$item"
@@ -44,7 +44,7 @@ STUB_LOG="$TMP/stub-calls"
 : > "$STUB_LOG"
 
 # Stubs that log a call and do nothing. If a script reaches one, the final check fails.
-for name in brew pip pip3 npm npx curl open; do
+for name in brew pip pip3 npm npx curl gh open; do
   printf '#!/bin/sh\necho "%s $*" >> "$STUB_LOG"\nexit 0\n' "$name" > "$TMP/stubs/$name"
   chmod +x "$TMP/stubs/$name"
 done
@@ -129,8 +129,8 @@ skip() { SKIPPED=$((SKIPPED + 1)); printf '  SKIP  %s\n' "$1"; }
 
 # A clean environment with the stubs first on PATH.
 cenv() {
-  env -i PATH="$TMP/stubs:$PATH" HOME="$HOME_DIR" STUB_LOG="$STUB_LOG" PYTHONDONTWRITEBYTECODE=1 \
-    GIT_CONFIG_NOSYSTEM=1 "$@"
+  env -i PATH="$TMP/stubs:$PATH" HOME="$HOME_DIR" TMPDIR="$TMP/tmp" STUB_LOG="$STUB_LOG" PYTHONDONTWRITEBYTECODE=1 \
+    GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file "$@"
 }
 
 # run_in <dir> <cmd...>: run in a clean env from <dir>; sets OUT (stdout), ERR (stderr), RC.
@@ -365,6 +365,19 @@ want = ["6", "6b", "7", "7.5", "7.6"]
 pos = [heads.index(w) for w in want]
 sys.exit(0 if pos == sorted(pos) else 1)
 PYEND
+has "the verifier takes an analysis run directory as input" "$AGENTS/zoom-qa-verifier.md" 'Path to the analysis run dir'
+has "the verifier writes frames under the analysis run directory" "$AGENTS/zoom-qa-verifier.md" '<analysis-dir>/verify-frames/'
+grep -A 1 -F 'subagent_type: "demo-video:zoom-qa-verifier"' "$SKILLS/record/SKILL.md" \
+  | grep -E 'Pass .*Step 2.*-o.*run dir' >/dev/null \
+  && ok "record SKILL.md passes the Step 2 analysis directory to the verifier" \
+  || bad "record SKILL.md passes the Step 2 analysis directory to the verifier" "missing run directory instruction at the verifier launch"
+awk '
+  /^### Step 1: Record/ { exit }
+  /Before recording, tell the user that the whole screen is recorded and frames are later read by an AI model/ { notice = 1 }
+  END { exit !notice }
+' "$SKILLS/record/SKILL.md" \
+  && ok "record SKILL.md tells the agent to notify the user before Step 1" \
+  || bad "record SKILL.md tells the agent to notify the user before Step 1" "missing pre-recording notice"
 
 # ---------------------------------------------------------------------------
 echo "install-deps.sh (record)"
@@ -391,6 +404,13 @@ check "pip says yes but the imports still fail: exit 1 and names them" 1 "" 'sti
 case "$OUT" in *"All dependencies installed"*) bad "no 'All dependencies installed' when something is missing" "$OUT" ;; *) ok "no 'All dependencies installed' when something is missing" ;; esac
 
 echo "record.sh"
+awk '
+  /^[[:space:]]*ffmpeg[[:space:]]/ { capture = 1; exit }
+  /^[[:space:]]*echo .*The whole screen is recorded and frames are later read by an AI model.*>&2/ { notice = 1 }
+  END { exit !(notice && capture) }
+' "$REC/record.sh" \
+  && ok "the screen recording notice goes to stderr before ffmpeg capture" \
+  || bad "the screen recording notice goes to stderr before ffmpeg capture" "missing notice before the capture command"
 run_in "$PROJ" "$REC/record.sh" --help
 check "--help exits 0 and shows usage" 0 'USAGE:'
 case "$OUT" in
@@ -975,6 +995,11 @@ done
 for d in src/scenes public/screenshots public/audio; do
   [[ -d "$SP/$d" ]] && ok "scaffold made $d/" || bad "scaffold made $d/" "missing"
 done
+for pattern in 'node_modules/' 'out/' 'public/screenshots/' 'public/audio/' '.env*'; do
+  grep -Fxq -- "$pattern" "$SP/.gitignore" 2>/dev/null \
+    && ok "scaffold .gitignore includes $pattern" \
+    || bad "scaffold .gitignore includes $pattern" "missing pattern"
+done
 file_json_is "package.json is valid JSON, named after the directory, and does not name an old skill" "$SP/package.json" \
   'd["name"] == "my video" and "product-video-creation" not in d["description"] and "demo-video:produce" in d["description"] and "remotion" in d["dependencies"]'
 has "--aspect 16:9 sets the width in Root.tsx" "$SP/src/Root.tsx" "width={1920}"
@@ -1006,22 +1031,27 @@ mkdir -p "$TMP/npm-fail" "$TMP/npm-ok"
 printf '#!/bin/sh\necho "npm ERR! boom"\nexit 1\n' > "$TMP/npm-fail/npm"
 printf '#!/bin/sh\necho "$PWD: npm $*" >> "%s/npm-ok-log"\necho added 1 package\n' "$TMP" > "$TMP/npm-ok/npm"
 chmod +x "$TMP/npm-fail/npm" "$TMP/npm-ok/npm"
-run_in "$PROJ" env PATH="$TMP/npm-fail:$PATH" "$PRO/scaffold-project.sh" "$TMP/work/npm-fails"
+run_in "$PROJ" env PATH="$TMP/npm-fail:$TMP/stubs:$PATH" "$PRO/scaffold-project.sh" "$TMP/work/npm-fails"
 check "a failing npm install exits 1 and says so" 1 "" 'npm install failed'
 case "$ERR" in *"npm ERR! boom"*) ok "a failing npm install shows the end of the npm output on stderr" ;; *) bad "a failing npm install shows the end of the npm output on stderr" "$ERR" ;; esac
-run_in "$PROJ" env PATH="$TMP/npm-ok:$PATH" "$PRO/scaffold-project.sh" "$TMP/work/npm-works"
+mkdir -p "$TMP/work/npm-works"
+printf 'custom/' > "$TMP/work/npm-works/.gitignore"
+run_in "$PROJ" env PATH="$TMP/npm-ok:$TMP/stubs:$PATH" "$PRO/scaffold-project.sh" "$TMP/work/npm-works"
 check "a working npm install exits 0" 0 'Project scaffolded'
+grep -Fxq 'custom/' "$TMP/work/npm-works/.gitignore" && grep -Fxq 'node_modules/' "$TMP/work/npm-works/.gitignore" \
+  && ok "scaffold keeps existing .gitignore entries and adds its own" \
+  || bad "scaffold keeps existing .gitignore entries and adds its own" "missing separate ignore entries"
 [[ "$(cat "$TMP/npm-ok-log" 2>/dev/null)" == "$TMP/work/npm-works: npm install" ]] && ok "npm install ran once, inside the new project" || bad "npm install ran once, inside the new project" "log: $(cat "$TMP/npm-ok-log" 2>/dev/null)"
 # A rerun after a failed install finishes the install (the files exist from the first run).
 rm -f "$TMP/npm-ok-log"
-run_in "$PROJ" env PATH="$TMP/npm-ok:$PATH" "$PRO/scaffold-project.sh" "$TMP/work/npm-fails"
+run_in "$PROJ" env PATH="$TMP/npm-ok:$TMP/stubs:$PATH" "$PRO/scaffold-project.sh" "$TMP/work/npm-fails"
 check "a rerun after a failed npm install exits 0" 0 'already exists'
 [[ "$(cat "$TMP/npm-ok-log" 2>/dev/null)" == "$TMP/work/npm-fails: npm install" ]] && ok "a rerun after a failed npm install runs npm install in the project" || bad "a rerun after a failed npm install runs npm install in the project" "log: $(cat "$TMP/npm-ok-log" 2>/dev/null)"
 rm -f "$TMP/npm-ok-log"
-run_in "$PROJ" env PATH="$TMP/npm-ok:$PATH" "$PRO/scaffold-project.sh" "$TMP/work/npm-fails" --skip-install
+run_in "$PROJ" env PATH="$TMP/npm-ok:$TMP/stubs:$PATH" "$PRO/scaffold-project.sh" "$TMP/work/npm-fails" --skip-install
 check "a rerun with --skip-install exits 0" 0 'already exists'
 [[ ! -e "$TMP/npm-ok-log" ]] && ok "a rerun with --skip-install runs no npm install" || bad "a rerun with --skip-install runs no npm install" "log: $(cat "$TMP/npm-ok-log")"
-run_in "$PROJ" env PATH="$TMP/npm-fail:$PATH" "$PRO/scaffold-project.sh" "$TMP/work/npm-fails"
+run_in "$PROJ" env PATH="$TMP/npm-fail:$TMP/stubs:$PATH" "$PRO/scaffold-project.sh" "$TMP/work/npm-fails"
 check "a rerun whose npm install fails again exits 1" 1 "" 'npm install failed'
 run_in "$PROJ" "$PRO/scaffold-project.sh" "$TMP/work/bad-aspect" --skip-install --aspect 4:3
 check "an unknown aspect ratio exits 2 with a message" 2 "" 'Unknown aspect ratio'
@@ -1292,11 +1322,11 @@ mv "$RP/node_modules.off" "$RP/node_modules"
 
 # ---------------------------------------------------------------------------
 echo "nothing started an install or a request"
-# The stubs log each call. A script that reached brew, pip, npm, npx, curl or open ends up here.
+# The stubs log each unexpected call.
 if [[ -s "$STUB_LOG" ]]; then
-  bad "no stubbed command (brew pip npm npx curl open) was called" "$(head -3 "$STUB_LOG")"
+  bad "no unexpected installer or network command was called" "$(head -3 "$STUB_LOG")"
 else
-  ok "no stubbed command (brew pip npm npx curl open) was called"
+  ok "no unexpected installer or network command was called"
 fi
 
 echo

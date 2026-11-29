@@ -80,6 +80,8 @@ Use `TaskCreate` at the start to create these tasks. Mark each `in_progress` whe
 
 ## Step-by-Step Workflow
 
+Before recording, tell the user that the whole screen is recorded and frames are later read by an AI model.
+
 ### Step 1: Record
 
 ```bash
@@ -215,6 +217,7 @@ recording.
 They are often wrong. This verification step is mandatory.**
 
 Launch the **Zoom QA Verifier** agent with `subagent_type: "demo-video:zoom-qa-verifier"`.
+Pass the Step 2 analysis directory (`-o`, e.g., `~/Desktop/zoom-analysis`) as its run dir.
 For each zoom event in the script:
 
 1. Extract the ACTUAL video frame at that event's timestamp (at full resolution)

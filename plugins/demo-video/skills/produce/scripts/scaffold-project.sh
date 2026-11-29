@@ -178,6 +178,16 @@ ESLINT
 # Source files
 mkdir -p src/scenes public/screenshots public/audio
 
+# Keep any existing entries and start these patterns on a new line.
+[[ ! -s .gitignore ]] || printf '\n' >> .gitignore
+cat >> .gitignore <<'GITIGNORE'
+node_modules/
+out/
+public/screenshots/
+public/audio/
+.env*
+GITIGNORE
+
 # index.css with Google Fonts
 cat > src/index.css <<'CSS'
 @import "tailwindcss";
