@@ -20,12 +20,12 @@ Files: `plugins/github-board/skills/prune-branches/scripts/cleanup-branches.sh`,
 
 ## Task 2: a mid-line unclosed `<!--` hides nothing
 
-Delegate: codex — self-contained, 3 files, one pytest check; the interfaces are named below.
+Delegate: claude — first planned for codex; more `gh api markdown` probes showed GitHub ends a mid-line comment at its paragraph, which changed the design, so I wrote it.
 
 Files: `plugins/github-board/skills/plan-milestones/scripts/release-focus.py`, `plugins/github-board/skills/plan-week/scripts/weekly-focus.py`, `plugins/github-board/tests/test_release_focus.py`.
 
-- New function `strip_non_text(body)` in both files, identical source. `NON_TEXT_RE` stays as it is (`<!--.*?(?:-->|\Z)`, linear).
-- Only a `<!--` that starts after the last `-->` (`p + 4 > body.rfind("-->")`) is unclosed. Before the regex runs, each unclosed `<!--` that does not start a line (a line is `^` or after `\n`, then 0–3 spaces; a tab makes it a code block, so it counts as mid-line) is rewritten to `<!- -`, so GitHub's literal text stays visible. A line-start unclosed one is left, so the regex hides from it to the end, as GitHub does. One `rfind` plus one pass: linear.
+- New functions `strip_non_text(body)` and `_unclosed_mid_line_openers(text)`, and `PARAGRAPH_END_RE`, in both files, identical source. `NON_TEXT_RE` stays as it is (`<!--.*?(?:-->|\Z)`, linear).
+- A paragraph ends at a blank line (`\n[ \t\r]*\n`) or before a line-start `<!--`. A mid-line `<!--` is unclosed when no `-->` starts at or after `p + 4` in its paragraph (one `rfind` per paragraph). Before the regex runs, each unclosed mid-line `<!--` (not at a line start with 0–3 spaces; a tab makes a code block, so it counts as mid-line) is rewritten to `<!- -`, so GitHub's literal text stays visible. A line-start one is left, so the regex hides from it to the next `-->` or the end, as GitHub does. Linear.
 - Both call sites (`release-focus.py:123`, `weekly-focus.py:772`) call `strip_non_text`.
 - Rewrite the "Known limits" comment in both copies: mid-line now handled; a `<!--` that opens a list item (`- <!-- x`) or a block quote hides the rest on GitHub but not here.
 - Tests (first, fail on develop): the probe cases measured with `gh api markdown` on 2026-11-29 — `Text <!-- mid\nCloses #5` → {5}; `<!-- start\nCloses #5` → set(); `   <!-- indented\nCloses #5` → set(); `- item <!-- x\nCloses #5` → {5}; `\t<!-- tab\nCloses #5` → {5}; `para\n<!-- x\nCloses #5` → set(); a closed comment after an unclosed mid-line one still strips. Timing: `"x" + "<!--" * 16000` and `"x<!--\n" * 10922` each under 0.5 s; the existing `"<!--" * 16000` test goes through `strip_non_text` and still gives `" "`. The identity test also compares `inspect.getsource(strip_non_text)` across the two files.
