@@ -36,7 +36,9 @@ def run_sh(repo, command):
 
 
 # A global option that sits between `git` and its subcommand (`git -C <dir> diff ...`).
-GIT_GLOBAL = re.compile(r"\bgit((?:\s+(?:-C\s+\S+|-c\s+\S+|--[\w-]+(?:=\S+)?))+)\s+")
+# A -C or -c value may be quoted whole (`-C "a path with spaces"`).
+GIT_GLOBAL = re.compile(
+    r"""\bgit((?:\s+(?:-[Cc]\s+(?:"[^"]*"|'[^']*'|\S+)|--[\w-]+(?:=\S+)?))+)\s+""")
 # Subcommands whose plain arguments can name a branch.
 BRANCH_ARG_COMMANDS = re.compile(
     r"\b(?:git\s+(?:diff|log|show|fetch|pull|merge-base|rev-list|cherry-pick|reset|blame|worktree\s+add)"
@@ -47,6 +49,10 @@ ARG_WORD = re.compile(r"""(?:"[^"]*"|'[^']*'|<[^<>\s]*>|[^\s;&|<>"')])+""")
 SAFE_PARTS = re.compile(
     r"""["'+]|\$\{?[a-zA-Z_]\w*\}?|<[^<>\s]*>|/dev/null|@\{u\}|FETCH_HEAD|\bHEAD\b|\borigin\b"""
     r"""|refs/(?:heads|remotes)/|[~^]\d*|\.\.\.?|[:/]|^\d+$""")
+
+
+# Options whose `=value` is a path prefix, not a ref.
+PREFIX_OPTIONS = ("--src-prefix", "--dst-prefix")
 
 
 def arguments(text):
@@ -71,6 +77,11 @@ def typed_ref_in_arguments(cmd):
             if word == "--":
                 break
             if word.startswith("-"):
+                # `--opt=value`: the value can name a branch (`--branches=topic`). The two
+                # prefix options take a path prefix such as `a/`, never a ref.
+                name, _, value = word.partition("=")
+                if value and name not in PREFIX_OPTIONS and SAFE_PARTS.sub("", value):
+                    return True
                 continue
             if SAFE_PARTS.sub("", word):
                 return True
@@ -85,8 +96,8 @@ def snippets(markdown):
     found.extend(" ".join(m.group(2).split())
                  for m in re.finditer(r"(?<!`)(`+)(?!`)(.+?)\1(?!`)", markdown, re.S)
                  if len(m.group(1)) < 3)
-    # An indented code block: four spaces or a tab.
-    found.extend(line.strip() for line in markdown.splitlines() if re.match(r"(?: {4}|\t)\S", line))
+    # An indented code block: four or more spaces, or a tab.
+    found.extend(line.strip() for line in markdown.splitlines() if re.match(r"(?: {4,}|\t)\s*\S", line))
     return found
 
 
@@ -155,8 +166,11 @@ class BranchInCommand(unittest.TestCase):
                     'git diff topic', 'git log topic', 'git show topic', 'git fetch origin topic',
                     'git worktree add ../x topic', 'gh pr checkout topic',
                     'git -C ../x diff topic', 'git -c k=v log topic', 'git -C ../x branch --list topic',
-                    'git diff HEAD topic', 'git log -n 3 topic -- <path>'):
-            for md in ("`%s`" % cmd, "~~~sh\n%s\n~~~" % cmd, "Run:\n\n    %s\n" % cmd):
+                    'git diff HEAD topic', 'git log -n 3 topic -- <path>',
+                    'git -C "../my repo" diff topic', "git -C '../my repo' log topic",
+                    'git log --branches=topic', 'git log --remotes=x', 'git log --glob=refs/heads/x'):
+            for md in ("`%s`" % cmd, "~~~sh\n%s\n~~~" % cmd, "Run:\n\n    %s\n" % cmd,
+                       "Run:\n\n     %s\n" % cmd, "Run:\n\n\t%s\n" % cmd):
                 self.assertIn(cmd, list(unsafe_commands(md)), md)
 
     def test_guard_allows_the_safe_forms(self):

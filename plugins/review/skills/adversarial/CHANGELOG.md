@@ -17,7 +17,7 @@ All notable changes to the **adversarial** skill (was `adversarial-review`) are 
 - `gemini-review.sh` redacts Gemini's stderr and the validator's output before printing them, and caps them at 2,000 characters.
 - The secret scan knows GitLab, npm, Hugging Face, PyPI and SendGrid tokens. The placeholder words `test`, `sample`, `mock`, `fake`, `stub` and `dummy` now count only as whole words.
 - Install hints are pinned: `npm install -g @google/gemini-cli@0.46.0` and `npm install -g @openai/codex@0.155.1`.
-- `FILES_FILE` escapes a path that holds a backslash, so a path with a real newline and a path with a backslash then `n` no longer print the same line. `detect-mode.sh` builds the file list after the 4,000-line cap, so an oversized diff without `--force` exits 2 before the parser runs.
+- `detect-mode.sh` builds the file list after the 4,000-line cap, so an oversized diff without `--force` exits 2 before the parser runs.
 
 ## [1.6.1] - 2026-11-28
 

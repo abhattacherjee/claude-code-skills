@@ -470,12 +470,10 @@ class ListFilesTests(Base):
         self.assertEqual(res.returncode, 0, res.stderr)
         return res.stdout
 
-    def test_a_newline_path_and_a_backslash_n_path_list_as_different_lines(self):
-        # git quotes both: "x\\nz" is a real newline, "x\\\\nz" is a backslash then n.
-        text = (diff_header("x\\nz") + diff_header("x\\\\nz"))
-        lines = self.list_files("esc.diff", text).splitlines()
-        self.assertEqual(lines, ["x\\nz", "x\\\\nz"])
-        self.assertEqual(len(set(lines)), 2)
+    def test_a_printable_path_with_a_backslash_is_listed_as_written(self):
+        # The header quotes the backslash as two; the list holds the real path so a reader can open it.
+        text = diff_header("dir\\\\file.txt")
+        self.assertEqual(self.list_files("bs.diff", text), "dir\\file.txt\n")
 
     def test_a_removed_and_an_added_line_that_look_like_headers_are_not_paths(self):
         # The removed line "-- a/evil" shows as "--- a/evil" next to the added "++ b/evil"

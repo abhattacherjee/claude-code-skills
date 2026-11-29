@@ -311,6 +311,33 @@ class SecretGateTests(unittest.TestCase):
         self.assertIn("assembled", res.stderr)
         self.assertEqual(h.calls(), [])
 
+    def test_the_scans_own_output_is_redacted_at_every_diagnostic_site(self):
+        # Each site prints the secret scan's output through diagnostic(). The scan never prints a
+        # value itself, so each case replaces the scan call with a fixed output that holds a key.
+        input_scan = 'SCAN_OUT="$(python3 "$SCRIPT_DIR/secret_scan.py" "${SCAN_INPUTS[@]}" 2>&1)" || SCAN_RC=$?'
+        assembled_scan = ('scan_out="$(python3 "$SCRIPT_DIR/secret_scan.py" --unescape-at '
+                          '"$COMBINED_INPUT_FILE" 2>&1)" || scan_rc=$?')
+        cases = (
+            ("input scan, hits", input_scan, 'SCAN_OUT="hit key=%s"; SCAN_RC=4', 4, "SECRET_SUSPECTED"),
+            ("input scan, failure", input_scan, 'SCAN_OUT="boom %s"; SCAN_RC=2', 1, "could not check the inputs"),
+            ("assembled scan, hits", assembled_scan, 'scan_out="hit key=%s"; scan_rc=4', 4, "assembled Gemini input"),
+            ("assembled scan, failure", assembled_scan, 'scan_out="boom %s"; scan_rc=2', 1,
+             "could not check the assembled input"),
+        )
+        for where, old, new, code, marker in cases:
+            with self.subTest(where=where):
+                h = GeminiHarness(self, [FOUND])
+                script = patched_copy(self, h, [(old, new % FAKE_AWS)])
+                res = h.run("--diff", h.diff, "--mode", "find", script=script)
+                self.assertEqual(res.returncode, code, res.stderr)
+                self.assertIn(marker, res.stderr)
+                if "failure" in where:
+                    self.assertIn("[REDACTED:aws-key-id]", res.stderr)
+                else:
+                    self.assertIn("hit key=[REDACTED:aws-key-id]", res.stderr)
+                self.assertNotIn(FAKE_AWS, res.stderr)
+                self.assertEqual(h.calls(), [])
+
     def test_a_secret_in_the_diff_stops_before_gemini_runs(self):
         h = GeminiHarness(self, [FOUND])
         h.put("change.diff", DIFF + "+key = '%s'\n" % FAKE_AWS)
@@ -725,20 +752,23 @@ class RunnerFailureTests(unittest.TestCase):
                 self.assertIn("[REDACTED:aws-key-id]", message)
                 self.assertTrue(message.endswith("… (truncated)"))
                 self.assertEqual(len(message), 2000)
-            with self.subTest(reason=reason, where="straddles the cap"):
-                # The key starts 10 characters before the 2000-character cap. A diagnostic that
-                # cuts the text first would leave a 10-character piece of the key that no pattern
-                # matches; redacting first masks it whole.
-                h = GeminiHarness(self, [])
-                lead = prefix + "x" * (1990 - len(prefix))
-                h.env.update(GEMINI_STUB_EXIT="1", GEMINI_STUB_STDERR=lead + FAKE_AWS + " x" * 2000)
-                res = h.run("--diff", h.diff, "--mode", "find")
-                self.assertEqual(res.returncode, 3, res.stderr)
-                message = res.stderr.split(reason + ": ")[1].rstrip()
-                self.assertTrue(message.endswith("… (truncated)"))
-                self.assertEqual(len(message), 2000)
-                for n in range(0, len(FAKE_AWS) - 8):
-                    self.assertNotIn(FAKE_AWS[n:n + 9], res.stderr)
+            # The key starts at 1976 (crosses 1987, where the capped text ends) or at 1990 (crosses
+            # 2000). A space before it keeps the key's word boundary. A diagnostic that cuts the raw
+            # text first, at 1987 or at 2000, leaves a piece of 9 or more characters of the key that
+            # no pattern matches; redacting first masks it whole.
+            for start in (1976, 1990):
+                with self.subTest(reason=reason, where="straddles the cap", start=start):
+                    h = GeminiHarness(self, [])
+                    lead = prefix + "x" * (start - 1 - len(prefix)) + " "
+                    self.assertEqual(len(lead), start)
+                    h.env.update(GEMINI_STUB_EXIT="1", GEMINI_STUB_STDERR=lead + FAKE_AWS + " x" * 2000)
+                    res = h.run("--diff", h.diff, "--mode", "find")
+                    self.assertEqual(res.returncode, 3, res.stderr)
+                    message = res.stderr.split(reason + ": ")[1].rstrip()
+                    self.assertTrue(message.endswith("… (truncated)"))
+                    self.assertEqual(len(message), 2000)
+                    for n in range(0, len(FAKE_AWS) - 8):
+                        self.assertNotIn(FAKE_AWS[n:n + 9], res.stderr)
 
     def test_redaction_helper_failure_prints_only_fixed_diagnostic(self):
         h = GeminiHarness(self, [])

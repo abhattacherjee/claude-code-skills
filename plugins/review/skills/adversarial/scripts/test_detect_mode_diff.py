@@ -119,12 +119,27 @@ class DeterministicDiffTests(unittest.TestCase):
         wrapper.write_text('#!/bin/sh\ncase " $* " in\n  *" diff "*" --name-only"*" -z "*) exit 1 ;;\nesac\n'
                            'exec %s "$@"\n' % shlex.quote(real_git))
         wrapper.chmod(0o755)
+        # detect-mode.sh makes its temp files from a fixed /tmp template, so TMPDIR cannot
+        # redirect them. A mktemp wrapper logs each path instead.
+        mktemp_log = self.dir / "mktemp.log"
+        mktemp = self.bin / "mktemp"
+        mktemp.write_text('#!/bin/sh\nout="$(%s "$@")" || exit $?\nprintf \'%%s\\n\' "$out" >> %s\n'
+                          'printf \'%%s\\n\' "$out"\n' % (shlex.quote(shutil.which("mktemp")),
+                                                         shlex.quote(str(mktemp_log))))
+        mktemp.chmod(0o755)
         res = subprocess.run(["bash", str(DETECT), "--base", "main"], cwd=str(repo), env=self.env(),
                              capture_output=True, text=True, timeout=60)
         self.assertEqual(res.returncode, 1, res.stderr)
         self.assertIn("Could not verify the untracked paths in the diff", res.stderr)
         self.assertNotIn("DIFF_FILE=", res.stdout)
         self.assertNotIn("FILES_FILE=", res.stdout)
+        # The temp diff and file-list files are removed on the failure path.
+        made = mktemp_log.read_text().split()
+        diff_and_files = [m for m in made if "adversarial-review-diff" in m or "adversarial-review-files" in m]
+        self.assertEqual(len(diff_and_files), 2, made)
+        for leftover in diff_and_files:
+            self.addCleanup(lambda path=leftover: os.path.exists(path) and os.unlink(path))
+            self.assertFalse(os.path.exists(leftover), leftover)
 
     def oversized_repo(self):
         repo = self.hostile_repo()

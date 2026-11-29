@@ -1880,10 +1880,36 @@ class TrustGateDocTests(unittest.TestCase):
 
 
 class InstallHintsArePinnedTests(unittest.TestCase):
-    """Every global npm install hint under plugins/review names an exact version."""
+    """Every global npm install hint under plugins/review names an exact version for every
+    package on the command."""
 
-    INSTALL = re.compile(r"npm (?:i|install) -g\s+(\S+)")
-    PINNED = re.compile(r"^@?[^@\s]+@\d+\.\d+\.\d+")
+    NPM = "npm"  # fixtures below join this to the rest, so no literal install line sits in this file
+    INSTALL = re.compile(r"\bnpm\s+(?:i|install)\b")
+    # One argument: a quoted string that opens like a package name, or a run of plain text.
+    ARG = re.compile(r"""\s+(?:"(?=[@\w])([^"\n]*)"|'(?=[@\w])([^'\n]*)'|([^\s`'"#;&|)]+))""")
+    # An exact version: name@X.Y.Z with an optional -pre suffix, and nothing after it.
+    PINNED = re.compile(r"^@?[^@\s]+@\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$")
+
+    @classmethod
+    def commands(cls, text):
+        """Each global install in `text`, as its list of package arguments."""
+        found = []
+        for m in cls.INSTALL.finditer(text):
+            line = text[m.end():].split("\n", 1)[0]
+            args, pos = [], 0
+            while True:
+                am = cls.ARG.match(line, pos)
+                if not am:
+                    break
+                args.append(next(g for g in am.groups() if g is not None))
+                pos = am.end()
+            if any(a in ("-g", "--global") for a in args):
+                found.append([a for a in args if not a.startswith("-")])
+        return found
+
+    @classmethod
+    def unpinned(cls, text):
+        return [pkg for pkgs in cls.commands(text) for pkg in pkgs if not cls.PINNED.match(pkg)]
 
     def hints(self):
         found = []
@@ -1892,22 +1918,42 @@ class InstallHintsArePinnedTests(unittest.TestCase):
                     or path.suffix not in (".md", ".sh", ".py", ".json", ".toml")):
                 continue
             text = path.read_text(encoding="utf-8", errors="replace")
-            for m in self.INSTALL.finditer(text):
-                found.append((path, m.group(1).strip("`'\"")))
+            found.extend((path, pkgs) for pkgs in self.commands(text))
         return found
 
     def test_the_walk_finds_install_lines(self):
         self.assertGreaterEqual(len(self.hints()), 1)
 
     def test_every_global_npm_install_names_a_version(self):
-        for path, pkg in self.hints():
-            self.assertRegex(pkg, self.PINNED, "%s: unpinned install of %s" % (path, pkg))
+        for path, pkgs in self.hints():
+            self.assertGreaterEqual(len(pkgs), 1, "%s: an install with no package" % path)
+            for pkg in pkgs:
+                self.assertRegex(pkg, self.PINNED, "%s: unpinned install of %s" % (path, pkg))
 
-    def test_the_pattern_flags_an_unpinned_hint(self):
-        line = "npm" + " i -g @google/gemini-cli"
-        m = self.INSTALL.search(line)
-        self.assertIsNotNone(m)
-        self.assertIsNone(self.PINNED.match(m.group(1)))
+    def cmd(self, rest):
+        return self.NPM + " " + rest
+
+    def test_the_pattern_passes_the_pinned_forms(self):
+        for rest in ("install -g @google/gemini-cli@0.46.0", "i -g @google/gemini-cli@0.46.0`; add",
+                     "i --global pkg@1.2.3", "install pkg@1.2.3 -g", "install -g a@1.0.0 b@2.0.0-alpha.1",
+                     "install -g '@google/gemini-cli@0.46.0'", 'install -g @openai/codex@0.155.1", out',
+                     "install -g @google/gemini-cli@0.46.0   # alt: brew install gemini-cli",
+                     "install -g @google/gemini-cli@0.46.0 \" \"$OUT\"", "install left-pad"):
+            with self.subTest(rest=rest):
+                self.assertEqual(self.unpinned(self.cmd(rest)), [])
+
+    def test_the_pattern_flags_each_unpinned_form(self):
+        for rest in ("i -g @google/gemini-cli", "install -g @google/gemini-cli", "i --global @google/gemini-cli",
+                     "install --global @google/gemini-cli", "install @google/gemini-cli --global",
+                     "install @google/gemini-cli -g", "install -g a@1.0.0 b",
+                     "install -g a b@1.0.0", "install --global a@1.0.0 b@^2.0.0",
+                     "install -g '@google/gemini-cli@0.46.0 - 0.47.0'",
+                     'install -g "@google/gemini-cli@0.46.0 - 0.47.0"',
+                     "install -g pkg@^1.2.3", "install -g pkg@~1.2.3", "install -g pkg@>=1.2.3",
+                     "install -g pkg@1.x", "install -g pkg@*", "install -g pkg@latest", "install -g pkg@",
+                     "install -g pkg@1.2.3.4", "install -g pkg@1.2.3-"):
+            with self.subTest(rest=rest):
+                self.assertNotEqual(self.unpinned(self.cmd(rest)), [])
 
 
 if __name__ == "__main__":
