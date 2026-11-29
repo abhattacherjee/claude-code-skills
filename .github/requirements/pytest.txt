@@ -1,5 +1,5 @@
 # pytest for the CI test jobs, pinned with hashes (#374).
-# Install with: python -m pip install --only-binary :all: --require-hashes -r .github/requirements/pytest.txt
+# Install with: python -m pip install --only-binary=:all: --require-hashes -r .github/requirements/pytest.txt
 # These are the versions CI resolved on Python 3.9 before the pin. pytest 9 needs Python 3.10,
 # so keep pytest on 8.x while CI runs 3.9. To update: take each wheel's sha256 from
 # https://pypi.org/pypi/<package>/<version>/json (the py3-none-any wheel).
