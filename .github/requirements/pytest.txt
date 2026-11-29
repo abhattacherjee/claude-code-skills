@@ -3,8 +3,9 @@
 # These are the versions CI resolved on Python 3.9 before the pin. pytest 9 needs Python 3.10,
 # so keep pytest on 8.x while CI runs 3.9. To update: take each wheel's sha256 from
 # https://pypi.org/pypi/<package>/<version>/json (the py3-none-any wheel).
-pytest==8.4.2 \
-    --hash=sha256:872f880de3fc3a5bdc88a11b39c9710c3497a547cfa9320bc3c5e62fbf272e79
+pytest==9.0.3 \
+    --hash=sha256:2c5efc453d45394fdd706ade797c0a81091eccd1d6e4bccfcd476e2b8e0ab5d9 \
+    --hash=sha256:b86ada508af81d19edeb213c681b1d48246c1a91d304c6c81a427674c17eb91c
 iniconfig==2.1.0 \
     --hash=sha256:9deba5723312380e77435581c6bf4935c94cbfab9b1ed33ef8d238ea168eb760
 packaging==26.3 \
