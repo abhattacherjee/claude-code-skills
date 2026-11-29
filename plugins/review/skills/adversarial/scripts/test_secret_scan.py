@@ -355,6 +355,15 @@ class LinearTimeTests(unittest.TestCase):
                 except subprocess.TimeoutExpired:
                     self.fail("%s: scanning a 2 MB line took over %d s" % (name, self.LIMIT))
 
+    def test_encoded_callbacks_scan_a_2_mb_line(self):
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import audit_record as a; "
+                "unit = sys.argv[2]; line = unit * (int(sys.argv[3]) // len(unit)); "
+                "a.redact(line)")
+        for unit in ("q1Z", "a", "m/", "q1Z_", "Xy+8/"):
+            with self.subTest(unit=unit):
+                subprocess.run([sys.executable, "-c", code, str(HERE), unit, str(self.SIZE)],
+                               check=True, timeout=self.LIMIT)
+
     def test_the_env_rule_still_needs_a_secret_word_in_the_name(self):
         import secret_scan
         names = [n for _, n in secret_scan.find_secrets("+DB_" + "PASS" + "WORD=s3cr3tP4ssw0rd\n")]

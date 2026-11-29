@@ -366,9 +366,9 @@ Exit 2 means `report.json` could not be read, did not make a valid record, or `-
 
 Add `--pr "<PR>"` in PR mode. Add `--no-post` when the user asked for it. Relay `sink.sh`'s `pr-audit:` line to the user.
 
-Model text is posted as written under your GitHub account, so @mentions and #refs in it will notify people and link issues.
+On a PR you did not write, Claude's findings are posted. Adversary findings get details only if they survived review and Claude confirmed them. Other adversary findings get a summary row saying their text was withheld. Replies show the adversary's verdict or recheck result and withhold its text. The same rules apply to fork PRs and when authorship cannot be verified. Posted @mentions notify nobody. Long encoded runs are masked.
 
-- Exit 0: posted. In pr mode, each finding with a path has a thread on the PR. The opposing model's verdict is a reply in it. Refuted findings' threads are resolved. One summary review lists every finding; it is split into numbered parts if very long. Findings without a path, or that GitHub rejected twice, appear only in the summary.
+- Exit 0: posted. In pr mode, each eligible finding with a path gets a thread if GitHub accepts the anchor. The opposing model's verdict is a reply in it. Refuted findings' threads are resolved. One summary review lists every finding and is split into numbered parts if very long. Findings without a path, or that GitHub rejected twice, appear only in the summary.
 - Exit 4: the report was delivered, but the audit trail is incomplete or went to the local file. See the `pr-audit:` lines and tell the user. Rerunning Step 5 with the same record posts only what is missing and updates the summary. When a line says `hit GitHub's rate limit`, rerun later, not at once.
 
 - Exit 1 or 2: `sink.sh` itself failed. Show the error.

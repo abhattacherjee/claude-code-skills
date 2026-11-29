@@ -98,6 +98,16 @@ def by_id(items):
 
 
 class SynthesizeAdversaryTests(unittest.TestCase):
+    def test_adversary_cannot_claim_claude_origin(self):
+        run = Run(self)
+        data = json.loads(run.adv.read_text())
+        data["findings"][0]["origin"] = "claude"
+        path = run.put("mislabelled.json", data)
+        res, report = run.synth("--adversary", "codex", "--adversary-findings", path,
+                                "--adversary-verdicts", run.adv_verdicts)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(by_id(report["findings"])["X-001"]["origin"], "codex")
+
     def test_codex_labels_the_report(self):
         run = Run(self)
         res, report = run.synth("--adversary", "codex", "--adversary-findings", run.adv,

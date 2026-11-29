@@ -6,6 +6,7 @@ so every function can be tested directly.
 """
 import re
 from collections import Counter
+from heapq import merge
 
 SCHEMA = "audit-round/v1"
 # GitHub rejects comment and review bodies over 65536 characters. 60000 leaves
@@ -109,6 +110,8 @@ def validate(rec):
             problems.append(f"{where}.severity must be one of {sorted(SEVERITIES)}")
         if f.get("status") not in STATUSES:
             problems.append(f"{where}.status must be one of {sorted(STATUSES)}")
+        if "claude_confirmed" in f and not isinstance(f["claude_confirmed"], bool):
+            problems.append(f"{where}.claude_confirmed must be a boolean")
         for key in ("title", "category", "rationale"):
             if not isinstance(f.get(key), str):
                 problems.append(f"{where}.{key} must be a string")
@@ -173,15 +176,58 @@ SECRET_PATTERNS = [
 ]
 TRUNC_NOTE = "\n\n… truncated ({n} chars); full record in the run dir"
 
+# These heuristics apply to audit text only. Chunked or other encodings and
+# paraphrase can still pass. Withholding unconfirmed adversary text is the defence.
+BASE64_RUN = re.compile(r"[A-Za-z0-9+/]{48,}={0,2}")
+URLSAFE_RUN = re.compile(r"[A-Za-z0-9_-]{48,}")
+HEX_RUN = re.compile(r"[A-Fa-f0-9]{41,}")
 
-def redact(text):
-    """Replace known secret formats with [REDACTED:<type>]. Returns (text, counts)."""
+
+def _mixed(run):
+    return re.search("[A-Z]", run) and re.search("[a-z]", run) and re.search("[0-9]", run)
+
+
+def _base64_candidate(run):
+    if "/" not in run:
+        return _mixed(run)
+    return any(len(part) >= 32 and _mixed(part) for part in run.rstrip("=").split("/"))
+
+
+def _redact_known(text):
     counts = Counter()
     for name, rx in SECRET_PATTERNS:
         text, n = rx.subn(f"[REDACTED:{name}]", text)
         if n:
             counts[name] += n
     return text, counts
+
+
+def redact(text):
+    """Mask secrets and long encoded runs in audit text. Returns (text, counts)."""
+    text, counts = _redact_known(text)
+    # Scan the original runs in each alphabet. Replacing an alphanumeric
+    # prefix first could leave the rest of a longer URL-safe token exposed.
+    spans = merge((m.span() for m in BASE64_RUN.finditer(text) if _base64_candidate(m[0])),
+                  (m.span() for m in URLSAFE_RUN.finditer(text) if _mixed(m[0])),
+                  (m.span() for m in HEX_RUN.finditer(text)))
+    pieces, end = [], 0
+    for start, stop in spans:
+        if start >= end:
+            pieces.extend((text[end:start], "[REDACTED:encoded]"))
+            counts["encoded"] += 1
+        end = max(end, stop)
+    pieces.append(text[end:])
+    return "".join(pieces), counts
+
+
+def neutralize_mentions(text):
+    # Apply inside code too. A partial Markdown parser could disagree with GitHub.
+    return re.sub(r"@(?=[A-Za-z0-9])", "@\u200b", text)
+
+
+def posted_text(text):
+    body, counts = redact(text)
+    return neutralize_mentions(body), counts
 
 
 def truncate(text, limit=MAX_BODY):
@@ -197,13 +243,31 @@ def truncate(text, limit=MAX_BODY):
 
 def finalize(content, mark):
     """Redact, truncate to leave room for the marker, then append the marker."""
-    body, counts = redact(content)
+    body, counts = posted_text(content)
     body = truncate(body, MAX_BODY - len(mark) - 1)
     return body + "\n" + mark, counts
 
 
 def _sha7(sha):
     return sha[:7]
+
+
+def claude_confirmed(f):
+    return (f.get("origin") != "claude" and f.get("status") == "survivor"
+            and (f.get("claude_confirmed") is True or any(
+                e.get("by") == "claude" and e.get("kind") == "verdict" and e.get("verdict") == "confirm"
+                for e in f.get("events", []))))
+
+
+def postable_finding(f, self_authored):
+    """Return the public copy, or None when only the finding's summary row is public."""
+    if self_authored:
+        return f
+    if f.get("origin") != "claude" and not claude_confirmed(f):
+        return None
+    placeholder = "(adversary text not posted on a PR you did not write)"
+    return dict(f, events=[e if e.get("by") == "claude" else dict(e, text=placeholder)
+                           for e in f["events"]])
 
 
 def opener_content(rec, f):
@@ -272,6 +336,7 @@ NO_ROOM_NOTE = "Details for findings with no thread were too long to include; th
 def summary_bodies(rec, rows, redacted, failures, details="", limit=MAX_BODY):
     prev_txt = _prev_suffix(rec)
     title = f"**{rec['skill']} · {rec['phase']} · Round {rec['round']}"
+    title, _ = posted_text(title)
     tail = f"** · adversary: {rec['adversary']} · reviewed `{_sha7(rec['head_sha'])}`{prev_txt}"
     counts = Counter(r["outcome"] for r in rows)
     parts = [f"{sum(1 for r in rows if r['new'])} new"] + [f"{n} {k}" for k, n in sorted(counts.items())]
@@ -281,12 +346,18 @@ def summary_bodies(rec, rows, redacted, failures, details="", limit=MAX_BODY):
     for r in rows:
         note = r['note'] or 'unknown'
         note, _ = redact(note)
-        if r["thread"]:
-            link = f"[thread]({r['thread']})" + (f" ({_cell(note)})" if r["note"] else "")
+        status = r["outcome"]
+        if status == "withheld":
+            status = "withheld: not confirmed by Claude"
+            link = "—"
+        elif r["thread"]:
+            # A GitHub repository name can itself look like an encoded run.
+            url, _ = _redact_known(r["thread"])
+            link = f"[thread]({url})" + (f" ({_cell(note)})" if r["note"] else "")
         else:
             link = f"no thread: {_cell(note)}"
-        lines.append(f"| {_cell(r['id'])} | {_cell(r['severity'])} | {_cell(r['origin'])} | "
-                     f"{_cell(r['outcome'])} | {link} |")
+        row = f"| {_cell(r['id'])} | {_cell(r['severity'])} | {_cell(r['origin'])} | {_cell(status)} | {link} |"
+        lines.append(neutralize_mentions(row))
     footer = f"Redacted: {redacted} · Posting failures: {failures}"
     fixed = len(title) + len(tail) + len(count_line) + len(table_head) + len(footer) + 200
     budget = limit - fixed
@@ -305,12 +376,13 @@ def summary_bodies(rec, rows, redacted, failures, details="", limit=MAX_BODY):
         body = "\n".join([title + numbered + tail, count_line, "", table_head, *chunk, "", footer])
         mark = summary_marker(rec["run_id"], rec["round"], i)
         if i == n and details:
+            details, _ = posted_text(details)
             room = limit - len(body) - len(mark) - 4
             if room > 200:
-                body += "\n\n" + truncate(details, room)
+                closing = "\n</details>" if details.endswith("\n</details>") else ""
+                body += "\n\n" + truncate(details.removesuffix(closing), room - len(closing)) + closing
             elif room > len(NO_ROOM_NOTE) + 4:
                 body += "\n\n" + NO_ROOM_NOTE
-        body, _ = redact(body)
         bodies.append(body + "\n" + mark)
     return bodies
 
@@ -329,7 +401,7 @@ def no_thread_details(rec, findings):
             parts.append(_quote(event_content(rec, e)))
         parts.append("")
     parts.append("</details>")
-    return redact("\n".join(parts))
+    return posted_text("\n".join(parts))
 
 
 def trailing_line(body):

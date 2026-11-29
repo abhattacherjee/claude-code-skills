@@ -41,6 +41,10 @@ if args[:2] == ["pr", "view"]:
         sys.exit(1)
 elif args[:2] == ["api", "user"]:
     sys.stdout.write(os.environ.get("STUB_ME", "") + "\n")
+elif args == ["api", "repos/octo/demo/pulls/7"]:
+    sys.stdout.write(os.environ["STUB_PR_JSON"])
+elif args == ["api", "repos/octo/demo/pulls/7/commits?per_page=100"]:
+    sys.stdout.write(os.environ["STUB_COMMIT_LIST"])
 elif args and args[0] == "api" and "/pulls" in joined:
     if args[-2:] != ["--jq", ".[] | [.number, .user.login] | @tsv"]:
         sys.exit(1)
@@ -144,6 +148,94 @@ class Base(unittest.TestCase):
                         ["", "alice"], ["alice\ralice"]):
             with self.subTest(authors=authors):
                 self.assertOther(run_with_authors(authors), "foreign-commit-author")
+
+
+class PostTrustTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.pull = {"user": {"login": "Alice"}, "head": {"repo": {"full_name": "Octo/demo"}},
+                     "base": {"repo": {"full_name": "octo/Demo"}}}
+        self.commit_row = {"author": {"login": "ALICE"}, "committer": {"login": "alice"}}
+        self.commits = [self.commit_row]
+
+    def post(self, **env):
+        params = dict(STUB_ME="alice", STUB_PR_JSON=json.dumps(self.pull),
+                      STUB_COMMIT_LIST=json.dumps(self.commits))
+        params.update(env)
+        return self.tool("post", "--repo", "octo/demo", "--pr", "7", **params)
+
+    def test_self_on_same_repo_regardless_of_checkout(self):
+        self.assertResult(self.post(), 0, "TRUST=self")
+
+    def test_web_flow_committer_is_accepted(self):
+        self.commit_row["committer"]["login"] = "web-flow"
+        self.assertResult(self.post(), 0, "TRUST=self")
+        self.commit_row["committer"]["login"] = "Web-Flow"
+        self.assertOther(self.post(), "foreign-committer")
+
+    def test_fork_head_with_own_commit_identities(self):
+        self.pull["head"]["repo"]["full_name"] = "contributor/demo"
+        self.assertOther(self.post(), "fork-head")
+
+    def test_deleted_head_repo_with_own_commit_identities(self):
+        self.pull["head"]["repo"] = None
+        self.assertOther(self.post(), "fork-head")
+
+    def test_other_pr_author(self):
+        self.pull["user"]["login"] = "bob"
+        self.assertOther(self.post(), "author-differs")
+
+    def test_other_commit_author(self):
+        self.commits.append(dict(self.commit_row, author={"login": "bob"}))
+        self.assertOther(self.post(), "foreign-commit-author")
+
+    def test_null_commit_author(self):
+        self.commit_row["author"] = None
+        self.assertOther(self.post(), "foreign-commit-author")
+
+    def test_other_committer(self):
+        self.commit_row["committer"]["login"] = "bob"
+        self.assertOther(self.post(), "foreign-committer")
+
+    def test_null_committer(self):
+        self.commit_row["committer"] = None
+        self.assertOther(self.post(), "foreign-committer")
+
+    def test_gh_failure(self):
+        for command in ("api user", "pulls/7", "commits?per_page=100"):
+            with self.subTest(command=command):
+                self.assertOther(self.post(STUB_FAIL=command), "gh-failed")
+
+    def test_full_page_cannot_prove_completeness(self):
+        self.commits *= 99
+        self.assertResult(self.post(), 0, "TRUST=self")
+        self.commits.append(self.commit_row)
+        self.assertOther(self.post(), "too-many-commits")
+
+    def test_invalid_json_or_shape_fails_closed(self):
+        for key, samples in (("STUB_PR_JSON", ("{", "[]", "{}", json.dumps(dict(self.pull, x=float("nan"))))),
+                             ("STUB_COMMIT_LIST", ("{", "{}", "[]", "[null]", "[{}]",
+                                                   json.dumps([dict(self.commit_row, x=float("inf"))])))):
+            for sample in samples:
+                with self.subTest(key=key, sample=sample):
+                    self.assertOther(self.post(**{key: sample}), "gh-failed")
+
+    def test_empty_or_multiline_login_is_other(self):
+        for login in ("", " ", "alice\n", "\nalice", "alice\nTRUST=self"):
+            with self.subTest(login=login):
+                self.assertOther(self.post(STUB_ME=login), "gh-failed")
+
+    def test_environment_cannot_force_self(self):
+        self.pull["user"]["login"] = "bob"
+        self.assertOther(self.post(PR_TRUST="self"), "author-differs")
+
+    def test_post_requires_number_and_owner_name(self):
+        for args in ([], ["--pr", "7"], ["--repo", "octo/demo"],
+                     ["--pr", "+7", "--repo", "octo/demo"],
+                     ["--pr", "7", "--repo", "octo/demo/extra"],
+                     ["--pr", "7", "--repo", "octo/a?b"]):
+            with self.subTest(args=args):
+                self.assertEqual(self.tool("post", *args).returncode, 2)
 
 
 class AuthorPrTests(Base):
