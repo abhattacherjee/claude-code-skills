@@ -1,0 +1,8 @@
+# Files that run on a maintainer's machine or in CI (#365).
+# A PR that changes them asks the owner for review. Today this asks only: the
+# rulesets need 0 approvals and do not require code-owner review, so it blocks
+# nothing. See "Reviewing a contributor's pull request" in CONTRIBUTING.md.
+/.claude/ @abhattacherjee
+/.codex/ @abhattacherjee
+/scripts/ @abhattacherjee
+/.github/ @abhattacherjee

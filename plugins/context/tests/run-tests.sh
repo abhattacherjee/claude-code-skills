@@ -20,6 +20,7 @@ export PYTHONDONTWRITEBYTECODE=1
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+umask 022
 mkdir -p "$TMP/plugin copy" "$TMP/home" "$TMP/proj"
 cp -R "$PLUGIN/skills" "$TMP/plugin copy/skills"
 cp -R "$PLUGIN/agents" "$TMP/plugin copy/agents"
@@ -42,7 +43,7 @@ run_in() {
   local dir="$1"
   shift
   RC=0
-  OUT="$(cd "$dir" && env -i PATH="$PATH" HOME="$HOME_DIR" "$@" 2>"$TMP/err")" || RC=$?
+  OUT="$(cd "$dir" && env -i PATH="$PATH" HOME="$HOME_DIR" TMPDIR="$TMP" "$@" 2>"$TMP/err")" || RC=$?
   ERR="$(cat "$TMP/err")"
 }
 
@@ -102,7 +103,7 @@ check "search: validate-skill.sh passes on its own skill" 0 'Result: PASS'
 
 echo "manage-manifest.sh (shield)"
 OUTDIR="$TMP/cs run"
-# The command as shield/SKILL.md writes it, with <OUTPUT_DIR> filled in (here a path with a space).
+# Use a path with a space for the explicit output directory.
 run_in "$PROJ" "$SHIELD/manage-manifest.sh" create --task "Analyze designs" --output-dir "$OUTDIR" --batch-size 2 \
   "url:https://example.com/a,label=Page A" \
   "figma:fileKey=abc,nodeId=1:2,label=Hero" \
@@ -114,13 +115,236 @@ M="$OUTDIR/manifest.json"
 OUT="$(cat "$M" 2>/dev/null || true)"
 json_is "manifest has the task and three pending sources, figma coordinates parsed" 'd["task"] == "Analyze designs" and len(d["sources"]) == 3 and all(s["status"] == "pending" for s in d["sources"]) and d["sources"][1]["extra"] == {"fileKey": "abc", "nodeId": "1:2"}'
 MM="$SHIELD/manage-manifest.sh"
+
+dir_mode() {
+  if [[ "$(uname -s)" == Darwin ]]; then
+    stat -f %Lp "$1"
+  else
+    stat -c %a "$1"
+  fi
+}
+[[ "$(dir_mode "$OUTDIR")" == 700 ]] && ok "new explicit output directory has mode 700" || bad "new explicit output directory has mode 700" "$OUTDIR"
+run_in "$PROJ" "$MM" create --task "Default directory" "file:a"
+check "create prints the generated manifest path" 0 '^Manifest created: .*/cs-[^/]+/manifest\.json$'
+run_in "$PROJ" TMPDIR="$TMP/" "$MM" create --task "Trailing slash" "file:a"
+printed_path="$(printf '%s\n' "$OUT" | sed -n 's/^Manifest created: //p')"
+if [[ "$printed_path" == "$TMP/cs-"*/manifest.json && "$printed_path" != *//* ]]; then
+  ok "a TMPDIR ending in / gives no // in the path"
+else
+  bad "a TMPDIR ending in / gives no // in the path" "$printed_path"
+fi
+run_in "$PROJ" "$MM" create --task "Default directory" "file:a"
+generated_manifest="$(printf '%s\n' "$OUT" | sed -n 's/^Manifest created: //p')"
+if [[ "$generated_manifest" == "$TMP"/cs-*/manifest.json && -f "$generated_manifest" && "$(dir_mode "${generated_manifest%/*}")" == 700 ]]; then
+  ok "generated manifest is in a private directory under TMPDIR"
+  ln "$generated_manifest" "$TMP/first.json"
+  run_in "$PROJ" "$MM" create --task "Replacement" --output-dir "${generated_manifest%/*}" "file:b"
+  check "create replaces an existing manifest" 0 '^Manifest created:'
+  [[ "$(jq -r .task "$generated_manifest")" == Replacement && "$(jq -r .task "$TMP/first.json")" == 'Default directory' ]] &&
+    ok "create publishes a new file" || bad "create publishes a new file" "unexpected manifest contents"
+else
+  bad "generated manifest is in a private directory under TMPDIR" "$generated_manifest"
+fi
+
+mkdir "$TMP/link target" "$TMP/manifest link"
+ln -s "$TMP/link target" "$TMP/dir link"
+for link in "$TMP/dir link" "$TMP/dir link/" "$TMP/dir link/."; do
+  run_in "$PROJ" "$MM" create --task "Directory link" --output-dir "$link" "file:a"
+  check "create refuses the directory symlink $link" 1
+done
+printf 'original\n' > "$TMP/original"
+ln -s "$TMP/original" "$TMP/manifest link/manifest.json"
+run_in "$PROJ" "$MM" create --task "Manifest link" --output-dir "$TMP/manifest link" "file:a"
+check "create refuses a symlinked manifest.json" 1
+[[ "$(cat "$TMP/original")" == original ]] && ok "create preserves the link target" || bad "create preserves the link target" "target changed"
+run_in "$PROJ" "$MM" create --task "Regular file" --output-dir "$TMP/original" "file:a"
+check "create refuses a regular file as the output directory" 1
+ln -s "$M" "$TMP/linked.json"
+run_in "$PROJ" "$MM" status --manifest "$TMP/linked.json"
+check "status refuses a manifest symlink" 1
+
+for size in abc 0 08; do
+  cs_before="$(find "$TMP" -maxdepth 1 -name 'cs-*' | wc -l | tr -d ' ')"
+  run_in "$PROJ" "$MM" create --task "Batch size" --output-dir "$TMP/invalid size" --batch-size "$size" "file:a"
+  check "create refuses batch size '$size'" 1 "" "^ERROR: --batch-size must be an integer >= 1, got '$size'$"
+  [[ ! -e "$TMP/invalid size" ]] && ok "create with batch size '$size' does not make the --output-dir" || bad "create with batch size '$size' does not make the --output-dir" "$TMP/invalid size exists"
+  run_in "$PROJ" "$MM" create --task "Batch size" --batch-size "$size" "file:a"
+  cs_after="$(find "$TMP" -maxdepth 1 -name 'cs-*' | wc -l | tr -d ' ')"
+  [[ "$cs_before" == "$cs_after" ]] && ok "create with batch size '$size' makes no cs-* directory" || bad "create with batch size '$size' makes no cs-* directory" "before $cs_before, after $cs_after"
+done
+run_in "$PROJ" "$MM" create --task "Batch size" "file:a" --batch-size
+check "create reports a missing batch size" 1 "" "^ERROR: --batch-size must be an integer >= 1, got ''$"
+
+# Each manifest field should produce exactly its own validation message.
+check_manifest_uint() {
+  local field="$1" value="$2" min="$3" command="$4" invalid="$TMP/invalid.json"
+  shift 4
+  jq --arg field "$field" --arg value "$value" '.[$field] = $value' "$M" > "$invalid"
+  run_in "$PROJ" "$MM" "$command" --manifest "$invalid" "$@"
+  check "$command refuses invalid $field" 1 "" "^ERROR: $field must be an integer >= $min,"
+  if [[ "$ERR" == "ERROR: $field must be an integer >= $min, got '$value'" ]]; then
+    ok "$command reports only the rejected $field value"
+  else
+    bad "$command reports only the rejected $field value" "$ERR"
+  fi
+}
+invalid_uint='BASH_VERSINFO[$(echo INJECTED >&2; echo 0)]'
+check_manifest_uint batchSize "$invalid_uint" 1 status
+check_manifest_uint batchSize "$invalid_uint" 1 next-batch
+check_manifest_uint batchSize "$invalid_uint" 1 next-batch --batch-size 2
+check_manifest_uint currentBatch "$invalid_uint" 0 status
+check_manifest_uint iteration "$invalid_uint" 1 status
+check_manifest_uint currentBatch -1 0 status
+check_manifest_uint iteration 0 1 status
+check_manifest_uint batchSize $'3\n' 1 status
+jq '.batchSize = 0' "$M" > "$TMP/zero.json"
+for command in status next-batch; do
+  run_in "$PROJ" "$MM" "$command" --manifest "$TMP/zero.json"
+  check "$command refuses batchSize zero" 1 "" "^ERROR: batchSize must be an integer >= 1, got '0'$"
+done
+# --batch-size on next-batch uses the same check as create (>= 1).
+run_in "$PROJ" "$MM" next-batch --manifest "$M" --batch-size 0
+check "next-batch --batch-size 0 is refused" 1 "" "^ERROR: --batch-size must be an integer >= 1, got '0'$"
+# A missing option value reaches the script's own check, not a raw 'unbound variable'.
+run_in "$PROJ" "$MM" next-batch --manifest "$M" --batch-size
+check "next-batch --batch-size with no value gives the script's message" 1 "" "^ERROR: --batch-size must be an integer >= 1"
+run_in "$PROJ" "$MM" status --manifest
+check "status --manifest with no value gives the script's message" 1 "" "^ERROR: --manifest is required"
+run_in "$PROJ" "$MM" create --task
+check "create --task with no value gives the script's message" 1 "" "^ERROR: --task is required"
+
+# Manifest numeric fields: each bad value gets the field's own message.
+manifest_field_case() {
+  local label="$1" want="$2" file="$TMP/field.json"
+  run_in "$PROJ" "$MM" status --manifest "$file"
+  check "status refuses $label" 1 "" "^ERROR: batchSize must be an integer >= 1, got $want"
+}
+jq '.batchSize = null' "$M" > "$TMP/field.json"
+manifest_field_case "batchSize null" "'null'\$"
+jq 'del(.batchSize)' "$M" > "$TMP/field.json"
+manifest_field_case "batchSize missing" "'null'\$"
+jq '.batchSize = 3.5' "$M" > "$TMP/field.json"
+manifest_field_case "batchSize 3.5" "'3.5'\$"
+# JSON number spellings such as 1e3 or 3.0 are left out: whether jq accepts them depends on how that jq version prints them.
+jq '.batchSize = ""' "$M" > "$TMP/field.json"
+manifest_field_case "batchSize empty string" "''\$"
+jq '.batchSize = 10000000000' "$M" > "$TMP/field.json"
+manifest_field_case "batchSize with too many digits" "'10000000000'\$"
+for bs in " 3" "3 " "+3" "0x10"; do
+  want_bs="${bs//+/[+]}"
+  run_in "$PROJ" "$MM" create --task "Spelling" --output-dir "$TMP/spelling" --batch-size "$bs" "file:a"
+  check "create refuses --batch-size '$bs'" 1 "" "^ERROR: --batch-size must be an integer >= 1, got '$want_bs'\$"
+done
+for bs in 1e3 1234567890; do
+  run_in "$PROJ" "$MM" create --task "Spelling" --batch-size "$bs" "file:a"
+  check "create refuses --batch-size '$bs'" 1 "" "^ERROR: --batch-size must be an integer >= 1, got '$bs'\$"
+done
+run_in "$PROJ" "$MM" create --task "Negative" --batch-size -1 "file:a"
+check "create --batch-size -1 is refused" 1 "" "^ERROR: --batch-size must be an integer >= 1, got '-1'$"
+
+# Every command refuses a symlinked --manifest and leaves the target alone.
+ln -sf "$M" "$TMP/sym.json"
+link_before="$(cksum < "$M")"
+run_in "$PROJ" "$MM" next-batch --manifest "$TMP/sym.json"
+check "next-batch refuses a symlinked manifest" 1 "" "^ERROR: Manifest is a symlink"
+run_in "$PROJ" "$MM" mark-done --manifest "$TMP/sym.json" --index 0 --summary x
+check "mark-done refuses a symlinked manifest" 1 "" "^ERROR: Manifest is a symlink"
+run_in "$PROJ" "$MM" mark-failed --manifest "$TMP/sym.json" --index 0 --reason x
+check "mark-failed refuses a symlinked manifest" 1 "" "^ERROR: Manifest is a symlink"
+run_in "$PROJ" "$MM" reset --manifest "$TMP/sym.json"
+check "reset refuses a symlinked manifest" 1 "" "^ERROR: Manifest is a symlink"
+run_in "$PROJ" "$MM" summaries --manifest "$TMP/sym.json"
+check "summaries refuses a symlinked manifest" 1 "" "^ERROR: Manifest is a symlink"
+[[ "$(cksum < "$M")" == "$link_before" ]] && ok "the symlink target is unchanged" || bad "the symlink target is unchanged" "target changed"
+
+# An existing output directory must be owned by the caller and not writable by others.
+if [[ "$(id -u)" == 0 ]]; then
+  ok "create refuses a directory owned by another user: skipped: running as root"
+else
+  run_in "$PROJ" "$MM" create --task "Not mine" --output-dir /usr "file:a"
+  check "create refuses /usr (owned by root)" 1 "" 'not owned by the current user'
+fi
+mkdir "$TMP/manifest dir"
+mkdir "$TMP/manifest dir/manifest.json"
+run_in "$PROJ" "$MM" create --task "Dir manifest" --output-dir "$TMP/manifest dir" "file:a"
+check "create refuses a manifest.json that is a directory" 1 "" 'Manifest is a directory'
+mkdir "$TMP/mode775" "$TMP/mode757" "$TMP/mode755"
+chmod 775 "$TMP/mode775"
+chmod 757 "$TMP/mode757"
+chmod 755 "$TMP/mode755"
+run_in "$PROJ" "$MM" create --task "Group writable" --output-dir "$TMP/mode775" "file:a"
+check "create refuses a group-writable output directory" 1 "" 'Output directory is writable by other users'
+run_in "$PROJ" "$MM" create --task "Other writable" --output-dir "$TMP/mode757" "file:a"
+check "create refuses an other-writable output directory" 1 "" 'Output directory is writable by other users'
+run_in "$PROJ" "$MM" create --task "Fine" --output-dir "$TMP/mode755" "file:a"
+check "create accepts a 755 output directory" 0 '^Manifest created:'
+
+# Output directory names that find would read as an option or expression.
+mkdir "$TMP/probe"
+mkdir "$TMP/probe/!" "$TMP/probe/-x" "$TMP/probe/ok!"
+chmod 777 "$TMP/probe/!" "$TMP/probe/-x"
+chmod 755 "$TMP/probe/ok!"
+run_in "$TMP/probe" "$MM" create --task "Bang" --output-dir '!' "file:a"
+check "create refuses a 777 output directory named !" 1 "" "^ERROR: Output directory is writable by other users: !\$"
+chmod 755 "$TMP/probe/!"
+run_in "$TMP/probe" "$MM" create --task "Bang fixed" --output-dir '!' "file:a"
+check "create accepts the ! directory after chmod 755" 0 '^Manifest created:'
+[[ -f "$TMP/probe/!/manifest.json" ]] && ok "! directory got manifest.json" || bad "! directory got manifest.json"
+run_in "$TMP/probe" "$MM" create --task "Dash" --output-dir -x "file:a"
+check "create refuses a 777 output directory named -x" 1 "" "^ERROR: Output directory is writable by other users: -x\$"
+run_in "$TMP/probe" "$MM" create --task "Fine bang" --output-dir 'ok!' "file:a"
+check "create accepts a 755 output directory named ok!" 0 '^Manifest created:'
+# find fails: create must refuse and write nothing.
+mkdir -m 700 "$TMP/findfail" "$TMP/fakebin"
+printf '#!/bin/sh\nexit 1\n' > "$TMP/fakebin/find"
+chmod +x "$TMP/fakebin/find"
+SAVED_PATH="$PATH"
+PATH="$TMP/fakebin:$PATH"
+run_in "$PROJ" "$MM" create --task "Find fails" --output-dir "$TMP/findfail" "file:a"
+PATH="$SAVED_PATH"
+check "create refuses when the permission probe fails" 1 "" "Cannot check the permissions of the output directory"
+[[ ! -e "$TMP/findfail/manifest.json" ]] && ok "no manifest written when the probe fails" || bad "no manifest written when the probe fails"
+
+mkdir "$TMP/probe/!!"
+chmod 755 "$TMP/probe/!!"
+run_in "$TMP/probe" "$MM" create --task "Fine bang" --output-dir '!!' "file:a"
+check "create accepts a 755 output directory named !!" 0 '^Manifest created:'
+
+# Two default runs get different directories.
+run_in "$PROJ" "$MM" create --task "One" "file:a"
+first_dir="$(printf '%s\n' "$OUT" | sed -n 's/^  Output:  //p')"
+run_in "$PROJ" "$MM" create --task "Two" "file:a"
+second_dir="$(printf '%s\n' "$OUT" | sed -n 's/^  Output:  //p')"
+[[ -n "$first_dir" && -n "$second_dir" && "$first_dir" != "$second_dir" ]] && ok "two default creates print different directories" || bad "two default creates print different directories" "$first_dir vs $second_dir"
+
+# A manifest given as a bare file name (the run directory is the cwd), and a directory name ending in a newline.
+mkdir "$TMP/bare"
+run_in "$PROJ" "$MM" create --task "Bare" --output-dir "$TMP/bare" "file:a"
+run_in "$TMP/bare" "$MM" mark-done --manifest manifest.json --index 0 --summary "bare ok"
+check "mark-done works on a bare manifest.json from its own directory" 0 'Marked done: \[0\]'
+[[ "$(jq -r '.sources[0].status' "$TMP/bare/manifest.json")" == done ]] && ok "bare mark-done sets sources[0].status to done" || bad "bare mark-done sets sources[0].status to done" "$(jq -c '.sources[0]' "$TMP/bare/manifest.json")"
+[[ "$(jq -r '.sources[0].summary' "$TMP/bare/manifest.json")" == "bare ok" ]] && ok "bare mark-done stores the summary" || bad "bare mark-done stores the summary" "$(jq -c '.sources[0]' "$TMP/bare/manifest.json")"
+nl_dir="$TMP/nl"$'\n'
+run_in "$PROJ" "$MM" create --task "Newline" --output-dir "$nl_dir" "file:a"
+check "create works in a directory whose name ends in a newline" 0 '^Manifest created:'
+[[ -f "$nl_dir/manifest.json" ]] && ok "manifest is written inside the newline-named directory" || bad "manifest is written inside the newline-named directory" "missing"
+
+# An invalid source leaves no directory behind.
+cs_before="$(find "$TMP" -maxdepth 1 -name 'cs-*' | wc -l | tr -d ' ')"
+run_in "$PROJ" "$MM" create --task x "ftp:bad"
+check "create with a bad source type exits 1" 1 "" "Unknown source type 'ftp'"
+cs_after="$(find "$TMP" -maxdepth 1 -name 'cs-*' | wc -l | tr -d ' ')"
+[[ "$cs_before" == "$cs_after" ]] && ok "a bad source leaves no new cs-* directory" || bad "a bad source leaves no new cs-* directory" "before $cs_before, after $cs_after"
+run_in "$PROJ" "$MM" create --task x --output-dir "$TMP/bad-source-dir" "ftp:bad"
+[[ ! -e "$TMP/bad-source-dir" ]] && ok "a bad source leaves no --output-dir" || bad "a bad source leaves no --output-dir" "exists"
+
 run_in "$PROJ" "$MM" status --manifest "$M"
 check "status: nothing done yet" 0 'Progress:   0/3 done \(3 pending, 0 failed\)'
 check "status says IN PROGRESS" 0 'STATUS: IN PROGRESS — 3 items remaining'
 run_in "$PROJ" "$MM" next-batch --manifest "$M"
 json_is "next-batch returns the first 2 pending sources" 'len(d) == 2 and d[0]["label"] == "Page A" and d[1]["label"] == "Hero"'
 json_is "next-batch adds the manifest task to every item (the distiller reads it)" 'all(i["task"] == "Analyze designs" for i in d)'
-run_in "$PROJ" "$MM" mark-done --manifest "$M" --index 0 --summary "page A is blue"
+run_in "$PROJ" TMPDIR="$TMP/missing" "$MM" mark-done --manifest "$M" --index 0 --summary "page A is blue"
 check "mark-done exits 0" 0 'Marked done: \[0\] Page A'
 run_in "$PROJ" "$MM" status --manifest "$M"
 check "status after the first mark-done counts 1 done" 0 'Progress:   1/3 done \(2 pending'
@@ -139,7 +363,7 @@ for badidx in 5 -1 abc 1.5 08 09 010 00 99999999999999999999; do
   [[ "$(cksum < "$M")" == "$before" ]] && ok "mark-done --index '$badidx' leaves manifest.json byte-identical" || bad "mark-done --index '$badidx' leaves manifest.json byte-identical" "manifest changed"
 done
 run_in "$PROJ" "$MM" next-batch --manifest "$M" --batch-size 08
-check "next-batch --batch-size 08 exits non-zero with a message" nonzero "" '--batch-size must be a non-negative integer'
+check "next-batch --batch-size 08 exits non-zero with a message" nonzero "" "--batch-size must be an integer >= 1, got '08'"
 run_in "$PROJ" "$MM" mark-done --manifest "$M" --index "" --summary "x"
 check "mark-done --index '' exits non-zero with a message" nonzero "" '--index is required'
 run_in "$PROJ" "$MM" mark-failed --manifest "$M" --index 3 --reason "x"
@@ -151,7 +375,7 @@ check "mark-failed without --reason exits non-zero with a message" nonzero "" '-
 [[ "$(cksum < "$M")" == "$before" ]] && ok "mark-failed with a bad index or no reason leaves manifest.json byte-identical" || bad "mark-failed with a bad index or no reason leaves manifest.json byte-identical" "manifest changed"
 
 # The failure path: a 404 or login wall is recorded as failed, not stored as a summary.
-run_in "$PROJ" "$MM" mark-failed --manifest "$M" --index 1 --reason "404 not found"
+run_in "$PROJ" TMPDIR="$TMP/missing" "$MM" mark-failed --manifest "$M" --index 1 --reason "404 not found"
 check "mark-failed exits 0" 0 'Marked failed: \[1\] Hero'
 OUT="$(cat "$M")"
 json_is "mark-failed stores status failed and the reason, and no summary" 'd["sources"][1]["status"] == "failed" and d["sources"][1]["reason"] == "404 not found" and d["sources"][1]["summary"] is None'
@@ -174,7 +398,7 @@ run_in "$PROJ" "$MM" summaries --manifest "$M"
 check "summaries lists a done source with its summary" 0 '## \[0\] Page A \(url\)'
 check "summaries includes the third summary" 0 'spec says X'
 run_in "$PROJ" "$MM" mark-failed --manifest "$M" --index 0 --reason "gone"
-run_in "$PROJ" "$MM" reset --manifest "$M"
+run_in "$PROJ" TMPDIR="$TMP/missing" "$MM" reset --manifest "$M"
 check "reset exits 0" 0 'Reset all items to pending'
 OUT="$(cat "$M")"
 json_is "reset clears every summary and failure reason" 'all(s["summary"] is None and s["status"] == "pending" and "reason" not in s for s in d["sources"])'
@@ -203,6 +427,16 @@ kw_hits="$(grep -nE -- "--arg(json)? ($jq_kw) |[{,] *($jq_kw) *:" "$SHIELD/manag
 echo "visualize.sh (shield)"
 # The scenes shield/SKILL.md calls, with NO_COLOR so the output is plain text.
 VIZ="$SHIELD/visualize.sh"
+for flag in count batch done total iteration remaining; do
+  run_in "$PROJ" "$VIZ" manifest "--$flag" x
+  check "visualizer refuses non-integer --$flag" 1 "" "^ERROR: --$flag must be a non-negative integer, got 'x'$"
+done
+for value in '' 08 1000000000; do
+  run_in "$PROJ" "$VIZ" manifest --count "$value"
+  check "visualizer refuses count '$value'" 1 "" "^ERROR: --count must be a non-negative integer, got '$value'$"
+done
+run_in "$PROJ" "$VIZ" manifest --count 0
+check "manifest scene accepts count zero" 0 '0 items'
 run_in "$PROJ" env NO_COLOR=1 "$VIZ" manifest --task "Analyze designs" --count 8
 check "manifest scene exits 0" 0 'Sources: 8 items'
 run_in "$PROJ" env NO_COLOR=1 "$VIZ" dispatch --batch 1 --labels "Home,Search"
