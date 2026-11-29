@@ -78,13 +78,13 @@ This repo ships its own Claude Code and Codex hooks. `.claude/settings.json` and
 Review a PR from outside your main checkout:
 
 ```bash
-# Run from your main checkout, on develop. Nothing from the PR runs.
+# Run from your main checkout. Nothing from the PR runs.
 scripts/review-untrusted-pr.sh <PR-number>
 ```
 
 The script:
 
-1. refuses to run unless its own copy and `scripts/check-hook-pins.py` match `origin/develop`;
+1. refuses to run unless its own copy and `scripts/check-hook-pins.py` are tracked, unmodified and byte-identical to `origin/develop` (the branch you are on doesn't matter);
 2. fetches the PR head into `refs/untrusted/pr-<N>`, without checking it out;
 3. lists the files the PR changes under `.claude/`, `.codex/`, `scripts/`, `.github/` and other agent config;
 4. checks the PR's hook files against `develop`'s pins in `scripts/hook-pins.json`, reading them from git objects. It exits 1 when they differ;
@@ -97,7 +97,7 @@ In that worktree:
 - Don't run anything from the PR: no `scripts/`, tests, `commit-preflight.sh`, `make` or `npm`, and no `git commit`. Git hooks in `.git/hooks` are shared by every worktree.
 - Read the diff from your main checkout instead: `git diff origin/develop...refs/untrusted/pr-<N>`.
 
-Clean up with `git worktree remove --force <dir>` and `git update-ref -d refs/untrusted/pr-<N>`.
+To clean up, run the `Clean up:` line the script prints. It removes the worktree, deletes `refs/untrusted/pr-<N>` and removes the empty temporary directory.
 
 ### Hook pins
 
@@ -109,11 +109,11 @@ python3 scripts/check-hook-pins.py --upstream    # and each vendored file matche
 python3 scripts/check-hook-pins.py --update --upstream   # after a hook sync: rewrite the hashes and versions
 ```
 
-`--upstream` reads the local repo-hardener plugin cache. It prints `not verified` for a version that isn't cached. A new file under `.claude/hooks/` or `.codex/`, or a new `.claude/settings.local.json` or `.mcp.json`, fails the check until it has a pin.
+`--upstream` reads the local repo-hardener plugin cache. It prints `not verified` for a version that isn't cached. A new file under `.claude/hooks/` or `.codex/`, or a new `.claude/settings.local.json` or `.mcp.json`, fails the check until it has a pin. Names are compared ignoring case and Unicode normalization, as macOS and Windows checkouts do, so `.claude/SETTINGS.LOCAL.JSON` counts as `.claude/settings.local.json`.
 
 ### What CI and CODEOWNERS enforce
 
-- The `hook-pins` CI job fails when a pinned file doesn't match the PR's own pins. When a PR changes a pinned file, the pins file, the checker or the workflow, CI stays green. It adds a warning and a step-summary list instead. CI runs the PR's own workflow file, so a PR can change or remove this job. Treat the job as a signal, and treat the review script as the gate.
+- The `hook-pins` CI job fails when a pinned file doesn't match the PR's own pins. When a PR changes a pinned file, the pins file, the checker, the review script, `.github/CODEOWNERS` or the workflows, CI stays green. It adds a warning and a step-summary list instead. CI runs the PR's own workflow file, so a PR can change or remove this job. Treat the job as a signal, and treat the review script as the gate.
 - A fleet-sync PR from repo-hardener doesn't update `scripts/hook-pins.json`, so its `hook-pins` job fails. Run `check-hook-pins.py --update --upstream` on that branch and push the result.
 - `.github/CODEOWNERS` names the owner of `.claude/`, `.codex/`, `scripts/` and `.github/`, so GitHub asks for their review. The `develop` and `main` rulesets need 0 approvals and don't require code-owner review, so CODEOWNERS blocks no merge today.
 

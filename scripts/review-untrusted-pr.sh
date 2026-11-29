@@ -28,7 +28,12 @@ while (( $# )); do
   case "$1" in
     --remote|--base)
       [[ ${2-} =~ ^[A-Za-z0-9._/-]+$ && $2 != -* && $2 != *..* ]] || die "invalid $1 name"
-      if [[ $1 == --remote ]]; then remote=$2; else base=$2; fi
+      if [[ $1 == --remote ]]; then
+        remote=$2
+      else
+        [[ $2 != /* && $2 != *//* && $2 != *.lock ]] || die 'invalid --base name'
+        base=$2
+      fi
       shift 2 ;;
     --dir)
       [[ ${2-} == /* ]] || die '--dir requires an absolute path'
@@ -143,13 +148,23 @@ fetch_ref "refs/pull/$pr/head" "$pr_ref"
 sha=$(repo_git rev-parse --verify --end-of-options "$pr_ref^{commit}")
 range=$base_sha...$sha
 printf 'PR #%s head %s\nAgent and CI files this PR changes:\n' "$pr" "$sha"
-listing=$(repo_git diff --no-renames --no-ext-diff --no-textconv --ignore-submodules=none --name-only -z --end-of-options "$range" -- \
-  .claude .codex scripts .github .mcp.json CLAUDE.md AGENTS.md .gitattributes .gitmodules |
+listing=$(repo_git diff --no-renames --no-ext-diff --no-textconv --ignore-submodules=none --name-only -z --end-of-options "$range" -- |
   python3 -I -c '
 import sys
+import unicodedata
+
+directories = (".claude", ".codex", "scripts", ".github")
+exact = {*directories, ".mcp.json", "claude.md", "agents.md", ".gitattributes", ".gitmodules"}
+prefixes = tuple(d + "/" for d in directories)
+
+def selected(path):
+    name = unicodedata.normalize("NFC", path.decode("utf-8", "surrogateescape")).casefold()
+    return name in exact or name.startswith(prefixes)
+
 paths = sys.stdin.buffer.read().split(b"\0")
 if paths.pop():
     sys.exit("incomplete Git path listing")
+paths = [p for p in paths if selected(p)]
 if not paths:
     print("  none")
 for path in paths:

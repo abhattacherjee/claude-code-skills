@@ -28,7 +28,15 @@ assert_ok() {
 
 commit() {
   git add -A
+  commit_index "$1"
+}
+
+commit_index() {
   git -c user.email=t@example.com -c user.name=t -c commit.gpgsign=false commit -qm "$1"
+}
+
+track_blob() {
+  git -c core.ignorecase=false -c core.precomposeunicode=false update-index --add --cacheinfo 100644 "$1" "$2"
 }
 
 fixture() {
@@ -48,7 +56,7 @@ files = [
 ]
 for pin in files:
     pin["sha256"] = hashlib.sha256(Path(pin["path"]).read_bytes()).hexdigest()
-doc = {"version": 1, "watch": [".claude/hooks/", ".claude/settings.json"], "files": files}
+doc = {"version": 1, "watch": [".claude/hooks/", ".claude/settings.json", ".claude/settings.local.json"], "files": files}
 Path(manifest).write_text(json.dumps(doc, indent=2) + "\n")
 PY
   commit base
@@ -179,6 +187,50 @@ run --changed-from "$base"
 expect 1 'changed pin outside watch list' "changed: $outside"
 
 fixture
+accent=$'.claude/hooks/caf\xc3\xa9.py'
+decomposed=$'.claude/hooks/cafe\xcc\x81.py'
+cp "$hook" .claude/hooks/h.py
+cp "$hook" "$accent"
+python3 - "$pins" "$accent" <<'PY'
+import json, sys
+from pathlib import Path
+manifest = Path(sys.argv[1])
+doc = json.loads(manifest.read_bytes())
+for path in (".claude/hooks/h.py", sys.argv[2]):
+    doc["files"].append(dict(doc["files"][0], path=path))
+manifest.write_text(json.dumps(doc))
+PY
+blob=$(git rev-parse "HEAD:$hook")
+git add -- "$pins"
+track_blob "$blob" .claude/hooks/h.py
+track_blob "$blob" "$accent"
+commit_index 'case and normalization pins'
+base=$(git rev-parse HEAD)
+settings=.claude/SETTINGS.LOCAL.JSON
+cp "$hook" "$settings"
+track_blob "$blob" "$settings"
+commit_index 'case variant of exact watch'
+run --pins-rev "$base" --rev HEAD
+only 1 'case variant of exact watch alone in PR' "FAIL $settings: unpinned"
+for path in .claude/Hooks/x.py .claude/hooks/H.py "$decomposed" scripts/LOCAL.sh; do
+  track_blob "$blob" "$path"
+done
+assert_variants() {
+  expect 1 "$1 exact watch" "FAIL $settings: unpinned"
+  expect 1 "$1 directory watch" 'FAIL .claude/Hooks/x.py: unpinned'
+  expect 1 "$1 case variant" 'FAIL .claude/hooks/H.py: case or Unicode variant of pinned .claude/hooks/h.py'
+  expect 1 "$1 normalization variant" "FAIL $decomposed: case or Unicode variant of pinned $accent"
+  expect 1 "$1 pin outside watch" "FAIL scripts/LOCAL.sh: case or Unicode variant of pinned $outside"
+  expect 1 "$1 changed case-variant addition" "changed: $settings"
+}
+run --changed-from "$base"
+assert_variants index
+commit_index 'variant paths'
+run --pins-rev "$base" --rev HEAD --changed-from "$base"
+assert_variants revision
+expect 1 'changed case variant outside watch' 'changed: scripts/LOCAL.sh'
+
+fixture
 mkdir "$TMP/bad-pins"
 python3 - "$pins" "$TMP/bad-pins" <<'PY'
 import copy, json, sys
@@ -189,8 +241,10 @@ out = Path(sys.argv[2])
 cases = [
     ("parent", "path", "a/../b"), ("absolute", "path", "/hook"), ("dot", "path", "./hook"),
     ("empty-component", "path", "a//b"), ("empty-path", "path", ""), ("backslash", "path", "a\\b"),
+    ("trailing-slash", "path", "a/"), ("single-dot", "path", "."),
     ("nul", "path", "a\0"), ("del", "path", "a\x7f"), ("newline", "path", "a\nb"),
     ("short-hash", "sha256", "0"*63), ("uppercase-hash", "sha256", "A"*64),
+    ("integer-hash", "sha256", 64),
     ("hash-newline", "sha256", "a"*64 + "\n"), ("unknown-pin-key", "extra", True),
     ("template-parent", "template", "templates/../secret"), ("template-prefix", "template", "else/x"),
     ("invalid-release", "version", "1.2.3\n"),
@@ -203,19 +257,51 @@ for name, changes in [
     ("unknown-source", {"files": [dict(base["files"][1], source="unknown")]}),
     ("local-template", {"files": [dict(base["files"][1], template="templates/x")]}),
     ("duplicate-path", {"files": base["files"] * 2}), ("empty-files", {"files": []}),
+    ("case-collision", {"files": base["files"] + [dict(base["files"][1], path="scripts/LOCAL.sh")]}),
+    ("non-object-pin", {"files": [None]}),
     ("unknown-key", {"extra": 1}), ("version-2", {"version": 2}),
     ("boolean-version", {"version": True}), ("float-version", {"version": 1.0}),
     ("empty-watch", {"watch": []}), ("watch-parent", {"watch": ["a/../b/"]}),
     ("watch-slashes", {"watch": ["a//"]}), ("watch-type", {"watch": [7]}),
+    ("watch-root", {"watch": ["/"]}),
 ]:
     (out/name).write_text(json.dumps(dict(base, **changes)))
+for field in ("version", "template"):
+    doc = copy.deepcopy(base)
+    del doc["files"][0][field]
+    (out/("missing-" + field)).write_text(json.dumps(doc))
 (out/"duplicate-key").write_text('{"version": 2,' + json.dumps(base)[1:])
 (out/"non-JSON").write_text("{")
 (out/"non-object").write_text("[]")
 PY
-for invalid in "$TMP"/bad-pins/*; do
-  run --pins "$invalid"
-  expect 2 "invalid manifest (${invalid##*/})"
+invalid_cases=("$TMP"/bad-pins/*)
+if (( ${#invalid_cases[@]} < 39 )); then bad 'expected 39 invalid manifest fixtures'; exit 1; fi
+for invalid in "${invalid_cases[@]}"; do
+  name=${invalid##*/}
+  case "$name" in
+    parent|absolute|dot|empty-component|empty-path|backslash|trailing-slash|single-dot|nul|del|newline|duplicate-path|case-collision)
+      message='invalid or duplicate pin path' ;;
+    *-hash|hash-newline) message='invalid sha256' ;;
+    template-parent|template-prefix) message='invalid repo-hardener template' ;;
+    invalid-release) message='invalid repo-hardener version' ;;
+    unknown-source) message='unknown pin source' ;;
+    empty-files) message='expected a non-empty files list' ;;
+    unknown-pin-key|missing-version|missing-template) message='expected an object with keys path, sha256, source, version, template' ;;
+    local-template|non-object-pin) message='expected an object with keys path, sha256, source' ;;
+    unknown-key|non-object) message='expected an object with keys version, watch, files' ;;
+    version-2|boolean-version|float-version) message='unsupported pins version' ;;
+    empty-watch|watch-*) message='invalid watch list' ;;
+    duplicate-key) message='duplicate JSON key: version' ;;
+    non-JSON) message='Expecting property name enclosed in double quotes' ;;
+    *) bad "missing expected diagnostic for $name"; exit 1 ;;
+  esac
+  RC=0
+  python3 "$CHECKER" --pins "$invalid" >"$TMP/stdout" 2>"$TMP/output" || RC=$?
+  if [[ $RC -eq 2 ]] && grep -Fq "hook-pins: $message" "$TMP/output"; then
+    ok "invalid manifest ($name)"
+  else
+    bad "invalid manifest ($name), expected exit 2 and $message on stderr, got exit $RC"
+  fi
 done
 run --pins "$pins" --pins-rev HEAD
 expect 2 'mutually exclusive pins sources'
@@ -307,6 +393,21 @@ git add -- "$weird"
 run --changed-from HEAD
 escaped='.claude/hooks/\x5c\x09\x7f\x0d::warning::#\x23[warning]file'
 expect 1 'escaped control characters, backslash and legacy Actions command' "FAIL $escaped: unpinned" "changed: $escaped"
+
+fixture
+blob=$(git rev-parse "HEAD:$hook")
+for char in $'\xc2\x85' $'\xe2\x80\xa8' $'\xe2\x80\xa9' $'\xff'; do
+  track_blob "$blob" ".claude/hooks/$char.py"
+done
+commit_index 'non-ASCII line breaks and invalid UTF-8'
+run --rev HEAD
+for escaped in '\x85' '\u2028' '\u2029' '\xff'; do
+  expect 1 "escaped $escaped" "FAIL .claude/hooks/$escaped.py: unpinned"
+done
+assert_ok 'one diagnostic per filename' test "$(wc -l <"$TMP/output")" -eq 4
+grep_status=0
+LC_ALL=C grep -q '[^ -~]' "$TMP/output" || grep_status=$?
+assert_ok 'checker output is printable ASCII' test "$grep_status" -eq 1
 
 fixture
 cp "$pins" "$TMP/original"

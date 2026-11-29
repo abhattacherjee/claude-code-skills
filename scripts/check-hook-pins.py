@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import unicodedata
 
 
 PINS = "scripts/hook-pins.json"
@@ -21,11 +22,18 @@ VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 REGULAR = {"100644", "100755"}
 
 
+def key(path):
+    return unicodedata.normalize("NFC", path).casefold()
+
+
 def safe(path):
     def escape(match):
-        return f"\\x{ord(match[0]):02x}"
+        code = ord(match[0])
+        if code >= 0xdc80:  # Recover the original byte from surrogateescape.
+            code -= 0xdc00
+        return f"\\x{code:02x}"
 
-    text = re.sub(r"[\\\x00-\x1f\x7f\x85]", escape, path)
+    text = re.sub(r"[\\\x00-\x1f\x7f\x85\udc80-\udcff]", escape, path)
     text = text.replace("\u2028", r"\u2028").replace("\u2029", r"\u2029")
     # The Actions runner also recognizes legacy commands in the middle of a line.
     return text.replace("##[", r"#\x23[")
@@ -122,38 +130,30 @@ def parse_pins(data):
             if pin["source"] != "local":
                 raise ValueError("unknown pin source")
         path = pin["path"]
-        if not valid_path(path) or path in seen:
+        if not valid_path(path) or key(path) in seen:
             raise ValueError(f"invalid or duplicate pin path: {path}")
         if not isinstance(pin["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", pin["sha256"]):
             raise ValueError(f"invalid sha256 for {path}")
-        seen.add(path)
+        seen.add(key(path))
     return doc
 
 
-def git_entries(root, rev, paths):
-    paths = set(paths)
-    directories = tuple(p for p in paths if p.endswith("/"))
-    specs = sorted({p.removesuffix("/") for p in paths})
+def git_entries(root, rev):
     if rev is None:
-        data = git(root, "ls-files", "-z", "-s", "--", *specs)
+        data = git(root, "ls-files", "-z", "-s")
     else:
         # Include tree modes to diagnose a directory replacing a pin.
-        data = git(root, "ls-tree", "-r", "-z", "--full-tree", "-t", rev, "--", *specs)
-    entries = {}
+        data = git(root, "ls-tree", "-r", "-z", "--full-tree", "-t", rev)
     records = data.split(b"\0")
     if records.pop():
         raise ValueError("incomplete Git path listing")
     for record in records:
         header, raw = record.split(b"\t", 1)
         mode, middle, last = header.decode("ascii").split()
-        path = os.fsdecode(raw)
-        if path not in paths and not path.startswith(directories):
-            continue
-        if rev is None and last != "0":
-            raise ValueError(f"unmerged index entry: {path}")
-        oid = middle if rev is None else last
-        entries[path] = (mode, oid)
-    return entries
+        if rev is None:
+            yield os.fsdecode(raw), mode, middle, last
+        else:
+            yield os.fsdecode(raw), mode, last, "0"
 
 
 @contextmanager
@@ -220,14 +220,25 @@ def disk_state(root, path, entry):
 
 
 class Snapshot:
-    def __init__(self, root, rev, paths, watch):
+    def __init__(self, root, rev, pins, watch, include_manifest=False):
         self.root = root
         self.rev = rev
-        self.entries = git_entries(root, rev, set(paths).union(watch))
-        exact = set(watch)
-        dirs = tuple(w for w in watch if w.endswith("/"))
-        self.watched = {p for p, (mode, _) in self.entries.items()
-                        if mode != "040000" and (p in exact or p.startswith(dirs))}
+        self.entries = {}
+        self.watched = set()
+        self.pins_by_key = {key(p): p for p in pins}
+        exact = {key(w) for w in watch if not w.endswith("/")}
+        dirs = tuple(key(w) for w in watch if w.endswith("/"))
+        for path, mode, oid, stage in git_entries(root, rev):
+            name = key(path)
+            pinned = name in self.pins_by_key
+            watched = name in exact or name.startswith(dirs)
+            if not (pinned or watched or (include_manifest and path == PINS)):
+                continue
+            if stage != "0":
+                raise ValueError(f"unmerged index entry: {path}")
+            self.entries[path] = (mode, oid)
+            if pinned or (watched and mode != "040000"):
+                self.watched.add(path)
 
     def state(self, path):
         entry = self.entries.get(path)
@@ -247,7 +258,7 @@ class Snapshot:
 
 def read_pins(root, pins_path, pins_rev):
     if pins_rev:
-        entry = git_entries(root, pins_rev, [PINS]).get(PINS)
+        entry = Snapshot(root, pins_rev, [PINS], []).entries.get(PINS)
         if entry is None or entry[0] not in REGULAR:
             raise ValueError(f"{PINS} missing or not a regular file in {pins_rev}")
         return git(root, "cat-file", "blob", entry[1])
@@ -260,7 +271,7 @@ def read_pins(root, pins_path, pins_rev):
 
 def report_changes(root, base_rev, target, pins, states, watch):
     always = set(pins) | {PINS}
-    base = Snapshot(root, base_rev, always, watch)
+    base = Snapshot(root, base_rev, pins, watch, include_manifest=True)
     for path in sorted(always | base.watched | target.watched):
         if path in states:
             current = states[path]
@@ -335,10 +346,7 @@ def main():
     rev, pins_rev, base = (resolve(root, r) for r in (args.rev, args.pins_rev, args.changed_from))
     doc = parse_pins(read_pins(root, args.pins, pins_rev))
     pins = {pin["path"]: pin for pin in doc["files"]}
-    paths = set(pins)
-    if base:
-        paths.add(PINS)
-    target = Snapshot(root, rev, paths, doc["watch"])
+    target = Snapshot(root, rev, pins, doc["watch"], include_manifest=bool(base))
     cache = None
     versions = None
     if args.upstream is not None or args.update:
@@ -365,7 +373,9 @@ def main():
                 failed = True
 
     for path in sorted(target.watched - pins.keys()):
-        print(f"FAIL {safe(path)}: unpinned")
+        original = target.pins_by_key.get(key(path))
+        reason = f"case or Unicode variant of pinned {safe(original)}" if original else "unpinned"
+        print(f"FAIL {safe(path)}: {reason}")
         failed = True
     if base:
         report_changes(root, base, target, pins, states, doc["watch"])

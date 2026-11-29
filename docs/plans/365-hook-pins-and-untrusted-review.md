@@ -2,6 +2,8 @@
 
 Issue: abhattacherjee/claude-code-skills#365. Base: `develop`. One PR.
 
+This is the plan as written before the build. The shipped messages, headings and checks differ in places, and review added case-insensitive path matching and git-config isolation for the worktree. The scripts and CONTRIBUTING.md are the reference.
+
 ## Facts measured before planning (2026-11-28)
 
 - The tracked hook surface is `.claude/hooks/{prevent-direct-push,require-preflight,update-changelog-before-pr,validate-branch-name}.py`, `.claude/settings.json` and `.codex/hooks.json`. There is no `.mcp.json`. `.codex/config.toml` exists but is untracked here (not in `git ls-files`), so it is pinned only if tracked. The plan pins whatever of it is tracked; today that is nothing. A PR that adds it is caught by the `watch` rule below.
@@ -89,7 +91,7 @@ Steps:
 5. Run THIS checkout's checker: `python3 <this checkout>/scripts/check-hook-pins.py --pins-rev <remote>/<base> --rev <SHA>`. Exit 0: print `hook pins: match <base>`. Exit 1: print `hook pins: the PR changes pinned files (see above); read those diffs before anything else`. Exit 2: stop, exit 2. The script goes on after exit 1 (the reviewer still needs the worktree), and its own exit status is 1 in that case.
 6. Unless `--no-worktree`: `git -c core.hooksPath=/dev/null worktree add --detach <DIR> <SHA>`. A non-empty existing DIR → exit 2.
 7. Print, as plain text, the next steps:
-   - `cd <DIR> && claude --safe-mode` (or `claude --settings '{"disableAllHooks":true}'`);
+   - `cd <DIR> && claude --safe-mode`;
    - `codex --disable hooks -C <DIR>`, and: do not trust this path or its hooks in Codex;
    - do not run `scripts/`, tests, `commit-preflight.sh`, `make`, `npm`, or `git commit` in DIR;
    - read the diff from here: `git diff <remote>/<base>...<SHA>`;
