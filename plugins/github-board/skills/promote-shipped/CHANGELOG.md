@@ -4,6 +4,12 @@ All notable changes to the `promote-shipped` skill (named `github-release-board-
 before 2.0.0) are documented here.
 This skill follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.5] - 2026-11-28
+
+### Security
+
+- `apply-promotions.sh` checks the milestone number is digits before it goes to `gh api -F`. A bad value is a failed milestone set for that item (#378).
+
 ## [2.1.4] - 2026-10-21
 
 ### Fixed

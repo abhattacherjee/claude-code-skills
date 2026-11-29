@@ -8,6 +8,7 @@ system config are isolated, so no user git config applies. Every gh call is a st
 """
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -254,6 +255,30 @@ def test_a_clean_run_prints_the_summary_line(tmp_path):
     assert lines(r, "MISMATCH") == []
     assert r.stdout.splitlines()[-1] == "release check: 2 issues checked, 0 mismatches, 0 flagged"
     assert json.loads(out.read_text()) == {"repo": "o/r", "closed_moves": []}
+
+
+def test_a_non_numeric_issue_reference_is_skipped_and_never_sent_to_gh(tmp_path):
+    # The close-keyword regex only yields digits, so the real input cannot reach the guard.
+    # Stub the producer instead: a `sort -n -u` shim adds "@x" to the issue list.
+    repo = Repo(tmp_path)
+    prs = [pr(110, "Closes #10", repo.squash(110))]
+    repo.release()
+    repo.publish()
+    shim_dir = tmp_path / "shim"
+    shim_dir.mkdir()
+    real_sort = shutil.which("sort")
+    shim = shim_dir / "sort"
+    shim.write_text('#!/bin/sh\nif [ "$*" = "-n -u" ]; then %s -n -u; echo "@x"; exit 0; fi\n'
+                    'exec %s "$@"\n' % (shlex.quote(real_sort), shlex.quote(real_sort)))
+    shim.chmod(0o755)
+    fix = {"prs": prs, "milestones": MILESTONES, "issues": {"10": issue(10, V05)}}
+    out = tmp_path / "plan.json"
+    r, calls = run(repo, fix, "--repo", "o/r", "--json", str(out),
+                   PATH=f"{shim_dir}{os.pathsep}{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    assert r.returncode == 0, r.stderr
+    assert "WARN: skipping non-numeric issue reference: @x" in r.stderr
+    assert not [c for c in calls if any("num=@x" in a for a in c)], calls
+    assert r.stdout.splitlines()[-1].startswith("release check: 1 issues checked"), r.stdout
 
 
 def test_a_colon_with_no_space_before_the_number_still_credits_the_issue(tmp_path):

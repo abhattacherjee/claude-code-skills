@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -123,6 +124,22 @@ def test_apply_fixes_into_closed_milestone_by_number(tmp_path):
     move = [i for i, c in enumerate(calls) if c.startswith("api graphql")][0]
     assert move < calls.index("api -X PATCH repos/o/r/issues/7 -F milestone=15 --jq .milestone.number")
     assert "Milestones: 1 set, 0 unchanged, 0 skipped, 0 failed" in r.stdout
+
+
+def test_non_numeric_milestone_number_is_not_written(tmp_path):
+    # lib/config.py already drops a non-numeric milestone, so the real list cannot reach the
+    # guard. Stub the producer (`config.py milestone-for-tag`) through GB_PYTHON, as
+    # test_board_move_milestone does, to feed it "@x".
+    helper = tmp_path / "stub-python"
+    helper.write_text("#!/bin/sh\n"
+                      "if [ \"$2\" = milestone-for-tag ]; then printf '@x\\tv4.0\\n'; exit 0; fi\n"
+                      f'exec "{sys.executable}" "$@"\n')
+    helper.chmod(0o755)
+    r, calls = _run(tmp_path, "--apply", GB_PYTHON=str(helper))
+    assert "FAILED — milestone number is not numeric" in r.stdout + r.stderr
+    assert not [c for c in calls if "milestone=@x" in c], calls
+    assert _patches(calls) == []
+    assert "Milestones: 0 set, 0 unchanged, 0 skipped, 1 failed" in r.stdout
 
 
 def test_matching_milestone_no_write(tmp_path):

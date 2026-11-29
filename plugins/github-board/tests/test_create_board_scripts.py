@@ -53,6 +53,19 @@ def test_inspect_template_still_exits_on_a_real_failure(tmp_path):
     assert "502" in done.stderr
 
 
+def test_link_repo_passes_both_ids_as_strings(tmp_path):
+    env, log = _env(tmp_path, [
+        {"match": ["repo", "view"], "stdout": "123\n"},
+        {"match": ["linkProjectV2ToRepository"], "stdout": "{}"},
+    ])
+    done = _run("link-repo.sh", ["--project-id", "@x", "--repo", "acme/app"], env)
+    assert done.returncode == 0, done.stderr
+    call, = [c for c in gh_calls(log) if c[:2] == ["api", "graphql"]]
+    assert "-F" not in call
+    for field in ("pid=@x", "rid=123"):
+        assert call[call.index(field) - 1] == "-f"
+
+
 def _wf_snapshot(tmp_path):
     snap = tmp_path / "tmpl.json"
     snap.write_text(json.dumps({"data": {"user": {"projectV2": {"workflows": {"nodes": []}}}}}))
@@ -85,6 +98,21 @@ def test_sync_workflows_rejects_a_malformed_owner(tmp_path, owner):
                                       "PVT_1", "--new-owner", owner, "--new-number", "3",
                                       "--tgt-repo", "acme/app"], env)
     assert done.returncode == 2 and gh_calls(log) == [], done.stderr
+
+
+@pytest.mark.parametrize("number", ["@x", "1a", "-1", "+1", "1 2", "1\n", ""])
+def test_sync_workflows_rejects_a_non_numeric_project_number(tmp_path, number):
+    env, log = _env(tmp_path, [])
+    done = _run("sync-workflows.sh", ["--snapshot", str(_wf_snapshot(tmp_path)), "--new-project-id",
+                                      "PVT_1", "--new-owner", "acme", "--new-number", number,
+                                      "--tgt-repo", "acme/app"], env)
+    assert done.returncode == 2
+    # An empty value is refused earlier, as a missing option.
+    expected = ["Invalid --new-number: " + number]
+    if number == "":
+        expected.append("Missing --new-number")
+    assert any(m in done.stderr for m in expected), done.stderr
+    assert all(call[:2] != ["api", "graphql"] for call in gh_calls(log))
 
 
 def test_backfill_exits_nonzero_when_the_issue_list_fails(tmp_path):

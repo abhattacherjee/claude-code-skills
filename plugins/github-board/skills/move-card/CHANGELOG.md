@@ -2,6 +2,11 @@
 
 All notable changes to the **move-card** skill (was `github-board-move`) are documented here.
 
+## [2.1.2] - 2026-11-28
+
+### Security
+- `board-move.sh` checks the next-release milestone number is digits before it goes to `gh api -F`. A bad value warns `milestone not set` and the card still moves. (#378)
+
 ## [2.1.1] - 2026-10-21
 
 ### Fixed
