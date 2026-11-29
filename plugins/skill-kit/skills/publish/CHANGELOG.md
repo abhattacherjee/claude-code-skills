@@ -2,13 +2,19 @@
 
 All notable changes to the **publish** skill (was `skill-publishing`) are documented here.
 
-## [1.4.1] - 2026-11-29
+## [1.4.2] - 2026-11-29
 
 ### Security
 
 - `workflow-individual.yml` and `workflow-monorepo.yml` grant `contents: read`, pin `actions/checkout` by commit SHA and set `persist-credentials: false` (#374).
 - `apply-branch-protection.sh` requires the checks each layout reports: `validate-skills` and `validate-plugins` for `claude-code-skills`, `validate` for every other repo. It never changes an existing `main-protection` ruleset: it prints the current and proposed settings, and only the new `--replace` flag overwrites. `--replace` keeps every required check the live ruleset has (with its `integration_id` app binding), adds the proposed checks it lacks, and takes approvals, bypass and the other rules from the proposal. It lists only the repository's own rulesets, so an organization-inherited one is ignored. It matches the ruleset by exact name, exits non-zero when any `gh` call fails or two rulesets share the name, skips archived repos, and its `--help` lists all 7 repos (#374).
 - The install and uninstall snippets the scripts print clone into `CCS="$(mktemp -d)"`, not `/tmp/ccs` or `/tmp/claude-code-skills` (#376).
+
+## [1.4.1] - 2026-11-29
+
+### Fixed
+
+- `validate-plugin.sh` fails an agent `tools:` line whose YAML tag or anchor has nothing after it (`tools: &a # none`, `tools: !!str`), an anchored `*` in a list (`tools: [&a "*"]`), an alias, and any item that is not a tool name (#384).
 
 ## [1.4.0] - 2026-11-28
 

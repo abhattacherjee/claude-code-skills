@@ -1,7 +1,7 @@
 # review
 
 <!-- plugin-meta:start -->
-**Version:** 1.8.0 · **2** skills · **3** agents · **0** commands
+**Version:** 1.9.0 · **2** skills · **3** agents · **0** commands
 <!-- plugin-meta:end -->
 
 Two review skills in one install. `deep` converges a changeset to zero actionable issues in two phases. `adversarial` is the single-pass version: Claude and an opposing model (Codex, else Gemini) find issues independently, cross-examine each other, and only findings the other side confirms are reported.
@@ -105,7 +105,7 @@ The `gemini` binary at version 0.38.2 or later supports headless use. `gemini-re
 - `synthesize.py`: applies the survivor rule to the four symmetric inputs (Claude findings, adversary findings, adversary verdicts, Claude verdicts) and sorts findings into SURVIVORS, UNCONFIRMED and REJECTED. `--match` labels findings both sides raised (same path and category, lines within 3) with `raised_by_both` and `matched_with`. The label never changes a status: every finding is still judged.
 - `lane_scope.py`: the tiered lane's size gate. `--files <list>` prints `light` only when every changed path is a lockfile or a doc (under `docs/`, only doc and image files count). `requirements*.txt` (it can install from a URL), dependency manifests, and anything in a dot directory, `prompts/` or `rules/` are full, as are agent instruction files (`SKILL.md`, `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, anything under `agents/`, `skills/` or `commands/`). Anything else prints `full`.
 - `sink.sh`: delivers the report. It posts the PR audit trail in PR mode, and prints the terminal report and writes the markdown file in local mode.
-- `pr-audit.py`: the PR audit trail. Both skills use it, and `deep` uses it for every round. `recheck --gemini-sweep` records a Gemini sweep after Codex refused a re-check, and closes no Codex thread. `recheck --adversary gemini` records the tiered lane's Gemini re-check: it closes resolved Gemini and Claude findings, never Codex's.
+- `pr-audit.py`: the PR audit trail. Both skills use it, and `deep` uses it for every round. `recheck --gemini-sweep` records a Gemini sweep after Codex refused a re-check, and closes no Codex thread. `recheck --adversary gemini` records the tiered lane's Gemini re-check: it closes resolved Gemini and Claude findings only when the re-check gives a reason, never Codex's. A resolved re-check with no reason counts as unchecked.
 - `run-tests.sh` and the `test_*.py` files: the test suite. `test_skill_paths.py` checks that every command in the skills spells out its script path.
 
 ## Installation

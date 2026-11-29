@@ -66,7 +66,7 @@ Run Gemini in one of two modes:
     Requires --diff only; --findings is ignored if provided.
     Output: {"findings":[...]}. The script numbers the findings itself,
     G-001, G-002, ... (from --id-start); the model's own ids are dropped.
-    With --prior, also returns "prior_status": {"<id>": "resolved"|"unresolved"}
+    With --prior, also returns "prior_status": {"<id>": {"status": "resolved"|"unresolved", "reason": "<text>"}}
     for every earlier finding whose origin is gemini or claude.
 
   judge (default — verdict on peer findings):
@@ -518,7 +518,9 @@ The <{EARLIER_FINDINGS}> block lists earlier findings with the author's replies
 in events. Re-check every finding whose origin is "gemini" or "claude" against the
 fix range. Skip findings whose origin is "codex".
 Besides the normal new findings below, include a top-level "prior_status" object:
-{"<id>": "resolved"|"unresolved"}, with an entry for every finding you re-checked.
+{"<id>": {"status": "resolved"|"unresolved", "reason": "<one sentence naming the changed line that fixes it, or why it is not fixed>"}}
+Include an entry for every finding you re-checked.
+A resolved entry with an empty reason counts as not re-checked.
 Mark resolved only when the supplied changes prove the issue is fixed; otherwise
 mark unresolved. Do not repeat earlier findings as new findings.
 The find output structure below must also include this prior_status object.

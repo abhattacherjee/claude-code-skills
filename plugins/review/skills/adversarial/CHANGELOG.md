@@ -4,6 +4,18 @@ All notable changes to the **adversarial** skill (was `adversarial-review`) are 
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-11-29
+
+### Security
+
+- `pr_trust.py author --pr` fetches the PR's base from the repository the PR targets into `refs/review/pr-<N>/base`, never from `origin`, which can be a fork (#384). It deletes that ref before fetching, so a failed fetch cannot leave an old base behind, and prints `BASE_REPO=`, `BASE_REF=` and `BASE_SHA=`. A base it cannot check or fetch gives `REASON=base-fetch-failed`.
+- `pr_trust.py instructions` takes a required `--scope committed|worktree|untracked`, so the changed instruction files come from the same scope as the review diff (#384). A caller that leaves it out stops with exit 2.
+- `pr-audit.py recheck` counts a `resolved` re-check with an empty reason as unchecked: it closes nothing and is listed in `no_reason=` (#388). `gemini-review.sh --prior` asks for a reason for each re-checked id; the old string-only answer counts as no reason.
+
+### Added
+
+- `synthesize.py` writes `summary.confirm_rate_guard` to the JSON report and appends each fired guard to `--guard-log`, which a later pass cannot clear (#388).
+
 ## [1.7.0] - 2026-11-29
 
 ### Security

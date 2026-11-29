@@ -1,6 +1,6 @@
 # Delegated-Work Ground-Truth Verification
 
-When you dispatch a sub-agent — or any delegated command — to mutate state (commit,
+When you dispatch a sub-agent — or any delegated command — to mutate state (commit, <!-- gate: describes: how to check a delegated claim -->
 push, write a file, revert, update an issue/board, run tests, delete a branch, merge a
 PR), the agent's narration is a **claim, not evidence**. (Running tests or any code from the
 change needs `RUN_CODE=yes`, SKILL.md Phase 0a.) Verify every claim against
@@ -29,7 +29,7 @@ Before delegating deletion, run `b=$(git branch --show-current) && [ -n "$b" ] &
 | "file written/edited" | `test -f <path> && grep -Fc "<change-unique sentinel>" <path>` | sentinel count >= 1 — the sentinel must be unique to THIS change |
 | "reverted" | `git status --porcelain <path>` + `git diff HEAD -- <path>` | **both** empty (no staged/unstaged change, no diff vs HEAD) |
 | "issue/board updated" | `gh issue view N --json state,milestone` / GraphQL re-query | field equals the expected value |
-| "N tests pass" | re-run the authoritative runner (`pytest -q`, `pnpm test`), only with `RUN_CODE=yes` (SKILL.md Phase 0a): on someone else's change the runner runs their code | the runner's **own** count — NEVER accept a narrated count |
+| "N tests pass" | re-run the authoritative runner (`pytest -q`, `pnpm test`), only with `RUN_CODE=yes` (SKILL.md Phase 0a): on someone else's change the runner runs their code | the runner's **own** count — NEVER accept a narrated count <!-- gate: run-code --> |
 | "branch deleted" | `IFS= read -r b < "<RUN_DIR>/deletion-branch" && [ -n "$b" ] && git ls-remote --heads origin "refs/heads/$b"` | exit 0 and empty output |
 | "PR merged" | `gh pr view N --json state,mergedAt` | `state` == `MERGED` (there is no `merged` field — use `state` + `mergedAt`) |
 

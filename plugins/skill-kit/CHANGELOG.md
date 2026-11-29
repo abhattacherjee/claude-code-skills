@@ -2,11 +2,17 @@
 
 All notable changes to the **skill-kit** plugin are documented here.
 
-## [1.4.1] - 2026-11-29
+## [1.4.2] - 2026-11-29
 
 ### Security
 
-- `publish` 1.4.1: the workflow templates grant `contents: read`, pin checkout by SHA and do not persist credentials. `apply-branch-protection.sh` requires the checks each layout reports, never changes an existing ruleset without `--replace` (which keeps the live required checks and their app binding, adds the proposed ones, and takes approvals and bypass from the proposal), ignores rulesets inherited from an organization, exits non-zero on any failed `gh` call and skips archived repos. Printed install snippets clone into `mktemp -d` (#374, #376).
+- `publish` 1.4.2: the workflow templates grant `contents: read`, pin checkout by SHA and do not persist credentials. `apply-branch-protection.sh` requires the checks each layout reports, never changes an existing ruleset without `--replace` (which keeps the live required checks and their app binding, adds the proposed ones, and takes approvals and bypass from the proposal), ignores rulesets inherited from an organization, exits non-zero on any failed `gh` call and skips archived repos. Printed install snippets clone into `mktemp -d` (#374, #376).
+
+## [1.4.1] - 2026-11-29
+
+### Fixed
+
+- `publish` 1.4.1: `validate-plugin.sh` reads YAML tags, anchors and aliases in an agent's `tools:` line, and fails any item that is not a tool name (#384).
 
 ## [1.4.0] - 2026-11-28
 
