@@ -2,6 +2,25 @@
 
 All notable changes to the **publish** skill (was `skill-publishing`) are documented here.
 
+## [1.4.0] - 2026-11-28
+
+### Security
+
+- `publish` 1.4.0: publishing is stricter about what it copies and where it writes (#370, #379).
+  - A skill, command, agent or hooks source in `plugin-manifest.json` must sit under the manifest's own directory, `$SKILLS_HOME`, `$MONOREPO_DIR`, `~/.claude/commands` or `~/.claude/agents`, and not inside a `.git` directory. Anything else stops `prepare-plugin.sh` and `sync-monorepo.sh` with exit 1 before anything is written, on `--dry-run` too.
+  - A symlinked file, or a symlink inside a skill or hooks directory, is refused with exit 1 and nothing written.
+  - Files named `.env*`, `*.pem`, `*.key`, `__pycache__`, `*.pyc` and `node_modules` are left out of every build and sync.
+  - A symlink anywhere under `plugins/` stops `sync-monorepo.sh`, not only one directly under it.
+  - A source that does not exist now stops `prepare-plugin.sh` before it clears the output directory.
+  - Skill names, and the GitHub user, typed into `sync-individual-repos.sh` and `prepare-skill-repo.sh` may only use letters, digits, `.`, `_` and `-`, and may not start with `-`.
+  - `sync-monorepo.sh --init` needs the new `--public` flag (it creates a public GitHub repo). Before the first commit it checks file names and added lines for likely secrets, and stops on a hit. There is no override: fix or remove the flagged file and run it again.
+  - `release-monorepo.sh` pushes `main` and the new tag only, not every local tag.
+  - `install-plugin.sh` writes a receipt (`.installed-by`) in each skill it installs. It replaces or removes only skills it installed. A same-named skill of yours is skipped with a message; `--force` replaces it on install. Skills installed before receipts existed are skipped on install until you use `--force`.
+
+### Fixed
+
+- Changes only in a skill's `references/` folder now reach the published plugin on resync.
+
 ## [1.3.2] - 2026-11-28
 
 ### Changed

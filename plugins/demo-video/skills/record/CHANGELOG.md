@@ -2,6 +2,12 @@
 
 All notable changes to the **record** skill (was `smart-screen-recorder`) are documented here.
 
+## [1.2.0] - 2026-11-28
+
+### Security
+
+- Before recording, `record.sh` and the skill tell the user that the whole screen is captured and frames are later read by an AI model. The Zoom QA Verifier is given the analysis directory and writes its frames there (#379).
+
 ## [1.1.0] - 2026-11-28
 
 ### Changed
