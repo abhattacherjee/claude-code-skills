@@ -1246,6 +1246,141 @@ metadata:
 SEEDEOF
 }
 
+# The init fixture publishes only to its local bare remote.
+init370="$SCRATCH_DIR/public-init"
+mkdir -p "$init370/bin" "$init370/home"
+seed_top_level_skill "$init370/skills"
+HOME="$init370/home" git config --global user.name "Fixture Author"
+HOME="$init370/home" git config --global user.email fixture@example.invalid
+git init -q --bare "$init370/remote.git"
+cat > "$init370/bin/gh" <<'SHIM'
+#!/bin/bash
+{ printf '%q ' "$@"; printf '\n'; } >> "$INIT_FIXTURE/gh.log"
+case "$1 $2" in
+    "api user") echo fixture ;;
+    "repo view") exit 1 ;;
+    "repo create")
+        for arg in "$@"; do
+            if [[ "$arg" == --push ]]; then
+                exec git push -q "$INIT_FIXTURE/remote.git" HEAD:refs/heads/fixture
+            fi
+        done ;;
+    *) exit 1 ;;
+esac
+SHIM
+cat > "$init370/bin/git" <<'SHIM'
+#!/bin/bash
+case " $* " in
+    *" commit "*) echo commit >> "$INIT_FIXTURE/commit.log" ;;
+    *" diff "*"--cached "*)
+        printf '%s\n' "$*" >> "$INIT_FIXTURE/diff.log"
+        if [[ -f "$INIT_FIXTURE/fail-diff" ]]; then
+            case " $* " in
+                *" --name-only "*) kind=names ;;
+                *) kind=content ;;
+            esac
+            [[ "$kind" != "$(cat "$INIT_FIXTURE/fail-diff")" ]] || exit 2
+        fi ;;
+esac
+exec "$INIT_REAL_GIT" "$@"
+SHIM
+chmod +x "$init370/bin/gh" "$init370/bin/git"
+init_real_git=$(command -v git)
+run_init_fixture() {
+    local target="$1"
+    shift
+    : > "$init370/gh.log"
+    : > "$init370/diff.log"
+    : > "$init370/commit.log"
+    init_rc=0
+    ( cd "$RUN_CWD"
+      PATH="$init370/bin:$PATH" HOME="$init370/home" SKILLS_HOME="$init370/skills" \
+          INIT_FIXTURE="$init370" INIT_REAL_GIT="$init_real_git" \
+          "$SYNC_SCRIPT" --init --add seed-skill "$@" "$target"
+    ) > "$init370/out" 2> "$init370/err" || init_rc=$?
+}
+
+init_hook_pattern=$(grep '^SECRET_PATTERN=' "$REPO_ROOT/scripts/pre-commit.sh")
+init_lib="$(dirname "$SYNC_SCRIPT")/_lib.sh"
+assert_eq "the init scan uses the pre-commit content pattern" "$init_hook_pattern" \
+    "$(sed -n 's/^[[:space:]]*\(SECRET_PATTERN=.*\)/\1/p' "$init_lib")"
+assert_contains "init help explains how to resolve a scan finding" "fix or remove" "$("$SYNC_SCRIPT" --help | tr '[:upper:]' '[:lower:]')"
+run_init_fixture "$init370/no-consent"
+assert_eq "init requires public visibility consent" 1 "$init_rc"
+assert_contains "the consent refusal names the required flag" "--public" "$(cat "$init370/err")"
+assert_eq "the consent refusal leaves the destination absent" absent "$([[ -e "$init370/no-consent" ]] && echo present || echo absent)"
+assert_eq "the consent refusal makes no GitHub calls" "" "$(cat "$init370/gh.log")"
+run_init_fixture "$init370/preview" --dry-run
+assert_eq "an init preview works without public visibility consent" 0 "$init_rc"
+assert_eq "an init preview leaves the destination absent" absent "$([[ -e "$init370/preview" ]] && echo present || echo absent)"
+
+init_repo="$init370/repo"
+init_skill="$init370/skills/seed-skill"
+mkdir -p "$init_skill/references"
+init_sample='AK''IA''12345678''90ABCDEF'
+printf '%s\n' "$init_sample" > "$init_skill/references/fixture.md"
+run_init_fixture "$init_repo" --public
+assert_eq "staged secret content refuses init" 1 "$init_rc"
+assert_contains "the refusal identifies the content finding" "seed-skill/references/fixture.md (secret content)" "$(cat "$init370/err")"
+assert_contains "the refusal explains how to resolve the finding" "fix or remove" "$(tr '[:upper:]' '[:lower:]' < "$init370/err")"
+assert_eq "diagnostics keep matched content private" absent \
+    "$(grep -qF "$init_sample" "$init370/out" "$init370/err" && echo present || echo absent)"
+assert_eq "a refused scan leaves the repository uninitialised" absent "$([[ -e "$init_repo/.git" ]] && echo present || echo absent)"
+assert_eq "a refused scan never calls git commit" "" "$(cat "$init370/commit.log")"
+assert_eq "a refused scan never requests repository creation" "" "$(grep '^repo create ' "$init370/gh.log" || true)"
+assert_eq "a refused scan leaves the remote empty" "" "$(git --git-dir="$init370/remote.git" for-each-ref)"
+
+printf 'Reviewed fixture.\n' > "$init_skill/references/fixture.md"
+mkdir -p "$init_repo/config"
+for name in .env .env.local credentials.json serviceAccount.json cert.pem cert.key cert.p12 cert.pfx .env.local.example; do
+    touch "$init_repo/config/$name"
+done
+run_init_fixture "$init_repo" --public
+assert_eq "staged secret filenames refuse init" 1 "$init_rc"
+for name in .env .env.local; do
+    assert_contains "the refusal identifies $name" "config/$name (environment filename)" "$(cat "$init370/err")"
+done
+for name in credentials.json serviceAccount.json cert.pem cert.key cert.p12 cert.pfx; do
+    assert_contains "the refusal identifies $name" "config/$name (key or credential filename)" "$(cat "$init370/err")"
+done
+assert_not_contains "an environment example is allowed" ".env.local.example" "$(cat "$init370/err")"
+find "$init_repo/config" -type f ! -name .env.local.example -delete
+for kind in names content; do
+    echo "$kind" > "$init370/fail-diff"
+    run_init_fixture "$init_repo" --public
+    assert_eq "an unreadable $kind diff refuses init" 1 "$init_rc"
+    assert_contains "the $kind diff failure explains the refusal" "could not scan" "$(cat "$init370/err")"
+    assert_eq "the $kind diff failure never calls git commit" "" "$(cat "$init370/commit.log")"
+    assert_eq "the $kind diff failure leaves no Git metadata" absent "$([[ -e "$init_repo/.git" ]] && echo present || echo absent)"
+    assert_eq "the $kind diff failure never requests repository creation" "" "$(grep '^repo create ' "$init370/gh.log" || true)"
+done
+rm "$init370/fail-diff"
+run_init_fixture "$init_repo" --public
+assert_eq "the corrected tree can be initialised" 0 "$init_rc"
+assert_eq "the retry scans the corrected tree" yes "$([[ -s "$init370/diff.log" ]] && echo yes || echo no)"
+assert_contains "the clean init requests public visibility" ' --public ' "$(grep '^repo create ' "$init370/gh.log" || true)"
+assert_eq "the clean init publishes the reviewed file" "Reviewed fixture." \
+    "$(git --git-dir="$init370/remote.git" show refs/heads/fixture:seed-skill/references/fixture.md 2>/dev/null || true)"
+
+# Only additions in the index count, including additions made during an edit.
+init_edits="$init370/edits"
+git init -q "$init_edits"
+printf '%s\n' "$init_sample" "$init_sample" > "$init_edits/notes"
+touch "$init_edits/old.key"
+git -C "$init_edits" add -A
+HOME="$init370/home" git -C "$init_edits" commit -qm baseline
+printf '%s\n' "$init_sample" 'reviewed' > "$init_edits/notes"
+git -C "$init_edits" rm -q old.key
+git -C "$init_edits" add notes
+printf 'additional line %s\n' "$init_sample" >> "$init_edits/notes"
+init_scan_rc=0
+init_findings=$(cd "$init_edits" && source "$init_lib" && staged_secret_hits) || init_scan_rc=$?
+assert_eq "the scan accepts previously committed and unstaged content" 0 "$init_scan_rc"
+assert_eq "only staged additions produce findings" "" "$init_findings"
+git -C "$init_edits" add notes
+init_findings=$(cd "$init_edits" && source "$init_lib" && staged_secret_hits) || true
+assert_eq "the edited file reports only its path and pattern class" "notes (secret content)" "$init_findings"
+
 # Check every source kind through both public entry points, with logs outside
 # the snapshots. Each fixture has an existing build and monorepo to preserve.
 check_refused_source() {
@@ -1372,7 +1507,7 @@ for mode370 in discover preview init; do
     options370=()
     case "$mode370" in
         preview) options370=(--dry-run --skills seed-skill,z-last) ;;
-        init) repo370="$bare370/new"; options370=(--init --add seed-skill,z-last) ;;
+        init) repo370="$bare370/new"; options370=(--init --public --add seed-skill,z-last) ;;
     esac
     before370=$(tree_digest "$bare370")
     rc370=0
@@ -6327,8 +6462,8 @@ _po_refused() {
 }
 _po_refused skills "--skills: plugin-only monorepo has no top-level skills; edit plugins/<group>/skills/<name>/ and run sync" --skills demo-skill
 _po_refused add "--add: plugin-only monorepo has no top-level skills; edit plugins/<group>/skills/<name>/ and run sync" --add demo-skill
-_po_refused init "--init: the monorepo is already initialised (it has plugins/)" --init
-_po_refused init-with-skills "--skills: plugin-only monorepo has no top-level skills" --init --skills demo-skill
+_po_refused init "--init: the monorepo is already initialised (it has plugins/)" --init --public
+_po_refused init-with-skills "--skills: plugin-only monorepo has no top-level skills" --init --public --skills demo-skill
 
 # 4. A plugin that fails validation blocks every write.
 PO4="$(po_fixture invalid)"
@@ -6465,7 +6600,7 @@ po_sync "$PO6B" json-dry --json --dry-run
 assert_eq "…--dry-run --json on drift reports catalogue drift (exit 0)" "0 drift" \
     "$PO_RC $(jq -r '.catalogue' <<< "$PO_OUT" 2>/dev/null || echo NOT-JSON)"
 PO6C="$(po_fixture json-refused)"
-po_sync "$PO6C" json-refused --json --init
+po_sync "$PO6C" json-refused --json --init --public
 assert_eq "…a refused --json run exits 1 with an error in the JSON" "1 plugin-only" \
     "$PO_RC $(jq -r 'select(.error != null) | .layout' <<< "$PO_OUT" 2>/dev/null || echo NOT-JSON)"
 assert_eq "…and catalogue not-run" "not-run" "$(jq -r '.catalogue' <<< "$PO_OUT" 2>/dev/null || echo NOT-JSON)"
@@ -6834,7 +6969,7 @@ assert_contains "…and says why" "'description' missing or empty" "$(cat "$SCRA
 # deleted skills). Refused before the directory is created.
 INIT_NEW_MONO="$SCRATCH_DIR/monorepo-init-new"
 INIT_NEW_RC=0
-run_sync "$SKILLS_HOME_FIXTURE" "$INIT_NEW_MONO" "$SCRATCH_DIR/init-new.stdout" "$SCRATCH_DIR/init-new.stderr" --init || INIT_NEW_RC=$?
+run_sync "$SKILLS_HOME_FIXTURE" "$INIT_NEW_MONO" "$SCRATCH_DIR/init-new.stdout" "$SCRATCH_DIR/init-new.stderr" --init --public || INIT_NEW_RC=$?
 assert_eq "--init with no --skills or --add exits 1" "1" "$INIT_NEW_RC"
 assert_contains "…and says to name the skills" "--init needs the skills to publish, named with --skills or --add" "$(cat "$SCRATCH_DIR/init-new.stderr")"
 assert_eq "…and does not create the directory" "ABSENT" "$([[ -e "$INIT_NEW_MONO" ]] && echo PRESENT || echo ABSENT)"
@@ -8068,7 +8203,7 @@ for i94_flag in --skills --add; do
     i94_refusal "#94 T5 $i94_flag" "../evil94 is not a single path component" "$i94_flag" \
         run_sync "$i94_home" "$i94_mono" "$i94_stdout" "$i94_stderr" "$i94_flag" ../evil94
     i94_refusal "#94 T5 $i94_flag init" "$(printf %q $'tail\n') is not a single path component" "$i94_flag" \
-        run_sync "$i94_home" "$i94_tree/new" "$i94_stdout" "$i94_stderr" --init "$i94_flag" $'seed-skill,,tail\n,'
+        run_sync "$i94_home" "$i94_tree/new" "$i94_stdout" "$i94_stderr" --init --public "$i94_flag" $'seed-skill,,tail\n,'
     assert_eq "#94 T5 $i94_flag preserves source, destination and init parent" "$i94_before" "$(i94_snapshot "$i94_tree")"
 done
 

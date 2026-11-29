@@ -15,6 +15,7 @@ source "$SCRIPT_DIR/_lib.sh"
 # Defaults
 DRY_RUN=false
 INIT_MODE=false
+PUBLIC_FLAG=""
 FORCE_LOCAL=false
 GITHUB_USER=""
 SKILLS_LIST=""
@@ -52,7 +53,8 @@ Options:
   --add-plugin <name>    Add a plugin from ./build/<name>/ to plugins/
   --github-user NAME     GitHub username (default: auto-detect via gh api)
   --author NAME          Name for LICENSE copyright (default: Abhishek)
-  --init                 Initialize monorepo (create repo, first commit)
+  --init                 Scan and commit the staged files, then create the repo
+  --public               Consent to creating a public GitHub repo with --init
   --force-local          Sync even when the local ~/.claude/skills copy is OLDER
                          than the copy already in the monorepo (by default such a
                          skill is refused and skipped, see "Reversion guard")
@@ -85,6 +87,9 @@ Plugin-only monorepo (#190):
   marketplace.json too, so one tool writes them in every layout.
 
 --init and a new directory:
+  --init requires --public unless previewing with --dry-run. Before the first
+  commit, staged content and filenames are checked for potential secrets.
+  Fix or remove any flagged file and rerun --init. There is no override.
   --init, or a monorepo directory that does not exist yet, needs the skills
   named with --skills or --add. The old default set (conversation-search,
   skill-authoring, skill-publishing) named top-level skills that no longer
@@ -161,7 +166,7 @@ Stdin:
       redirected to a file, so it assigns nothing back and has no list to lose.
 
 Examples:
-  sync-monorepo.sh --init ~/dev/claude-code-skills
+  sync-monorepo.sh --init --public --add my-new-skill ~/dev/claude-code-skills
   sync-monorepo.sh ~/dev/claude-code-skills
   sync-monorepo.sh --add my-new-skill ~/dev/claude-code-skills
   sync-monorepo.sh --add-plugin <plugin-name> ~/dev/claude-code-skills
@@ -175,6 +180,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run)      DRY_RUN=true; shift ;;
     --init)         INIT_MODE=true; shift ;;
+    --public)       PUBLIC_FLAG=--public; shift ;;
     --skills)       SKILLS_LIST="$2"; shift 2 ;;
     --add)          ADD_SKILL="$2"; ADD_GIVEN=true; shift 2 ;;
     --add-plugin)   ADD_PLUGIN="$2"; shift 2 ;;
@@ -231,6 +237,10 @@ early_fail() {
   fi
   exit 1
 }
+
+if $INIT_MODE && ! $DRY_RUN && [[ -z "$PUBLIC_FLAG" ]]; then
+  early_fail "--init requires --public to create a public GitHub repository"
+fi
 
 STANDALONE_PLUGINS=""
 load_standalone_plugins "$SCRIPT_DIR" || early_fail "standalone-plugins.txt could not be loaded (see above). Nothing was changed."
@@ -869,8 +879,8 @@ echo ""
 
 # --- Check init arguments before discovery ---
 if $INIT_MODE; then
-  if [[ -d "$MONOREPO_DIR/.git" ]]; then
-    echo "Warning: $MONOREPO_DIR already has a .git directory. Skipping init."
+  if [[ -d "$MONOREPO_DIR/.git" || -f "$MONOREPO_DIR/.git" ]]; then
+    echo "Warning: $MONOREPO_DIR already has Git metadata. Skipping init."
     INIT_MODE=false
   else
     # No default skill set any more (see the end of discover_skills): stop
@@ -2654,15 +2664,30 @@ if $INIT_MODE && ! $DRY_RUN && [[ -n "$CAT_HAND_EDITS" ]]; then
 elif $INIT_MODE && ! $DRY_RUN; then
   echo "Initializing git repository..."
   cd "$MONOREPO_DIR"
-  git init
-  git add -A
+  (
+    # Reserve the directory first so cleanup removes only this run's Git metadata.
+    mkdir .git
+    trap 'rm -rf .git' EXIT
+    git init
+    git add -A
+    if ! hits=$(staged_secret_hits); then
+      echo "Error: could not scan the staged files. Initial commit refused." >&2
+      exit 1
+    fi
+    if [[ -n "$hits" ]]; then
+      printf 'Potential secrets in staged files:\n%s\n' "$hits" >&2
+      echo "Initial commit refused. Fix or remove the flagged files and rerun --init. There is no override." >&2
+      exit 1
+    fi
+    trap - EXIT
+  )
   # SKILLS_SYNCED_COUNT, not SKILL_COUNT (issue #81, second pass): "synced" is
   # past tense, persisted into a commit message this time.
   git commit -m "Initial commit: $SKILLS_SYNCED_COUNT skills synced from local source"
 
   echo ""
   echo "Creating GitHub repository..."
-  gh repo create claude-code-skills --public \
+  gh repo create claude-code-skills "$PUBLIC_FLAG" \
     --description "A curated collection of reusable Agent Skills for Claude Code, Cursor, Codex CLI, and Gemini CLI" \
     --source . --push
 

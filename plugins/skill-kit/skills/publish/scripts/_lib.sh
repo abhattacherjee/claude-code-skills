@@ -726,6 +726,40 @@ copy_dir() {
 # GitHub / path utilities
 # ============================================================
 
+# Print each staged finding as a path and pattern class. A nonzero status
+# means the scan failed. Keep these patterns in step with scripts/pre-commit.sh.
+staged_secret_hits() (
+  set -o pipefail
+  export LC_ALL=C
+  local path env_pattern='\.env(\..+)?$'
+  local key_pattern='(credentials\.json|serviceAccount\.json|\.pem$|\.key$|\.p12$|\.pfx$)'
+  export SECRET_PATTERN
+  SECRET_PATTERN="(sk-[a-zA-Z0-9_-]{20,}|AKIA[0-9A-Z]{16}|private[_]key|-----BEGIN.*PRIVATE[ ]KEY-----|ghp_[a-zA-Z0-9]{36}|gho_[a-zA-Z0-9]{36}|github_pat_[a-zA-Z0-9_]{82}|xox[bsapr]-[a-zA-Z0-9-]+|password\s*[:=]\s*['\"][^'\"]{8,})"
+
+  git diff --cached --no-renames --diff-filter=d --name-only -z -- |
+    while IFS= read -r -d '' path; do
+      if [[ "$path" =~ $env_pattern && "$path" != *.example ]]; then
+        printf '%q (environment filename)\n' "$path"
+      fi
+      if [[ "$path" =~ $key_pattern ]]; then
+        printf '%q (key or credential filename)\n' "$path"
+      fi
+    done || return 1
+
+  # Git quotes unusual paths in patch headers. Give added lines their own
+  # marker so file content is never mistaken for the next path.
+  git diff --cached --patch --no-renames --no-color --no-prefix --no-ext-diff \
+      --no-textconv --text --unified=0 --output-indicator-new='>' -- |
+    perl -ne '
+      BEGIN { $pattern = qr/$ENV{SECRET_PATTERN}/ }
+      if (/^\+\+\+ (.*?)\t?$/) { $path = $1 }
+      elsif (defined($path) && /^>/ && /$pattern/) {
+        print "$path (secret content)\n";
+        undef $path;
+      }
+    '
+)
+
 # Auto-detect GitHub username via gh CLI
 # Usage: resolve_github_user
 # Sets GITHUB_USER in caller scope (expects it to exist, possibly empty)
