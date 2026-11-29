@@ -371,7 +371,8 @@ scene_full_demo() {
 [[ $# -eq 0 ]] && usage
 
 COMMAND=""
-TASK="" COUNT="" BATCH="" LABELS="" DONE="" TOTAL="" ITERATION="" REMAINING=""
+TASK="" LABELS=""
+count=4 batch=1 done=4 total=4 iteration=1 remaining=0
 
 # Parse global options first
 args=()
@@ -392,15 +393,22 @@ if [[ $# -gt 0 ]]; then shift; fi
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --task)      TASK="$2"; shift 2 ;;
-    --count)     COUNT="$2"; shift 2 ;;
-    --batch)     BATCH="$2"; shift 2 ;;
     --labels)    LABELS="$2"; shift 2 ;;
-    --done)      DONE="$2"; shift 2 ;;
-    --total)     TOTAL="$2"; shift 2 ;;
-    --iteration) ITERATION="$2"; shift 2 ;;
-    --remaining) REMAINING="$2"; shift 2 ;;
+    --count|--batch|--done|--total|--iteration|--remaining)
+      flag=${1#--}
+      shift
+      printf -v "$flag" '%s' "${1-}"
+      if [[ $# -gt 0 ]]; then shift; fi
+      ;;
     *)           shift ;;
   esac
+done
+
+for flag in count batch done total iteration remaining; do
+  if ! [[ "${!flag}" =~ ^(0|[1-9][0-9]{0,8})$ ]]; then
+    printf "ERROR: --%s must be a non-negative integer, got '%s'\n" "$flag" "${!flag}" >&2
+    exit 1
+  fi
 done
 
 # Split labels into array
@@ -410,13 +418,13 @@ if [[ -n "${LABELS:-}" ]]; then
 fi
 
 case "$COMMAND" in
-  manifest)    scene_manifest "${TASK:-Task}" "${COUNT:-4}" ;;
-  dispatch)    scene_dispatch "${BATCH:-1}" ${LABEL_ARR[@]+"${LABEL_ARR[@]}"} ;;
+  manifest)    scene_manifest "${TASK:-Task}" "$count" ;;
+  dispatch)    scene_dispatch "$batch" ${LABEL_ARR[@]+"${LABEL_ARR[@]}"} ;;
   working)     scene_working ${LABEL_ARR[@]+"${LABEL_ARR[@]}"} ;;
-  return)      scene_return "${BATCH:-1}" ${LABEL_ARR[@]+"${LABEL_ARR[@]}"} ;;
-  synthesize)  scene_synthesize "${DONE:-4}" "${TOTAL:-4}" ;;
+  return)      scene_return "$batch" ${LABEL_ARR[@]+"${LABEL_ARR[@]}"} ;;
+  synthesize)  scene_synthesize "$done" "$total" ;;
   complete)    scene_complete "${TASK:-Task}" ;;
-  ralph-iter)  scene_ralph_iter "${ITERATION:-1}" "${REMAINING:-0}" ;;
+  ralph-iter)  scene_ralph_iter "$iteration" "$remaining" ;;
   full-demo)   scene_full_demo ;;
   *)           echo "Unknown scene: $COMMAND" >&2; exit 1 ;;
 esac

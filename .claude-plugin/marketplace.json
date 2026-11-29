@@ -12,7 +12,7 @@
       "name": "context",
       "source": "./plugins/context",
       "description": "Two skills for working with large content and past sessions, plus the agents they use. context:shield keeps the context window from overflowing by delegating token-heavy reads (URLs, Figma frames, wiki pages, code directories) to isolated sub-agents that return short summaries, and hands multi-batch work to ralph-loop. context:search finds past Claude Code conversations by topic, date, branch or project, shows them verbatim, and can summarize them.",
-      "version": "1.2.0"
+      "version": "1.3.0"
     },
     {
       "name": "demo-video",
@@ -48,7 +48,7 @@
       "name": "spec",
       "source": "./plugins/spec",
       "description": "Three skills for story specs in one plugin. spec:create writes a template-compliant story spec from a plan, requirements file, prompt or GitHub issue, with TDD implementation steps, success metrics, a Figma mockup gate for UI stories and vertical splitting for large stories. spec:review checks a spec against the real codebase and architecture and adds verified sub-tasks, an API test plan and design simplification notes. spec:implement builds a reviewed spec end-to-end: feature branch, sub-tasks, acceptance checks and a PR.",
-      "version": "1.0.6"
+      "version": "1.0.7"
     },
     {
       "name": "statusline",
@@ -60,7 +60,7 @@
       "name": "ui-design",
       "source": "./plugins/ui-design",
       "description": "Interactive Figma UI design, with the UX-expert agent it uses. ui-design:figma brainstorms with you, tracks progress, builds Figma-native mockups through the Figma MCP, and extracts existing Figma designs as input for specs, plans and code. It starts the figma-ux-expert agent (ui-design:figma-ux-expert) to research real-world references before it proposes design directions.",
-      "version": "1.1.0"
+      "version": "1.1.1"
     }
   ]
 }
