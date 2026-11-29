@@ -1,6 +1,7 @@
 """lib/config.py (#146): load, validate, init, and the CLI's exit codes."""
 import json
 import os
+import stat
 import subprocess
 import sys
 
@@ -178,6 +179,35 @@ def test_init_writes_the_file_from_stdin():
     assert written["version"] == 1 and written["plan_week"] == TEST_CFG["plan_week"]
 
 
+@pytest.mark.parametrize("existing", [False, True], ids=["new", "existing"])
+def test_init_writes_private_config(cfg_home, existing):
+    gbc = load_lib()
+    old_mask = os.umask(0o022)
+    try:
+        if existing:
+            write_config(cfg_home, cfg_copy()).chmod(0o644)
+        path = gbc.init_config(cfg_copy())
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    finally:
+        os.umask(old_mask)
+
+
+def test_init_cleans_up_on_replace_failure(monkeypatch):
+    gbc = load_lib()
+
+    def fail_replace(src, dst):
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+    old_mask = os.umask(0o022)
+    try:
+        with pytest.raises(gbc.ConfigError, match="cannot write.*replace failed"):
+            gbc.init_config(cfg_copy())
+        assert not list(gbc.config_path().parent.glob("*.tmp"))
+    finally:
+        os.umask(old_mask)
+
+
 def test_init_refuses_a_different_section_without_force():
     gbc = load_lib()
     assert run_cli("init", "--require", "plan_week", stdin=_payload()).returncode == 0
@@ -289,10 +319,16 @@ def test_init_writes_through_a_config_symlink(cfg_home, tmp_path):
     path = cfg_home / "github-board" / "config.json"
     path.parent.mkdir(parents=True)
     path.symlink_to(target)
-    r = run_cli("init", "--require", "create_board",
-                stdin=json.dumps({"create_board": {"template_owner": "octo-org", "template_number": 4}}))
+    target.chmod(0o644)
+    old_mask = os.umask(0o022)
+    try:
+        r = run_cli("init", "--require", "create_board",
+                    stdin=json.dumps({"create_board": {"template_owner": "octo-org", "template_number": 4}}))
+    finally:
+        os.umask(old_mask)
     assert r.returncode == 0, r.stderr
     assert path.is_symlink() and os.readlink(path) == str(target)
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
     written = json.loads(target.read_text())
     assert written["create_board"]["template_number"] == 4
     assert written["plan_week"] == TEST_CFG["plan_week"]
