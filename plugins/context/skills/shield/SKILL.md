@@ -151,19 +151,19 @@ Agent({
 })
 ```
 
-4. After agents return, record each result. If the agent's reply starts with `FAILED:` (404, login wall, empty page, missing file), mark the source failed with the text after `FAILED:` as the reason, so a dead page is never stored as a finding:
+4. After agents return, use the Write tool to save each reply to `<OUTPUT_DIR>/reply-N.md` before running either command, using the source index for `N`. If the reply starts with `FAILED:`, save only the text after `FAILED:` and mark the source failed. Never write the reply with `echo`, `printf`, or a heredoc, and never put it inline in the command.
 ```bash
 "${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" mark-failed \
   --manifest "<OUTPUT_DIR>/manifest.json" \
   --index N \
-  --reason "why the source could not be read"
+  --reason-file "<OUTPUT_DIR>/reply-N.md"
 ```
 Otherwise mark it done:
 ```bash
 "${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh" mark-done \
   --manifest "<OUTPUT_DIR>/manifest.json" \
   --index N \
-  --summary "the agent's distilled summary"
+  --summary-file "<OUTPUT_DIR>/reply-N.md"
 ```
 
 5. Check status — if items remain, repeat for the next batch. If status says `BLOCKED`, only failed sources are left: fix the source or tell the user which ones failed, and retry one with `mark-done`. Then proceed to Step 4 (Synthesize). `summaries` lists failed sources apart from the summaries, so say so in the report.
@@ -175,7 +175,7 @@ Delegate the entire batch-processing loop to `/ralph-loop`. Each iteration gets 
 **Invoke ralph-loop with this pattern:**
 
 ```
-/ralph-loop Process one batch per iteration from shield manifest OUTPUT_DIR/manifest.json then exit. Scripts at ${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh. Each iteration: check status, if COMPLETE or BLOCKED then collect summaries and synthesize and name any failed sources and output promise DONE, otherwise get next-batch, for each figma item one at a time first read it yourself with the Figma MCP tool get_design_context, and if Claude Code saved the result to a file pass that path as its location, otherwise save the result once to OUTPUT_DIR/figma-INDEX.md and pass that path as its location since sub-agents cannot call MCP tools, spawn 3 parallel agents of subagent type context:content-distiller with sonnet model, passing each item as the prompt, mark each done or mark-failed when the agent reply starts with FAILED, then exit so ralph gives a fresh context for the next batch. --completion-promise DONE --max-iterations MAX
+/ralph-loop Process one batch per iteration from shield manifest OUTPUT_DIR/manifest.json then exit. Scripts at ${CLAUDE_SKILL_DIR}/scripts/manage-manifest.sh. Each iteration: check status, if COMPLETE or BLOCKED then collect summaries and synthesize and name any failed sources and output promise DONE, otherwise get next-batch, for each figma item one at a time first read it yourself with the Figma MCP tool get_design_context, and if Claude Code saved the result to a file pass that path as its location, otherwise save the result once to OUTPUT_DIR/figma-INDEX.md and pass that path as its location since sub-agents cannot call MCP tools, spawn 3 parallel agents of subagent type context:content-distiller with sonnet model, passing each item as the prompt, write each agent reply to OUTPUT_DIR/reply-INDEX.md with the Write tool. When a reply starts with FAILED: save only the text after the prefix and use mark-failed with --reason-file. For all other replies use mark-done with --summary-file. Then exit so ralph gives a fresh context for the next batch. --completion-promise DONE --max-iterations MAX
 ```
 
 **Replace** `OUTPUT_DIR` and `MAX` with actual values. The script path is already filled in. Set `MAX` to `TOTAL_BATCHES + 2` (extra headroom for the synthesis iteration and any retries).
@@ -186,7 +186,7 @@ Delegate the entire batch-processing loop to `/ralph-loop`. Each iteration gets 
 1. Reads manifest from disk → checks status
 2. If COMPLETE or BLOCKED (only failed sources left) → collects summaries, synthesizes report and names the failed sources, outputs `<promise>DONE</promise>`
 3. Otherwise → gets next batch (items already carry the task), reads each Figma item itself one at a time and points its location at a file that holds it, then spawns parallel content-distiller agents
-4. Marks items done with summaries, or failed with a reason → exits
+4. Saves each reply with the Write tool and passes the path to `mark-done --summary-file` or `mark-failed --reason-file` → exits
 5. Stop hook feeds the same prompt back → next iteration with fresh context
 
 **Token economics:**

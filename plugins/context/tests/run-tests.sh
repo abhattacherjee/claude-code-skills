@@ -404,6 +404,64 @@ OUT="$(cat "$M")"
 json_is "reset clears every summary and failure reason" 'all(s["summary"] is None and s["status"] == "pending" and "reason" not in s for s in d["sources"])'
 run_in "$PROJ" "$MM" status --manifest "$M"
 check "after reset the run is IN PROGRESS again" 0 'STATUS: IN PROGRESS — 3 items'
+
+# Agent output is read literally, including the final newline.
+reply_dir="$TMP/reply run"
+run_in "$PROJ" "$MM" create --task "Record agent replies" --output-dir "$reply_dir" \
+  "file:specs/story.md,label=Spec" "url:https://example.com/a,label=Page A"
+check "create a manifest for reply-file tests" 0 '^Manifest created:'
+reply_manifest="$reply_dir/manifest.json"
+summary_file="$reply_dir/reply-0.md"
+reason_file="$reply_dir/reply-1.md"
+cat > "$summary_file" <<'EOF'
+`id` $(touch PWNED) "q" 'a'
+end
+EOF
+printf '404 "not found"\nTry again later.\n' > "$reason_file"
+
+run_in "$PROJ" "$MM" mark-done --manifest "$reply_manifest" --index 0 --summary-file "$summary_file"
+check "mark-done accepts --summary-file" 0 'Marked done: \[0\] Spec'
+if jq -e --rawfile reply "$summary_file" '.sources[0] | .status == "done" and .summary == $reply' "$reply_manifest" >/dev/null; then
+  ok "mark-done stores the exact file contents"
+else
+  bad "mark-done stores the exact file contents" "status or summary differs"
+fi
+[[ ! -e "$PROJ/PWNED" ]] && ok "mark-done does not execute reply text" || bad "mark-done does not execute reply text" "PWNED exists"
+
+run_in "$PROJ" "$MM" mark-failed --manifest "$reply_manifest" --index 1 --reason-file "$reason_file"
+check "mark-failed accepts --reason-file" 0 'Marked failed: \[1\] Page A'
+if jq -e --rawfile reply "$reason_file" '.sources[1] | .status == "failed" and .reason == $reply and .summary == null' "$reply_manifest" >/dev/null; then
+  ok "mark-failed stores the exact file contents and sets status failed"
+else
+  bad "mark-failed stores the exact file contents and sets status failed" "status, reason, or summary differs"
+fi
+
+ln -s "$summary_file" "$reply_dir/symlink"
+: > "$reply_dir/empty"
+printf ' \t\r\n' > "$reply_dir/whitespace"
+before="$(cksum < "$reply_manifest")"
+for command in mark-done mark-failed; do
+  case "$command" in
+    mark-done) field=summary ;;
+    mark-failed) field=reason ;;
+  esac
+  for invalid in both both-with-empty-value missing directory symlink empty whitespace no-text-value no-file-value; do
+    case "$invalid" in
+      both) args=("--$field" "inline" "--$field-file" "$summary_file"); message='not both' ;;
+      both-with-empty-value) args=("--$field-file" "$summary_file" "--$field" ""); message='not both' ;;
+      missing) args=("--$field-file" "$reply_dir/missing"); message='not found' ;;
+      directory) args=("--$field-file" "$reply_dir"); message='not found' ;;
+      symlink) args=("--$field-file" "$reply_dir/symlink"); message='symlink' ;;
+      empty|whitespace) args=("--$field-file" "$reply_dir/$invalid"); message='empty' ;;
+      no-text-value) args=("--$field"); message="--$field is required" ;;
+      no-file-value) args=("--$field-file"); message="--$field is required" ;;
+    esac
+    run_in "$PROJ" "$MM" "$command" --manifest "$reply_manifest" --index 0 "${args[@]}"
+    check "$command refuses $invalid input" 1 "" "$message"
+    [[ "$(cksum < "$reply_manifest")" == "$before" ]] && ok "$command with $invalid input leaves the manifest byte-identical" || bad "$command with $invalid input leaves the manifest byte-identical" "manifest changed"
+  done
+done
+
 run_in "$PROJ" "$SHIELD/manage-manifest.sh" status --manifest "$TMP/no-such-manifest.json"
 check "status: missing manifest exits 1 with a message" 1 "" 'Manifest not found'
 run_in "$PROJ" "$SHIELD/manage-manifest.sh" status
@@ -704,6 +762,20 @@ grep -Fq 'subagent_type: "context:content-distiller"' "$SKILLS/shield/SKILL.md" 
 grep -Fq 'subagent_type: "context:conversation-summarizer"' "$SKILLS/search/SKILL.md" && ok "search starts subagent_type context:conversation-summarizer" || bad "search starts subagent_type context:conversation-summarizer" "line not found in search/SKILL.md"
 grep -Eq '^Task\(' "$SKILLS/search/SKILL.md" && bad "search starts its agent with Agent(...), not the old Task(...)" "a Task( line is still there" || ok "search starts its agent with Agent(...), not the old Task(...)"
 grep -Fq 'manage-manifest.sh" mark-failed' "$SKILLS/shield/SKILL.md" && ok "shield Step 3 tells the model how to record a failed source (mark-failed)" || bad "shield Step 3 tells the model how to record a failed source (mark-failed)" "no mark-failed command in shield/SKILL.md"
+if grep -Fq -- '--summary-file' "$SKILLS/shield/SKILL.md" &&
+   grep -Fq -- '--reason-file' "$SKILLS/shield/SKILL.md" &&
+   ! grep -Fq -- '--summary "the agent' "$SKILLS/shield/SKILL.md"; then
+  ok "shield tells the model to pass agent replies by file"
+else
+  bad "shield tells the model to pass agent replies by file" "missing a file flag or found an inline agent summary"
+fi
+if ralph_prompt="$(grep '^/ralph-loop ' "$SKILLS/shield/SKILL.md")" &&
+   [[ "$ralph_prompt" != *$'\n'* ]] &&
+   ! grep -q '[()<>`]' <<< "$ralph_prompt"; then
+  ok "shield ralph-loop prompt is one line without special characters"
+else
+  bad "shield ralph-loop prompt is one line without special characters" "$ralph_prompt"
+fi
 grep -Fq 'FAILED:' "$AGENTS/content-distiller.md" && grep -Fq 'FAILED:' "$SKILLS/shield/SKILL.md" && ok "the distiller and shield Step 3 agree on the FAILED: prefix" || bad "the distiller and shield Step 3 agree on the FAILED: prefix" "FAILED: missing from agents/content-distiller.md or shield/SKILL.md"
 grep -Fq 'subagent_type: "general-purpose"' "$SKILLS/shield/SKILL.md" && bad "shield no longer starts a general-purpose agent for the distiller" "found subagent_type general-purpose" || ok "shield no longer starts a general-purpose agent for the distiller"
 # (The README may say where the old loose copies lived, so it is not checked here.)
