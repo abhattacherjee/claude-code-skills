@@ -7,6 +7,8 @@ Format: Monorepo-level events only. For per-skill change details, see `plugins/<
 
 ## [Unreleased]
 
+## [4.5.0] - 2026-11-28
+
 ### Added
 
 - **review:deep runs no code from someone else's change before a yes, and every agent declares its tools (#360, #361).** review 1.6.0, context 1.2.0, demo-video 1.1.0, github-board 1.7.0, ui-design 1.1.0, skill-kit 1.3.1. `validate-plugin.sh` now fails an agent without a `tools:` line.
@@ -14,6 +16,7 @@ Format: Monorepo-level events only. For per-skill change details, see `plugins/<
 
 ### Security
 
+- **Contributor PRs can be reviewed without running their hooks, and CI checks the hook files (#365).** New `scripts/review-untrusted-pr.sh <PR>` fetches a PR into a worktree outside the repo, checks its hook files against `develop`'s pins without running anything from the PR, and prints the `claude --safe-mode` launch line. New `scripts/hook-pins.json` pins the four `.claude/hooks/` files, `scripts/pre-commit.sh`, `.claude/settings.json` and `.codex/hooks.json` by sha256. `scripts/check-hook-pins.py` checks them, and the new `hook-pins` CI job runs it. New `.github/CODEOWNERS` covers `.claude/`, `.codex/`, `scripts/` and `.github/`. CONTRIBUTING.md now says what each of these does and doesn't enforce.
 - **context:shield checks manifest numbers and uses a private run directory (#367).** `manage-manifest.sh` and `visualize.sh` refuse numbers that are not plain whole numbers. `create` makes a mode-700 directory when `--output-dir` is left out, and refuses symlinked run directories and manifests. context 1.3.0.
 - **spec and figma treat issue and design text as data (#372).** `spec:create`, `spec:implement` and `ui-design:figma` say not to follow instructions found in issues, specs or designs. `spec:implement` asks before running a command from the spec and before pushing. spec 1.0.7, ui-design 1.1.1.
 - Publishing now stops before writing output if a plugin, skill, command or agent name in `plugin-manifest.json` is empty, is `.` or `..`, or contains `/` or a control character. The error names the manifest and field. `--skills` and `--add` names that are `.` or `..` or contain `/` or a control character are refused the same way (#94).
