@@ -16,16 +16,28 @@ pytestmark = pytest.mark.skipif(shutil.which("jq") is None or shutil.which("git"
 
 _STUB = r'''#!/usr/bin/env bash
 echo "$*" >> "$GH_LOG"
-jqf=""; fields=""; prev=""
+jqf=""; fields=""; prev=""; repo_flag=""
 for a in "$@"; do
   [ "$prev" = "--jq" ] && jqf="$a"; [ "$prev" = "-q" ] && jqf="$a"
-  [ "$prev" = "--json" ] && fields="$a"; prev="$a"
+  [ "$prev" = "--json" ] && fields="$a"; [ "$prev" = "--repo" ] && repo_flag="$a"; prev="$a"
 done
 out() { if [ -n "$jqf" ]; then printf '%s' "$1" | jq -r "$jqf"; else printf '%s\n' "$1"; fi; }
+# With UPSTREAM set, gh's default repo is upstream: a call with no --repo, or with another
+# repo's --repo, gets the UP_* answers. A call for origin's url gets the usual ones.
+origin_url="https://github.com/${REPO_NAME:-octo/app}"
+if [ -n "${UPSTREAM:-}" ] && [ "${repo_flag:-}" != "$origin_url" ]; then
+  ALL_JSON="${UP_ALL_JSON:-[]}"; OPEN_JSON="${UP_OPEN_JSON:-[]}"
+fi
 case "$1 $2" in
   "repo view")
     case "$*" in *"--json url"*) [ "${URL_RC:-0}" != 0 ] && exit "$URL_RC" ;; esac
-    out "{\"nameWithOwner\":\"${REPO_NAME:-octo/app}\",\"url\":\"https://github.com/${REPO_NAME:-octo/app}\"}"; exit 0 ;;
+    name="${REPO_NAME:-octo/app}"
+    case "${3:-}" in
+      --*|"") [ -n "${UPSTREAM:-}" ] && name="$UPSTREAM" ;;
+      *) [ "${VIEW_RC:-0}" != 0 ] && { echo "bad repo: $3" >&2; exit "$VIEW_RC"; }
+         [ -n "${PUSH_REPO:-}" ] && [ "$3" = "${PUSH_URL_MATCH:-}" ] && name="$PUSH_REPO" ;;
+    esac
+    out "{\"nameWithOwner\":\"$name\",\"url\":\"https://github.com/$name\"}"; exit 0 ;;
   "pr list")
     case "$*" in
       *app/dependabot*) printf '%s\n' "${PRS:-}"; exit 0 ;;

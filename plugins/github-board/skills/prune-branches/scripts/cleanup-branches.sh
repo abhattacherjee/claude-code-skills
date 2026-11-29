@@ -76,17 +76,6 @@ if ! command -v jq &>/dev/null; then
   exit 1
 fi
 
-REPO=$(gh repo view --json nameWithOwner -q '.nameWithOwner' 2>/dev/null) || {
-  echo "ERROR: Could not determine GitHub repo. Run 'gh auth login' first." >&2
-  exit 1
-}
-REPO_OWNER="${REPO%%/*}"
-# The token also covers the repo's remote config, so it cannot apply to another repo or push URL.
-# These raw values go into the token and are never printed (a URL can hold credentials).
-GH_URL=$(gh repo view --json url -q '.url' 2>/dev/null) && [[ -n "$GH_URL" ]] || {
-  echo "ERROR: Could not read the repo url (gh repo view --json url). Nothing was changed." >&2
-  exit 1
-}
 # git resolves insteadOf / pushInsteadOf rewrites and an empty pushurl reset. A push goes to every
 # line it prints. The raw list goes into the token and is never printed (a URL can hold credentials).
 PUSH_URLS=$(git remote get-url --push --all origin 2>/dev/null) || {
@@ -94,6 +83,34 @@ PUSH_URLS=$(git remote get-url --push --all origin 2>/dev/null) || {
   exit 1
 }
 PUSH_COUNT=$(printf '%s\n' "$PUSH_URLS" | grep -c . || true)
+# The repo is origin's, never gh's default repo (gh repo set-default, GH_REPO): in a fork that
+# defaults to upstream, an upstream PR with the same branch name and tip is not proof (#400).
+# Every gh pr / gh issue call below passes --repo "$GH_URL". gh is given origin's URL with any
+# user[:password]@ removed (argv shows in ps), and its stderr is dropped: it echoes the URL.
+strip_userinfo() { sed -E 's#^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@#\1#'; }
+ORIGIN_FETCH=$(git remote get-url origin 2>/dev/null | strip_userinfo) && [[ -n "$ORIGIN_FETCH" ]] || {
+  echo "ERROR: Could not read origin's URL. Nothing was changed." >&2
+  exit 1
+}
+NOT_GITHUB="ERROR: origin is not a GitHub repo gh can read (a local path or an SSH host alias?), or gh is not logged in. Nothing was changed."
+REPO=$(gh repo view "$ORIGIN_FETCH" --json nameWithOwner -q '.nameWithOwner' 2>/dev/null) \
+  && [[ -n "$REPO" ]] || { echo "$NOT_GITHUB" >&2; exit 1; }
+REPO_OWNER="${REPO%%/*}"
+# The token also covers the repo's remote config, so it cannot apply to another repo or push URL.
+# These raw values go into the token and are never printed (a URL can hold credentials).
+GH_URL=$(gh repo view "$ORIGIN_FETCH" --json url -q '.url' 2>/dev/null) && [[ -n "$GH_URL" ]] || {
+  echo "ERROR: Could not read the repo url (gh repo view --json url). Nothing was changed." >&2
+  exit 1
+}
+# The merge proof comes from the repo origin fetches from; a delete goes to its push URLs. A push
+# URL gh resolves to another repo, or cannot resolve, makes --delete refuse (dry run: a warning).
+PUSH_ELSEWHERE=false
+while IFS= read -r push_url; do
+  [[ -n "$push_url" && "$push_url" != "$(git remote get-url origin 2>/dev/null)" ]] || continue
+  push_repo=$(gh repo view "$(printf '%s\n' "$push_url" | strip_userinfo)" --json nameWithOwner \
+    -q '.nameWithOwner' 2>/dev/null) || push_repo=""
+  [[ -n "$push_repo" && "$push_repo" == "$REPO" ]] || PUSH_ELSEWHERE=true
+done <<< "$PUSH_URLS"
 # Who may write a tracking issue: the repo owner, plus the logins in the optional config list
 # prune_branches.tracking_issue_authors (e.g. a triage bot). No config means owner only. A
 # bot is never trusted just for being a bot: any installed GitHub App can open issues.
@@ -122,6 +139,16 @@ if [[ "$PUSH_COUNT" -gt 1 ]]; then
   fi
 fi
 
+if $PUSH_ELSEWHERE; then
+  if $DRY_RUN; then
+    echo "WARN: origin pushes to a different repo than it fetches from; --delete will refuse."
+    echo ""
+  else
+    echo "Refusing to delete: origin pushes to a different repo than it fetches from." >&2
+    exit 2
+  fi
+fi
+
 DELETE_LOCAL=()
 DELETE_REMOTE=()
 CLOSE_PRS=()
@@ -137,7 +164,8 @@ unknown_branch() {
 
 merged_pr_heads() {
   gh pr list --state all --head "$1" --json state,headRefOid,isCrossRepository \
-    --jq '.[] | select(.state == "MERGED" and .isCrossRepository == false) | .headRefOid'
+    --jq '.[] | select(.state == "MERGED" and .isCrossRepository == false) | .headRefOid' \
+    --repo "$GH_URL"
 }
 
 # A replace ref must not make an unmerged commit look like an ancestor.
@@ -233,7 +261,8 @@ while IFS= read -r branch; do
   [[ "$branch" == temp-* || "$branch" == feature/temp-* ]] || continue
   saw_temp=true
   read_remote_tip "$branch" || continue
-  if ! open_prs=$(gh pr list --state open --head "$branch" --json number --jq 'length' 2>/dev/null) \
+  if ! open_prs=$(gh pr list --state open --head "$branch" --json number --jq 'length' \
+      --repo "$GH_URL" 2>/dev/null) \
       || ! [[ "$open_prs" =~ ^[0-9]+$ ]]; then
     unknown_branch "$branch" "PR lookup failed"
     continue
@@ -280,7 +309,7 @@ echo "--- Category 4: Superseded Dependabot PRs ---"
 # Fetch all open Dependabot PRs: number|headRefName|title
 gh pr list --state open --author "app/dependabot" \
   --json number,headRefName,title \
-  --jq '.[] | "\(.number)|\(.headRefName)|\(.title)"' \
+  --jq '.[] | "\(.number)|\(.headRefName)|\(.title)"' --repo "$GH_URL" \
   2>/dev/null > "$TMPDIR_CLEANUP/dependabot_prs.txt" || true
 
 # For each PR with a versioned branch name, extract dep_key and PR number
@@ -376,12 +405,12 @@ if [[ -f "$TMPDIR_CLEANUP/dependabot_prs.txt" ]]; then
     issue_refs=""
     if [[ "$number" =~ ^[0-9]+$ ]]; then
       if ! raw_issues=$(gh issue list --state all --search "PR #$number" --limit 100 \
-          --json number,title,state,body,author 2>/dev/null); then
+          --json number,title,state,body,author --repo "$GH_URL" 2>/dev/null); then
         echo "  WARN: could not search issues for PR #$number; leaving it open"
         continue
       fi
       issue_refs=$(printf '%s' "$raw_issues" | jq -r \
-        --arg n "$number" --argjson authors "$AUTHORS_JSON" --arg url "https://github.com/$REPO/pull/$number" '
+        --arg n "$number" --argjson authors "$AUTHORS_JSON" --arg url "$GH_URL/pull/$number" '
         .[]
         | select(((.title // "") + "\n" + (.body // ""))
                  | test("(^|[^A-Za-z0-9_])PR #" + $n + "([^0-9A-Za-z_]|$)")
@@ -589,7 +618,7 @@ for entry in ${CLOSE_PRS[@]+"${CLOSE_PRS[@]}"}; do
   pr_number="${entry%%|*}"
   newer_pr="${entry##*|}"
 
-  if gh pr close "$pr_number" --comment "Superseded by PR #$newer_pr (newer version). Closed by cleanup script." 2>/dev/null; then
+  if gh pr close "$pr_number" --comment "Superseded by PR #$newer_pr (newer version). Closed by cleanup script." --repo "$GH_URL" 2>/dev/null; then
     echo "  Closed PR #$pr_number (superseded by #$newer_pr)"
   else
     echo "  SKIPPED PR #$pr_number (could not close)"
@@ -616,7 +645,7 @@ Closing this PR since the work is tracked via the issue(s) above. Dependabot nor
 ---
 *Closed by cleanup-branches.sh (Category 5: issue-tracked)*"
 
-  if gh pr close "$pr_number" --comment "$close_comment" 2>/dev/null; then
+  if gh pr close "$pr_number" --comment "$close_comment" --repo "$GH_URL" 2>/dev/null; then
     echo "  Closed PR #$pr_number (tracked via issues)"
   else
     echo "  SKIPPED PR #$pr_number (could not close)"

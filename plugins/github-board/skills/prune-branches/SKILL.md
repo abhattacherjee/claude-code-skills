@@ -27,11 +27,13 @@ Git Flow workflows and Dependabot generate many branches. After squash-merges, h
 
 Always show the user the `=== Plan ===` lines and get a yes before step 2. Never use a token unless the user has seen the plan it belongs to. If step 2 exits 4, show the new plan and ask again.
 
+The repo is always origin's: the script asks gh about origin's URL (`gh repo view <origin url>`, with any `user[:password]@` removed) and passes `--repo <its url>` to every `gh pr` and `gh issue` call. gh's default repo (`gh repo set-default`, `GH_REPO`) is never used, so in a fork whose default is upstream, an upstream PR does not count. If gh cannot read origin as a GitHub repo (a local path, an SSH host alias such as `git@work:owner/repo.git`), the run exits 1 before the audit; use a `github.com` URL for origin. If a push URL resolves to a different repo than the fetch URL, `--delete` exits 2 before any write (`Refusing to delete: origin pushes to a different repo than it fetches from.`), and the dry run warns.
+
 The dry run prints the audit, then `=== Plan ===`. The first plan line is `repo <owner/name>`. Next come one `push <url>` line per push URL, as git resolves it (`git remote get-url --push --all origin`, so `insteadOf`, `pushInsteadOf` and an empty `pushurl` reset count), with any `user[:password]@` part removed. The token also hashes the repo's `gh repo view` url and the raw push URLs, which are never printed, so a token only works for the repo and push URLs it was made for. If the repo url lookup or the push URL lookup fails, the run exits 1 before the plan. `--delete` needs one push URL: with more than one it exits 2 (`Refusing to delete: origin has more than one push URL.`) before any write, and the dry run warns. One sorted line per action follows. The line formats are `push <url>`, `local <branch> <sha>`, `remote <branch> <sha>`, `close <pr> superseded-by <newer>`, and `close <pr> tracked`. The last line is `Plan token: <token>`. Step 2 rebuilds the plan and applies it only if the token matches. A missing or different token prints the plan and changes no branch, PR or issue.
 
 - `0` OK.
-- `1` Not a git repo, `gh` or `jq` is missing, or the run could not read the repo or origin's push URLs; nothing was changed.
-- `2` Usage error (an argument is unknown or `--confirm` has no value), or `--delete` with more than one push URL.
+- `1` Not a git repo, `gh` or `jq` is missing, or the run could not read origin's URL, its GitHub repo or its push URLs; nothing was changed.
+- `2` Usage error (an argument is unknown or `--confirm` has no value), or `--delete` with more than one push URL or with a push URL for another repo.
 - `3` A lookup failed. The affected branches were left alone. With `--delete`, the run still applies the planned actions and leaves the UNKNOWN branches alone.
 - `4` No token was provided or the plan changed.
 - `5` At least one planned action was not applied: a remote delete was refused or the branch moved, a PR close failed, or a local delete was skipped (for example the branch changed, is checked out in a worktree, or was not verified merged). A branch that is already gone is not a skip. 5 wins over 3.
@@ -59,7 +61,7 @@ When a PR is squash-merged, the original commits don't appear in the target bran
 error: the branch 'feature/xyz' is not fully merged
 ```
 
-The script checks `gh pr list --state all --head <branch>`. It deletes the branch only if a merged PR is from the same repo (`isCrossRepository == false`) and its head commit equals the local tip. The delete is `git branch -D`, after a check that the branch still sits at the audited SHA. Otherwise, or if the lookup fails, the branch is skipped.
+The script checks `gh pr list --state all --head <branch> --repo <origin's url>`. It deletes the branch only if a merged PR is from the same repo (`isCrossRepository == false`) and its head commit equals the local tip. The delete is `git branch -D`, after a check that the branch still sits at the audited SHA. Otherwise, or if the lookup fails, the branch is skipped.
 
 ### The script does not detect remote-only `feature/*` branches
 
@@ -76,6 +78,10 @@ Because the branches were squash-merged, `git merge-base --is-ancestor origin/<b
   branches=$(git for-each-ref --format='%(refname:strip=3)' \
     'refs/remotes/origin/feature/' 'refs/remotes/origin/release/' \
     'refs/remotes/origin/hotfix/') || { printf '%s\n' 'UNKNOWN (branch lookup failed)'; exit 1; }
+  # Ask about origin's repo, not gh's default (an upstream in a fork).
+  repo_url=$(gh repo view "$(git remote get-url origin | sed -E 's#^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@#\1#')" \
+    --json url -q .url 2>/dev/null) && [[ -n "$repo_url" ]] \
+    || { printf '%s\n' 'UNKNOWN (origin is not a GitHub repo gh can read)'; exit 1; }
 
   while IFS= read -r b; do
     [[ -n "$b" ]] || continue
@@ -84,7 +90,8 @@ Because the branches were squash-merged, `git merge-base --is-ancestor origin/<b
       continue
     fi
     if ! heads=$(gh pr list --state all --head "$b" --json state,headRefOid,isCrossRepository \
-      --jq '.[] | select(.state == "MERGED" and .isCrossRepository == false) | .headRefOid'); then
+      --jq '.[] | select(.state == "MERGED" and .isCrossRepository == false) | .headRefOid' \
+      --repo "$repo_url"); then
       printf '%s %s UNKNOWN\n' "$b" "$tip"
       continue
     fi
