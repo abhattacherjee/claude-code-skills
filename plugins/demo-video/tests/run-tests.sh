@@ -1386,6 +1386,18 @@ run_in "$FM" env "$FMENV" FM_LOG="$TMP/fm-log" "$PRO/fetch-music.sh" --url-file 
 check "no --out exits 2 with the usage" 2 "" 'Usage:'
 run_in "$FM" env "$FMENV" FM_LOG="$TMP/fm-log" "$PRO/fetch-music.sh" --url-file
 check "--url-file with no value exits 2" 2 "" 'Option --url-file needs a value'
+echo "narrator: text goes through a file, never the command line (#366)"
+lacks "the narrator does not type text into say" "$AGENTS/product-video-narrator.md" 'say -v'
+lacks "the narrator has no inline Node TTS program" "$AGENTS/product-video-narrator.md" 'import OpenAI'
+lacks "the narrator puts no --instructions on the command line" "$AGENTS/product-video-narrator.md" '--instructions'
+has "the narrator runs the generate-voiceover.sh path it is given" "$AGENTS/product-video-narrator.md" '"<generateVoiceover>" narration.json'
+has "the narrator never passes --install" "$AGENTS/product-video-narrator.md" 'Never pass `--install` yourself'
+has "produce SKILL.md passes the narrator the generate-voiceover.sh path" "$SKILLS/produce/SKILL.md" 'as `generateVoiceover`'
+if grep -E 'scripts/generate-voiceover\.sh' -A3 "$SKILLS/produce/SKILL.md" | grep -q -- '--instructions "'; then
+  bad "produce SKILL.md shows no --instructions text on the generate-voiceover.sh command" "found one"
+else
+  ok "produce SKILL.md shows no --instructions text on the generate-voiceover.sh command"
+fi
 lacks "the music curator returns no shell command" "$AGENTS/product-video-music-curator.md" 'downloadCommand'
 has "the music curator returns downloadUrl" "$AGENTS/product-video-music-curator.md" '"downloadUrl"'
 has "produce SKILL.md downloads the track with fetch-music.sh" "$SKILLS/produce/SKILL.md" 'scripts/fetch-music.sh" --url-file'

@@ -169,13 +169,12 @@ Save the storyteller's per-scene narration as JSON:
 ]
 ```
 
-Run the script below, or hand the job to the `product-video-narrator` agent with `subagent_type: "demo-video:product-video-narrator"` (pass it the narration JSON, the voice, the provider and the output directory).
+Run the script below, or hand the job to the `product-video-narrator` agent with `subagent_type: "demo-video:product-video-narrator"` (pass it the narration JSON, the voice, the provider, the output directory, and the absolute path of the `generate-voiceover.sh` in the command below as `generateVoiceover`). Write the narration JSON with the Write tool, never inline in a command, and put each scene's delivery style in its `"instructions"` field, not on the command line.
 
 Generate audio:
 ```bash
 "${CLAUDE_SKILL_DIR}/scripts/generate-voiceover.sh" narration.json ./public/audio \
-  --provider openai --voice coral \
-  --instructions "Speak warmly and calmly, like a thoughtful host."
+  --provider openai --voice coral
 ```
 
 ### Audio Integration in Remotion
