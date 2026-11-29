@@ -573,14 +573,16 @@ def test_unclosed_comment_hides_what_github_hides(body, expected):
     "x<!--\n" * 10922,
     ("x <!--\n\n" * 8000) + "-->",
     "x" + "<!-- " * 13000 + "\n\n" + "-->" * 100,
-    # Long runs of block quote and list markers before the openers.
+    # Long runs of block quote and list markers before the openers. Each body is about 200 KB,
+    # about three times GitHub's 65,536-character PR body limit. The linear scan takes at most
+    # 0.02 s on each (measured 2026-11-29), so the 0.5 s bound holds under a loaded -n auto run.
     ">" * 200000 + "<!--",
     "> " * 100000 + "x <!--",
-    ("-" * 5000 + "<!--") * 400,
-    ("- " * 2500 + "x <!--\n") * 400,
-    (">" * 2000 + " <!--\n") * 1000,
-    ("1. " * 1000 + "x\n") * 2000,
-    ("> " * 50 + "x\n") * 20000,
+    ("-" * 500 + "<!--") * 400,
+    ("- " * 250 + "x <!--\n") * 400,
+    (">" * 200 + " <!--\n") * 1000,
+    ("1. " * 100 + "x\n") * 700,
+    ("> " * 50 + "x\n") * 2000,
 ])
 def test_mid_line_unclosed_comments_are_read_quickly(body):
     start = time.perf_counter()
