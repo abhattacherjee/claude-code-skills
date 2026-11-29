@@ -30,7 +30,7 @@ All scripts are in this skill's `scripts/` directory and are standalone. Run eac
 
 ```bash
 # Scaffold a new project (no existing project needed)
-"${CLAUDE_SKILL_DIR}/scripts/scaffold-project.sh" <PROJECT_DIR> --name "<NAME>" --aspect 9:16 --skip-install
+"${CLAUDE_SKILL_DIR}/scripts/scaffold-project.sh" <PROJECT_DIR> --name "<NAME>" --aspect 9:16
 
 # Capture screenshots
 "${CLAUDE_SKILL_DIR}/scripts/capture-screenshots.sh" ./public/screenshots --url https://myapp.com
@@ -65,9 +65,11 @@ cd <PROJECT_DIR>
 
 Options:
 - `--name "<NAME>"` sets the `name` in `package.json`. Without it, the name is the directory name. Use it when the user gave a project name. npm only accepts lowercase letters, digits and hyphens, so for "Launch Reel" pass `launch-reel` and keep "Launch Reel" as the title inside the video.
-- `--skip-install` writes the files and does not run `npm install`. Use it when there is no network or you want to install later.
+- `--install` also runs `npm install`. Without it the script writes the files, installs nothing and prints a `Would install:` line. Show the user that line. Ask the user, then run again with `--install` only after they say yes. Never add `--install` on your own. `--skip-install` is still accepted and means the default.
 
-The script creates a complete Remotion + Tailwind + Lucide project with Google Fonts pre-configured. If `<PROJECT_DIR>/remotion.config.ts` already exists, it leaves the files alone and only runs `npm install` (skipped with `--skip-install`), so running it again after a failed install finishes the install.
+The script creates a complete Remotion + Tailwind + Lucide project with Google Fonts pre-configured. Every dependency in `package.json` is pinned to an exact version. If `<PROJECT_DIR>/remotion.config.ts` already exists, it leaves the files alone (and with `--install` only runs `npm install`), so running it again after a failed install finishes the install.
+
+`capture-screenshots.sh` and `generate-voiceover.sh` (OpenAI) need `playwright@1.65.1` and `openai@7.57.0` in the project. When one is missing the script exits 3 with a `Would install:` line and installs nothing: show it to the user, and with their yes run the same command again with `--install` added. A sub-agent never adds `--install`; it reports the exit 3 back.
 
 ### Step 0b: Voice Selection Brainstorm (INTERACTIVE)
 

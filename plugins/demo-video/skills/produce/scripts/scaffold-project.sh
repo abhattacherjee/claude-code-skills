@@ -14,7 +14,9 @@ Arguments:
 Options:
   --name <name>         Project name (default: derived from directory name)
   --aspect <ratio>      Aspect ratio: 9:16, 16:9, or 1:1 (default: 9:16)
-  --skip-install        Skip npm install
+  --install             Also run npm install (ask the user first). Without it the
+                        files are written and nothing is installed.
+  --skip-install        The default; still accepted
   -h, --help            Show this help
 
 Examples:
@@ -29,7 +31,8 @@ EOF
 PROJECT_DIR=""
 PROJECT_NAME=""
 ASPECT="9:16"
-SKIP_INSTALL=false
+INSTALL=false
+SKIP_FLAG=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -42,12 +45,18 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --name) PROJECT_NAME="$2"; shift 2 ;;
     --aspect) ASPECT="$2"; shift 2 ;;
-    --skip-install) SKIP_INSTALL=true; shift ;;
+    --install) INSTALL=true; shift ;;
+    --skip-install) SKIP_FLAG=true; shift ;;
     -h|--help) usage 0 ;;
     -*) echo "Unknown option: $1" >&2; exit 2 ;;
     *) PROJECT_DIR="$1"; shift ;;
   esac
 done
+
+if $INSTALL && $SKIP_FLAG; then
+  echo "Use --install or --skip-install, not both" >&2
+  exit 2
+fi
 
 if [[ -z "$PROJECT_DIR" ]]; then
   echo "Error: project directory is required" >&2
@@ -73,10 +82,11 @@ echo "  Aspect: $ASPECT (${WIDTH}x${HEIGHT})"
 echo ""
 
 # npm install, in the current directory. A failed install fails the script.
+# package.json pins every direct dependency to an exact version.
 install_deps() {
   echo "Installing dependencies..."
   # Keep the output so a failed install is not hidden by the pipe to tail.
-  NPM_OUT=$(npm install 2>&1) || {
+  NPM_OUT=$(npm install --no-audit --no-fund 2>&1) || {
     printf '%s\n' "$NPM_OUT" | tail -n 5 >&2
     echo "Error: npm install failed in $PROJECT_DIR" >&2
     echo "Run this script again to retry the install." >&2
@@ -85,14 +95,22 @@ install_deps() {
   printf '%s\n' "$NPM_OUT" | tail -n 3
 }
 
-# An existing project keeps its files. The install still runs (unless --skip-install),
-# so a rerun after a failed install finishes it. npm install is quick when nothing changed.
+# Without --install: say what would be installed and how to install it after a yes.
+install_note() {
+  echo "Would install: the npm packages pinned in $PROJECT_DIR/package.json (npm install)"
+  echo "Ask the user, then run again with --install."
+}
+
+# An existing project keeps its files. With --install the install still runs, so a rerun
+# after a failed install finishes it. npm install is quick when nothing changed.
 if [[ -d "$PROJECT_DIR" ]] && [[ -f "$PROJECT_DIR/remotion.config.ts" ]]; then
   echo "Remotion project already exists at $PROJECT_DIR"
   echo "Skipping scaffold — using existing project."
-  if ! $SKIP_INSTALL; then
+  if $INSTALL; then
     cd "$PROJECT_DIR"
     install_deps
+  else
+    install_note
   fi
   exit 0
 fi
@@ -117,7 +135,7 @@ cat > package.json <<PJSON
   "dependencies": {
     "@remotion/cli": "4.0.435",
     "@remotion/tailwind-v4": "4.0.435",
-    "lucide-react": "latest",
+    "lucide-react": "1.72.0",
     "react": "19.2.3",
     "react-dom": "19.2.3",
     "remotion": "4.0.435",
@@ -232,8 +250,11 @@ export const MyComposition: React.FC = () => {
 COMP
 
 # Install dependencies
-if ! $SKIP_INSTALL; then
+if $INSTALL; then
   install_deps
+else
+  echo ""
+  install_note
 fi
 
 echo ""

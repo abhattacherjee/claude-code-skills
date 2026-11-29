@@ -384,13 +384,33 @@ printf '#!/bin/sh\nif [ "$1" = "-m" ] && [ "$2" = "pip" ]; then\n  echo "pip $*"
 printf '#!/bin/sh\necho "ffmpeg version 9.9 fake"\n' > "$TMP/deps-bin/ffmpeg"
 chmod +x "$TMP/deps-bin/python3" "$TMP/deps-bin/ffmpeg"
 : > "$TMP/deps-log"
-run_in "$PROJ" env PATH="$TMP/deps-bin:$TMP/stubs:$PATH" PYTHONPATH="$TMP/nocv" DEPS_LOG="$TMP/deps-log" FAKE_PIP=pep668 "$REC/install-deps.sh"
-check "a Python that refuses pip (PEP 668): exit 1, pointing at a venv or --user" 1 "" 'python3 -m venv'
-case "$ERR" in *"--user pyobjc-framework-Quartz"*) ok "the PEP 668 message names the --user command" ;; *) bad "the PEP 668 message names the --user command" "$ERR" ;; esac
-grep -Fq 'pip -m pip install pyobjc-framework-Quartz' "$TMP/deps-log" && ok "the installer uses python3 -m pip" || bad "the installer uses python3 -m pip" "$(cat "$TMP/deps-log")"
+# Without --install nothing is installed: it lists the pinned set and exits 3 (#371).
 run_in "$PROJ" env PATH="$TMP/deps-bin:$TMP/stubs:$PATH" PYTHONPATH="$TMP/nocv" DEPS_LOG="$TMP/deps-log" FAKE_PIP=ok "$REC/install-deps.sh"
+check "missing packages without --install: exit 3, the pinned list and the ask step" 3 'Would install:'
+case "$OUT" in *"pyobjc-framework-Quartz==13.0 opencv-python==4.14.0.94 numpy==2.5.4"*"Ask the user, then run again with --install."*) ok "the would-install list shows the exact pins, then the ask step" ;; *) bad "the would-install list shows the exact pins, then the ask step" "$OUT" ;; esac
+[[ ! -s "$TMP/deps-log" ]] && ok "without --install pip is never run" || bad "without --install pip is never run" "$(cat "$TMP/deps-log")"
+run_in "$PROJ" env PATH="$TMP/deps-bin:$TMP/stubs:$PATH" PYTHONPATH="$TMP/nocv" DEPS_LOG="$TMP/deps-log" FAKE_PIP=pep668 "$REC/install-deps.sh" --install
+check "a Python that refuses pip (PEP 668): exit 1, pointing at a venv" 1 "" 'python3 -m venv'
+grep -Eq '^pip -m pip install --only-binary :all: -c [^ ]+ pyobjc-framework-Quartz==13.0 opencv-python==4.14.0.94 numpy==2.5.4$' "$TMP/deps-log" \
+  && ok "--install runs one python3 -m pip call: wheels only, a constraints file, exact pins" \
+  || bad "--install runs one python3 -m pip call: wheels only, a constraints file, exact pins" "$(cat "$TMP/deps-log")"
+[[ "$(grep -c '^pip ' "$TMP/deps-log")" == 1 ]] && ok "--install calls pip once for the whole set" || bad "--install calls pip once for the whole set" "$(cat "$TMP/deps-log")"
+run_in "$PROJ" env PATH="$TMP/deps-bin:$TMP/stubs:$PATH" PYTHONPATH="$TMP/nocv" DEPS_LOG="$TMP/deps-log" FAKE_PIP=ok "$REC/install-deps.sh" --install --bogus
+check "a second argument exits 2" 2 "" 'Unknown option: --bogus'
+run_in "$PROJ" env PATH="$TMP/deps-bin:$TMP/stubs:$PATH" PYTHONPATH="$TMP/nocv" DEPS_LOG="$TMP/deps-log" FAKE_PIP=ok "$REC/install-deps.sh" --install
 check "pip says yes but the imports still fail: exit 1 and names them" 1 "" 'still missing after the install: pyobjc-framework-Quartz opencv-python numpy'
 case "$OUT" in *"All dependencies installed"*) bad "no 'All dependencies installed' when something is missing" "$OUT" ;; *) ok "no 'All dependencies installed' when something is missing" ;; esac
+# A python3 older than 3.12 (or one that cannot say its version) is refused before any check.
+mkdir -p "$TMP/oldpy-bin" "$TMP/badpy-bin"
+printf '#!/bin/sh\necho "python3 $*" >> "$DEPS_LOG"\necho 3.11\n' > "$TMP/oldpy-bin/python3"
+printf '#!/bin/sh\nexit 1\n' > "$TMP/badpy-bin/python3"
+chmod +x "$TMP/oldpy-bin/python3" "$TMP/badpy-bin/python3"
+: > "$TMP/deps-log"
+run_in "$PROJ" env PATH="$TMP/oldpy-bin:$TMP/deps-bin:$TMP/stubs:$PATH" DEPS_LOG="$TMP/deps-log" "$REC/install-deps.sh" --install
+check "python3 3.11: exit 1, naming the 3.12 floor" 1 "" 'version 3.11; the pinned packages need Python 3.12 or newer'
+[[ "$(grep -c . "$TMP/deps-log")" == 1 ]] && ok "python3 3.11: only the version is asked, pip never runs" || bad "python3 3.11: only the version is asked, pip never runs" "$(cat "$TMP/deps-log")"
+run_in "$PROJ" env PATH="$TMP/badpy-bin:$TMP/deps-bin:$TMP/stubs:$PATH" DEPS_LOG="$TMP/deps-log" "$REC/install-deps.sh"
+check "a python3 that cannot report its version counts as too old: exit 1" 1 "" 'version unknown'
 
 echo "record.sh"
 run_in "$PROJ" "$REC/record.sh" --help
@@ -685,9 +705,9 @@ rm -f "$HOME_DIR/Desktop/demo-final.mp4" "$HOME_DIR/Desktop/demo-video-only.mp4"
 
 echo "render-timeline.py and the opencv scripts"
 run_in "$PROJ" env PYTHONPATH="$TMP/nocv" "$REC/render-timeline.py"
-check "render-timeline.py without opencv exits 1 and says what to install" 1 "" 'pip3 install opencv-python numpy'
+check "render-timeline.py without opencv exits 1 and says what to install" 1 "" 'opencv-python numpy. Run install-deps.sh'
 run_in "$PROJ" env PYTHONPATH="$TMP/nocv" "$REC/extract-frames.py" video.mp4 cursor.jsonl
-check "extract-frames.py without opencv exits 1 and says what to install" 1 "" 'pip3 install opencv-python'
+check "extract-frames.py without opencv exits 1 and says what to install" 1 "" 'opencv-python. Run install-deps.sh'
 
 echo "smart-zoom.py and cursor-tracker.py (opencv and Quartz blocked)"
 # Not named as commands in SKILL.md (record.sh runs them), so their --help is checked here.
@@ -814,7 +834,7 @@ check "a video that does not open exits 1 with a message" 1 "" 'cannot open the 
 run_in "$PV" env PYTHONPATH="$TMP/fakecv" "$REC/preview-timeline.py" raw.mp4 zoom.json timeline.json tts --no-serve
 check "a hold past the end of the video: exit 0 with a warning" 0 "" '1 of 2 preview frames could not be read'
 run_in "$PV" env PYTHONPATH="$TMP/nocv" "$REC/preview-timeline.py" raw.mp4 zoom.json timeline.json tts --no-serve
-check "without opencv: exit 1 and says what to install" 1 "" 'pip3 install opencv-python'
+check "without opencv: exit 1 and says what to install" 1 "" 'opencv-python. Run install-deps.sh'
 
 # The server, the HTML and the mp3 copy, driven through the module: a server on a free
 # 127.0.0.1 port in a thread, and requests with chosen Host and Origin headers.
@@ -961,9 +981,9 @@ run_in "$PROJ" "$PRO/task-manifest.sh" --help
 check "--help exits 0 and shows usage" 0 'Usage: task-manifest.sh'
 
 echo "scaffold-project.sh (produce)"
-# The produce SKILL.md must show --name and --skip-install on scaffold-project.sh. A live run read the old text
+# The produce SKILL.md must show --name on scaffold-project.sh. A live run read the old text
 # and told the user the script takes no name.
-for opt in --name --skip-install; do
+for opt in --name; do
   grep -E 'scripts/scaffold-project\.sh' "$SKILLS/produce/SKILL.md" | grep -qF -- "$opt" \
     && ok "produce SKILL.md shows $opt on the scaffold-project.sh command" \
     || bad "produce SKILL.md shows $opt on the scaffold-project.sh command" "no scaffold-project.sh line in SKILL.md has $opt"
@@ -1002,28 +1022,41 @@ done
 (cd "$TMP/work" && cenv "$PRO/scaffold-project.sh" ./-dashdir --skip-install >/dev/null 2>&1) \
   && file_json_is "a project directory named -dashdir: the name is -dashdir" "$TMP/work/-dashdir/package.json" 'd["name"] == "-dashdir"' \
   || bad "a project directory named -dashdir: scaffolds" "exit non-zero"
-# Without --skip-install the script runs npm install. A failing install must fail the script
+# With --install the script runs npm install. A failing install must fail the script
 # (a pipe to tail used to hide it), and a working one must be called once, in the project.
+# Without --install it writes the files, installs nothing and says how to install (#371).
 mkdir -p "$TMP/npm-fail" "$TMP/npm-ok"
 printf '#!/bin/sh\necho "npm ERR! boom"\nexit 1\n' > "$TMP/npm-fail/npm"
 printf '#!/bin/sh\necho "$PWD: npm $*" >> "%s/npm-ok-log"\necho added 1 package\n' "$TMP" > "$TMP/npm-ok/npm"
 chmod +x "$TMP/npm-fail/npm" "$TMP/npm-ok/npm"
-run_in "$PROJ" env PATH="$TMP/npm-fail:$PATH" "$PRO/scaffold-project.sh" "$TMP/work/npm-fails"
+run_in "$PROJ" env PATH="$TMP/npm-ok:$PATH" "$PRO/scaffold-project.sh" "$TMP/work/no-flag"
+check "no --install: the files are written, exit 0" 0 'Would install: the npm packages pinned in'
+case "$OUT" in *"Ask the user, then run again with --install."*) ok "no --install: it says to ask, then rerun with --install" ;; *) bad "no --install: it says to ask, then rerun with --install" "$OUT" ;; esac
+[[ -f "$TMP/work/no-flag/package.json" && ! -e "$TMP/npm-ok-log" ]] && ok "no --install: package.json is written and npm never runs" || bad "no --install: package.json is written and npm never runs" "log: $(cat "$TMP/npm-ok-log" 2>/dev/null)"
+run_in "$PROJ" env PATH="$TMP/npm-ok:$PATH" "$PRO/scaffold-project.sh" "$TMP/work/no-flag"
+check "no --install on an existing project: exit 0, says what it would install" 0 'Would install:'
+[[ ! -e "$TMP/npm-ok-log" ]] && ok "no --install on an existing project: npm never runs" || bad "no --install on an existing project: npm never runs" "log: $(cat "$TMP/npm-ok-log")"
+run_in "$PROJ" "$PRO/scaffold-project.sh" "$TMP/work/both" --install --skip-install
+check "--install with --skip-install exits 2" 2 "" 'not both'
+[[ ! -e "$TMP/work/both" ]] && ok "--install with --skip-install creates nothing" || bad "--install with --skip-install creates nothing" "directory exists"
+file_json_is "package.json pins every dependency to an exact version (no latest, no ^ or ~)" "$TMP/work/no-flag/package.json" 'all(__import__("re").fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", v) for s in ("dependencies", "devDependencies") for v in d[s].values())'
+file_json_is "lucide-react is pinned to 1.72.0" "$TMP/work/no-flag/package.json" 'd["dependencies"]["lucide-react"] == "1.72.0"'
+run_in "$PROJ" env PATH="$TMP/npm-fail:$PATH" "$PRO/scaffold-project.sh" "$TMP/work/npm-fails" --install
 check "a failing npm install exits 1 and says so" 1 "" 'npm install failed'
 case "$ERR" in *"npm ERR! boom"*) ok "a failing npm install shows the end of the npm output on stderr" ;; *) bad "a failing npm install shows the end of the npm output on stderr" "$ERR" ;; esac
-run_in "$PROJ" env PATH="$TMP/npm-ok:$PATH" "$PRO/scaffold-project.sh" "$TMP/work/npm-works"
+run_in "$PROJ" env PATH="$TMP/npm-ok:$PATH" "$PRO/scaffold-project.sh" "$TMP/work/npm-works" --install
 check "a working npm install exits 0" 0 'Project scaffolded'
-[[ "$(cat "$TMP/npm-ok-log" 2>/dev/null)" == "$TMP/work/npm-works: npm install" ]] && ok "npm install ran once, inside the new project" || bad "npm install ran once, inside the new project" "log: $(cat "$TMP/npm-ok-log" 2>/dev/null)"
+[[ "$(cat "$TMP/npm-ok-log" 2>/dev/null)" == "$TMP/work/npm-works: npm install --no-audit --no-fund" ]] && ok "npm install ran once, inside the new project" || bad "npm install ran once, inside the new project" "log: $(cat "$TMP/npm-ok-log" 2>/dev/null)"
 # A rerun after a failed install finishes the install (the files exist from the first run).
 rm -f "$TMP/npm-ok-log"
-run_in "$PROJ" env PATH="$TMP/npm-ok:$PATH" "$PRO/scaffold-project.sh" "$TMP/work/npm-fails"
+run_in "$PROJ" env PATH="$TMP/npm-ok:$PATH" "$PRO/scaffold-project.sh" "$TMP/work/npm-fails" --install
 check "a rerun after a failed npm install exits 0" 0 'already exists'
-[[ "$(cat "$TMP/npm-ok-log" 2>/dev/null)" == "$TMP/work/npm-fails: npm install" ]] && ok "a rerun after a failed npm install runs npm install in the project" || bad "a rerun after a failed npm install runs npm install in the project" "log: $(cat "$TMP/npm-ok-log" 2>/dev/null)"
+[[ "$(cat "$TMP/npm-ok-log" 2>/dev/null)" == "$TMP/work/npm-fails: npm install --no-audit --no-fund" ]] && ok "a rerun after a failed npm install runs npm install in the project" || bad "a rerun after a failed npm install runs npm install in the project" "log: $(cat "$TMP/npm-ok-log" 2>/dev/null)"
 rm -f "$TMP/npm-ok-log"
 run_in "$PROJ" env PATH="$TMP/npm-ok:$PATH" "$PRO/scaffold-project.sh" "$TMP/work/npm-fails" --skip-install
 check "a rerun with --skip-install exits 0" 0 'already exists'
 [[ ! -e "$TMP/npm-ok-log" ]] && ok "a rerun with --skip-install runs no npm install" || bad "a rerun with --skip-install runs no npm install" "log: $(cat "$TMP/npm-ok-log")"
-run_in "$PROJ" env PATH="$TMP/npm-fail:$PATH" "$PRO/scaffold-project.sh" "$TMP/work/npm-fails"
+run_in "$PROJ" env PATH="$TMP/npm-fail:$PATH" "$PRO/scaffold-project.sh" "$TMP/work/npm-fails" --install
 check "a rerun whose npm install fails again exits 1" 1 "" 'npm install failed'
 run_in "$PROJ" "$PRO/scaffold-project.sh" "$TMP/work/bad-aspect" --skip-install --aspect 4:3
 check "an unknown aspect ratio exits 2 with a message" 2 "" 'Unknown aspect ratio'
@@ -1207,6 +1240,35 @@ skip "capture-screenshots.sh capture: needs Playwright, a browser and a running 
 
 # A fake playwright package in the project's node_modules stands in for the real one. Its
 # browser logs each call and "screenshots" by writing the path. FAKE_PW_FAIL makes goto throw.
+echo "capture-screenshots.sh and generate-voiceover.sh: a missing package (needs node)"
+# With no playwright or openai in the project: exit 3 and install nothing without --install;
+# with --install, one npm call for the exact pinned version, scripts off (#371).
+if command -v node >/dev/null 2>&1; then
+  NI="$TMP/no-pkg proj"
+  mkdir -p "$NI" "$TMP/ni-bin"
+  printf '#!/bin/sh\necho "npm $*" >> "$NI_LOG"\nexit 0\n' > "$TMP/ni-bin/npm"
+  printf '#!/bin/sh\necho "npx $*" >> "$NI_LOG"\nexit 0\n' > "$TMP/ni-bin/npx"
+  chmod +x "$TMP/ni-bin/npm" "$TMP/ni-bin/npx"
+  printf '[{"scene":"hook","text":"Hi."}]' > "$NI/n.json"
+  : > "$TMP/ni-log"
+  run_in "$NI" env PATH="$TMP/ni-bin:$TMP/stubs:$PATH" NI_LOG="$TMP/ni-log" "$PRO/capture-screenshots.sh" shots
+  check "capture: no playwright and no --install exits 3" 3 "" 'Would install: playwright@1.65.1'
+  case "$ERR" in *"Ask the user, then run again with --install."*) ok "capture: says to ask, then rerun with --install" ;; *) bad "capture: says to ask, then rerun with --install" "$ERR" ;; esac
+  run_in "$NI" env PATH="$TMP/ni-bin:$TMP/stubs:$PATH" NI_LOG="$TMP/ni-log" OPENAI_API_KEY=dummy "$PRO/generate-voiceover.sh" --provider openai n.json out
+  check "voiceover: no openai package and no --install exits 3" 3 "" 'Would install: openai@7.57.0'
+  [[ ! -s "$TMP/ni-log" ]] && ok "without --install neither script runs npm or npx" || bad "without --install neither script runs npm or npx" "$(cat "$TMP/ni-log")"
+  run_in "$NI" env PATH="$TMP/ni-bin:$TMP/stubs:$PATH" NI_LOG="$TMP/ni-log" "$PRO/capture-screenshots.sh" shots --install
+  check "capture --install: the stub installs nothing, so it still cannot load playwright: exit 1" 1 "" 'still cannot be loaded'
+  grep -Fxq 'npm install --no-save --ignore-scripts --no-audit --no-fund playwright@1.65.1' "$TMP/ni-log" && ok "capture --install: npm installs playwright@1.65.1 with scripts off" || bad "capture --install: npm installs playwright@1.65.1 with scripts off" "$(cat "$TMP/ni-log")"
+  grep -Fxq 'npx --no-install playwright install chromium' "$TMP/ni-log" && ok "capture --install: the browser comes from the installed playwright (npx --no-install)" || bad "capture --install: npx --no-install playwright install chromium" "$(cat "$TMP/ni-log")"
+  : > "$TMP/ni-log"
+  run_in "$NI" env PATH="$TMP/ni-bin:$TMP/stubs:$PATH" NI_LOG="$TMP/ni-log" OPENAI_API_KEY=dummy "$PRO/generate-voiceover.sh" --provider openai --install n.json out
+  check "voiceover --install: the stub installs nothing: exit 1" 1 "" 'still cannot be loaded'
+  grep -Fxq 'npm install --no-save --ignore-scripts --no-audit --no-fund openai@7.57.0' "$TMP/ni-log" && ok "voiceover --install: npm installs openai@7.57.0 with scripts off" || bad "voiceover --install: npm installs openai@7.57.0 with scripts off" "$(cat "$TMP/ni-log")"
+else
+  skip "capture-screenshots.sh and generate-voiceover.sh missing package: node is not installed"
+fi
+
 echo "capture-screenshots.sh: the capture program (fake playwright package, needs node)"
 if command -v node >/dev/null 2>&1; then
   CS="$TMP/cs proj"
@@ -1386,6 +1448,18 @@ run_in "$FM" env "$FMENV" FM_LOG="$TMP/fm-log" "$PRO/fetch-music.sh" --url-file 
 check "no --out exits 2 with the usage" 2 "" 'Usage:'
 run_in "$FM" env "$FMENV" FM_LOG="$TMP/fm-log" "$PRO/fetch-music.sh" --url-file
 check "--url-file with no value exits 2" 2 "" 'Option --url-file needs a value'
+echo "installs are asked for, not assumed (#371)"
+# No SKILL.md, agent or README shows a command with --install; the docs tell the model to run
+# without it, show the list and ask. figma lives in ui-design and is checked there.
+hits="$(grep -rn -- '--install' "$SKILLS"/*/SKILL.md "$AGENTS" "$ROOT/README.md" | grep -E '\.sh"? [^`]*--install' || true)"
+[[ -z "$hits" ]] && ok "no doc example runs an installer with --install" || bad "no doc example runs an installer with --install" "$hits"
+for f in "$SKILLS/record/SKILL.md" "$SKILLS/produce/SKILL.md"; do
+  has "$(basename "$(dirname "$f")") SKILL.md says to ask the user before --install" "$f" 'Ask the user, then run again with `--install` only after they say yes'
+  has "$(basename "$(dirname "$f")") SKILL.md forbids adding --install unasked" "$f" 'Never add `--install` on your own'
+done
+hits="$(grep -rnE 'pip3? install [a-z]' "$SKILLS"/*/SKILL.md "$ROOT/README.md" "$SKILLS"/record/scripts/*.py | grep -v '==' || true)"
+[[ -z "$hits" ]] && ok "no doc or script hint names an unpinned pip install" || bad "no doc or script hint names an unpinned pip install" "$hits"
+
 echo "narrator: text goes through a file, never the command line (#366)"
 lacks "the narrator does not type text into say" "$AGENTS/product-video-narrator.md" 'say -v'
 lacks "the narrator has no inline Node TTS program" "$AGENTS/product-video-narrator.md" 'import OpenAI'

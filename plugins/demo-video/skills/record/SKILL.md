@@ -16,7 +16,7 @@ description of what they're demoing and the AI crafts the narrative around it.
 ## Quick Check
 
 ```bash
-# Install dependencies
+# Check dependencies (installs nothing; exit 3 lists what is missing)
 "${CLAUDE_SKILL_DIR}/scripts/install-deps.sh"
 
 # Record (Ctrl+C to stop) — captures screen + cursor + window bounds
@@ -24,6 +24,10 @@ description of what they're demoing and the AI crafts the narrative around it.
 
 # Then tell Claude: "process my recording into a demo video"
 ```
+
+When `install-deps.sh` exits 3, it prints a `Would install:` list (Homebrew ffmpeg and exact
+pip versions). Show the user that list. Ask the user, then run again with `--install` only after they say yes.
+Never add `--install` on your own. The pinned packages need Python 3.12 or newer.
 
 ## Pipeline Overview
 
@@ -422,7 +426,7 @@ The Voiceover Timing Fixer and Post-Production Editor roles are handled by the l
 | `render-timeline.py` | Render video from integrated timeline with zoom |
 | `mix-audio.py` | Mix TTS audio segments into rendered video at timestamps |
 | `smart-zoom.py` | Legacy heuristic zoom modes (focus/click/velocity) |
-| `install-deps.sh` | Install ffmpeg, pyobjc, opencv, numpy |
+| `install-deps.sh` | Check ffmpeg, pyobjc, opencv, numpy; with `--install`, install pinned versions |
 
 `generate-tts.py`, `build-timeline.py`, `render-timeline.py` and `mix-audio.py` use fixed paths. They read and write `voiceover-script.json`, `zoom-script.json`, `tts/` and `integrated-timeline.json` under `~/Desktop/zoom-analysis`. `render-timeline.py` reads the raw video `~/Desktop/screen-recording-20260315-084024-raw.mp4` and writes `~/Desktop/demo-video-only.mp4`. `mix-audio.py` reads that file and writes `~/Desktop/demo-final.mp4`. `build-timeline.py` also has a fixed list of speech segment ids (`speech_groups`). `build-timeline.py` and `apply-zoom-script.py` read `hold_frames` from `zoom-script.json`. These four scripts are a worked example of Steps 6 to 7.6, not tools to run unchanged: copy one, edit those values, and run your copy.
 
@@ -430,10 +434,11 @@ The Voiceover Timing Fixer and Post-Production Editor roles are handled by the l
 
 | Dependency | Install | Purpose |
 |------------|---------|---------|
-| ffmpeg | `brew install ffmpeg` | Screen capture + video encoding |
-| pyobjc-framework-Quartz | `pip3 install pyobjc-framework-Quartz` | Cursor + window tracking |
-| opencv-python | `pip3 install opencv-python` | Frame extraction + processing |
-| numpy | (with opencv) | Array operations |
+| python3 | 3.12 or newer | Runs the scripts; the pinned packages need it |
+| ffmpeg | `install-deps.sh` (Homebrew, asks first) | Screen capture + video encoding |
+| pyobjc-framework-Quartz | `install-deps.sh` (`==13.0`, asks first) | Cursor + window tracking |
+| opencv-python | `install-deps.sh` (`==4.14.0.94`, asks first) | Frame extraction + processing |
+| numpy | `install-deps.sh` (`==2.5.4`, asks first) | Array operations |
 | OPENAI_API_KEY | `export OPENAI_API_KEY=sk-...` | Narration: `generate-tts.py` (OpenAI only) |
 
 macOS only. Requires Screen Recording permission for Terminal. Click tracking

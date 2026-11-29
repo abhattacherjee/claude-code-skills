@@ -20,6 +20,9 @@ Options:
   --dpr <n>                Device pixel ratio (default: 2)
   --hide-selectors <sel>   CSS selectors to hide before capture (comma-separated)
   --fullpage               Capture full-page screenshots for scrolling effects
+  --install                Install playwright@1.65.1 and its Chromium if missing
+                           (ask the user first). Without it, a missing playwright
+                           exits 3 and nothing is installed.
   -h, --help               Show this help
 
 For a custom click-through flow, write your own Playwright script.
@@ -40,6 +43,7 @@ VIEWPORT="390x844"
 DPR=2
 HIDE_SELECTORS=".fixed"
 FULLPAGE=false
+INSTALL=false
 OUTPUT_DIR=""
 
 while [[ $# -gt 0 ]]; do
@@ -57,6 +61,7 @@ while [[ $# -gt 0 ]]; do
     --dpr) DPR="$2"; shift 2 ;;
     --hide-selectors) HIDE_SELECTORS="$2"; shift 2 ;;
     --fullpage) FULLPAGE=true; shift ;;
+    --install) INSTALL=true; shift ;;
     -h|--help) usage 0 ;;
     -*) echo "Unknown option: $1" >&2; exit 2 ;;
     *) OUTPUT_DIR="$1"; shift ;;
@@ -84,15 +89,21 @@ fi
 
 mkdir -p "$OUTPUT_DIR"
 
-# Load playwright from the current directory; install it there if missing.
+# Load playwright from the current directory. Install it there only with --install.
+PLAYWRIGHT_PKG="playwright@1.65.1"
 if ! node -e 'require.resolve("playwright")' >/dev/null 2>&1; then
-  echo "Installing playwright in $PWD ..."
-  if ! NPM_OUT=$(npm install --no-save playwright 2>&1); then
+  if ! $INSTALL; then
+    echo "Would install: $PLAYWRIGHT_PKG (npm, in $PWD) and its Chromium browser" >&2
+    echo "Ask the user, then run again with --install." >&2
+    exit 3
+  fi
+  echo "Installing $PLAYWRIGHT_PKG in $PWD ..."
+  if ! NPM_OUT=$(npm install --no-save --ignore-scripts --no-audit --no-fund "$PLAYWRIGHT_PKG" 2>&1); then
     printf '%s\n' "$NPM_OUT" | tail -n 5 >&2
     echo "Error: npm install playwright failed in $PWD" >&2
     exit 1
   fi
-  if ! NPX_OUT=$(npx playwright install chromium 2>&1); then
+  if ! NPX_OUT=$(npx --no-install playwright install chromium 2>&1); then
     printf '%s\n' "$NPX_OUT" | tail -n 5 >&2
     echo "Error: npx playwright install chromium failed" >&2
     exit 1
