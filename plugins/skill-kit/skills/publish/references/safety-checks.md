@@ -7,8 +7,8 @@ What the publish scripts refuse, and what to do about it. Every refusal below ex
 A `skills[].source`, `commands[].source`, `agents[].source` or non-empty `hooks.source` in `plugin-manifest.json` must resolve (by physical path, after `..` and links are followed) to a place under one of these:
 
 - the manifest's own directory
-- `$SKILLS_HOME` (default `~/.claude/skills`)
-- `$MONOREPO_DIR`, when set
+- the `SKILLS_HOME` directory (default `~/.claude/skills`)
+- the `MONOREPO_DIR` directory, when set
 - `~/.claude/commands`
 - `~/.claude/agents`
 
@@ -32,7 +32,7 @@ Skill names typed into `sync-individual-repos.sh`, the `name` in a skill's front
 
 ## `--init`: `--public` and a secret scan
 
-`sync-monorepo.sh --init` creates a public GitHub repo, so it needs `--public`. Without it the script exits 1 before writing anything. `--dry-run --init` still previews without the flag.
+The `--init` mode of the monorepo sync script creates a public GitHub repo, so it needs `--public`. Without it the script exits 1 before writing anything. `--dry-run --init` still previews without the flag.
 
 After `git add` and before the first commit, the script checks the staged file names and added lines with the same patterns as `scripts/pre-commit.sh` (`SECRET_PATTERN`, `.env` files, key files). On a hit, or if the scan cannot run, it removes the `.git` it just made, prints the file names and the kind of match (never the matched text) and exits 1. There is no override. Fix or remove the flagged file and run `--init` again; the scan runs again on every attempt.
 

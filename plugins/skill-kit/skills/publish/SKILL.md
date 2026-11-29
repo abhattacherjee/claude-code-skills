@@ -15,7 +15,7 @@ metadata:
 is automatically assembled and synced as an installable plugin. Bare skills (without manifests)
 are synced as standalone directories. Both live in the `claude-code-skills` monorepo.
 
-> **Safety checks (#370, #379).** Manifest sources must sit under the manifest dir, `$SKILLS_HOME`, `$MONOREPO_DIR`, `~/.claude/commands` or `~/.claude/agents`. Symlinks in what is copied, and secret-like files, are refused or left out. `--init` needs `--public`. `install-plugin.sh` touches only skills it installed (`--force` replaces). Details and exit paths: [references/safety-checks.md](references/safety-checks.md).
+> **Safety checks (#370, #379).** Manifest sources must sit under the manifest dir, the `SKILLS_HOME` and `MONOREPO_DIR` directories, `~/.claude/commands` or `~/.claude/agents`. Symlinks in what is copied, and secret-like files, are refused or left out. `--init` needs `--public`. `install-plugin.sh` touches only skills it installed (`--force` replaces). Details and exit paths: [references/safety-checks.md](references/safety-checks.md).
 
 ## Quick Reference
 
