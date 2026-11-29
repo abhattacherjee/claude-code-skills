@@ -2,6 +2,12 @@
 
 All notable changes to the **skill-kit** plugin are documented here.
 
+## [1.4.1] - 2026-11-29
+
+### Fixed
+
+- `publish` 1.4.1: `validate-plugin.sh` reads YAML tags, anchors and aliases in an agent's `tools:` line, and fails any item that is not a tool name (#384).
+
 ## [1.4.0] - 2026-11-28
 
 ### Security
