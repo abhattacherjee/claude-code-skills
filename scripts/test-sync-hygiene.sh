@@ -8480,6 +8480,14 @@ cp "$r401/skills/seed-skill/SKILL.md" "$r401/repo/.hid/SKILL.md"
 touch "$r401/repo/.hid/old.key"
 check_refused401 "a hidden top-level skill copy" .hid/old.key
 rm -rf "$r401/skills/.hid" "$r401/repo/.hid"
+# X-001: a top-level copy whose SKILL.md is missing is still a copy (the source
+# has one, so the sync would write into it).
+rm -f "$r401/repo/seed-skill/SKILL.md"
+mkdir -p "$r401/repo/seed-skill/scripts"
+touch "$r401/repo/seed-skill/scripts/old.key"
+check_refused401 "a top-level copy with no SKILL.md" seed-skill/scripts/old.key
+rm -f "$r401/repo/seed-skill/scripts/old.key"
+cp "$r401/skills/seed-skill/SKILL.md" "$r401/repo/seed-skill/SKILL.md"
 # Only .git is pruned.
 mkdir -p "$r401_plugin/.git"
 touch "$r401_plugin/.git/x.key"
@@ -8561,12 +8569,16 @@ rc401=0
 run_sync "$x16/skills" "$x16/repo" "$SCRATCH_DIR/x16.out" "$SCRATCH_DIR/x16.err" || rc401=$?
 assert_eq "X-016 first sync of a skill with a read-only folder succeeds" 0 "$rc401"
 assert_eq "X-016 the read-only mode is copied to the plugin" 555 \
-    "$(stat -f '%Lp' "$x16_plugin/skills/seed-skill/assets" 2>/dev/null || stat -c '%a' "$x16_plugin/skills/seed-skill/assets")"
+    "$(stat -c '%a' "$x16_plugin/skills/seed-skill/assets" 2>/dev/null || stat -f '%Lp' "$x16_plugin/skills/seed-skill/assets")"
 printf '\nHand-written README line.\n' >> "$x16_plugin/README.md"
 chmod u+w "$x16_plugin/skills/seed-skill/assets"
 mkdir -p "$x16_plugin/skills/seed-skill/assets/__pycache__" "$x16_plugin/hooks/__pycache__"
 touch "$x16_plugin/skills/seed-skill/assets/__pycache__/m.pyc" "$x16_plugin/hooks/__pycache__/h.pyc" "$x16_plugin/hooks/stale.pyc"
 chmod 555 "$x16_plugin/skills/seed-skill/assets"
+# Protected names in the destination must survive the rebuild.
+mkdir -p "$x16_plugin/.git" "$x16_plugin/.claude"
+printf 'ref\n' > "$x16_plugin/.git/HEAD"
+touch "$x16_plugin/.claude/x" "$x16_plugin/.DS_Store"
 printf '\nAn added line.\n' >> "$x16_skill/SKILL.md"
 rc401=0
 run_sync "$x16/skills" "$x16/repo" "$SCRATCH_DIR/x16.out" "$SCRATCH_DIR/x16.err" || rc401=$?
@@ -8578,6 +8590,9 @@ assert_eq "X-016 the stale cache in the read-only folder is removed" absent \
     "$([[ -e "$x16_plugin/skills/seed-skill/assets/__pycache__" ]] && echo present || echo absent)"
 assert_eq "X-017 the rebuild removes stale cache files under hooks/" "" \
     "$(find "$x16_plugin/hooks" \( -name __pycache__ -o -name '*.pyc' \) -print 2>/dev/null)"
+assert_file_exists "protect: a rebuild keeps the destination .git/HEAD" "$x16_plugin/.git/HEAD"
+assert_file_exists "protect: a rebuild keeps the destination .claude file" "$x16_plugin/.claude/x"
+assert_file_exists "protect: a rebuild keeps the destination .DS_Store" "$x16_plugin/.DS_Store"
 chmod -R u+w "$x16" 2>/dev/null || true
 
 # X-016 through copy_dir: a resync of a read-only scripts/ folder (mode 0555)
@@ -8626,6 +8641,9 @@ printf '# x17-pack\n\nGenerated README.\n' > "$RUN_CWD/build/x17-pack/README.md"
 mkdir -p "$x17/repo/plugins/x17-pack/hooks/__pycache__"
 touch "$x17/repo/plugins/x17-pack/hooks/__pycache__/h.pyc"
 printf '# x17-pack\n\nHand-written README line. `x17-skill`\n' > "$x17/repo/plugins/x17-pack/README.md"
+mkdir -p "$x17/repo/plugins/x17-pack/.git" "$x17/repo/plugins/x17-pack/.claude"
+printf 'ref\n' > "$x17/repo/plugins/x17-pack/.git/HEAD"
+touch "$x17/repo/plugins/x17-pack/.claude/x" "$x17/repo/plugins/x17-pack/.DS_Store"
 rc401=0
 run_sync "$SKILLS_HOME_FIXTURE" "$x17/repo" "$SCRATCH_DIR/x17.out" "$SCRATCH_DIR/x17.err" --add-plugin x17-pack || rc401=$?
 assert_eq "X-017 --add-plugin over a stale cache succeeds" 0 "$rc401"
@@ -8633,7 +8651,59 @@ assert_file_exists "X-017 --add-plugin copies the plugin" "$x17/repo/plugins/x17
 assert_eq "X-017 --add-plugin removes the stale cache under hooks/" absent \
     "$([[ -e "$x17/repo/plugins/x17-pack/hooks/__pycache__" ]] && echo present || echo absent)"
 assert_contains "X-017 --add-plugin keeps the hand-written README" "Hand-written README line." "$(cat "$x17/repo/plugins/x17-pack/README.md")"
+assert_file_exists "protect: --add-plugin keeps the destination .git/HEAD" "$x17/repo/plugins/x17-pack/.git/HEAD"
+assert_file_exists "protect: --add-plugin keeps the destination .claude file" "$x17/repo/plugins/x17-pack/.claude/x"
+assert_file_exists "protect: --add-plugin keeps the destination .DS_Store" "$x17/repo/plugins/x17-pack/.DS_Store"
+
+# C-006: when rsync fails on the plugin destination, the hand-written README is
+# put back, in --add-plugin (copy_build_into) and in the auto-build rebuild.
+# The shim fails only for a destination that is <monorepo>/plugins/<name>/ (not
+# the staging copy --add-plugin checks first) and scribbles over its README first; every other rsync call runs the real one.
+c006_real_rsync="$(command -v rsync)"
+c006_shim="$SCRATCH_DIR/c006-shim"
+mkdir -p "$c006_shim"
+cat > "$c006_shim/rsync" <<SHIM
+#!/bin/bash
+last="\${!#}"
+if [[ "\$last" == "\$C006_ROOT"/plugins/*/ ]]; then
+    printf 'JUNK from the failed rsync\n' > "\${last}README.md"
+    exit 23
+fi
+exec "$c006_real_rsync" "\$@"
+SHIM
+chmod +x "$c006_shim/rsync"
+# run_sync_c006 <skills-home> <monorepo> <out> <err> [args...]: run_sync with the shim first on PATH.
+run_sync_c006() {
+    local rc=0
+    ( export PATH="$c006_shim:$PATH" C006_ROOT="$2"; run_sync "$@" ) || rc=$?
+    return "$rc"
+}
+# --add-plugin
+printf '# x17-pack\n\nKept README text. `x17-skill`\n' > "$x17/repo/plugins/x17-pack/README.md"
+printf 'changed\n' >> "$RUN_CWD/build/x17-pack/skills/x17-skill/SKILL.md"
+rc401=0
+run_sync_c006 "$SKILLS_HOME_FIXTURE" "$x17/repo" "$SCRATCH_DIR/c006a.out" "$SCRATCH_DIR/c006a.err" --add-plugin x17-pack || rc401=$?
+assert_eq "C-006 --add-plugin: a failed rsync exits 1" 1 "$rc401"
+assert_contains "C-006 --add-plugin: the hand-written README is put back" "Kept README text." "$(cat "$x17/repo/plugins/x17-pack/README.md")"
+assert_not_contains "C-006 --add-plugin: the junk the rsync left is gone" "JUNK" "$(cat "$x17/repo/plugins/x17-pack/README.md")"
 rm -rf "$RUN_CWD/build/x17-pack"
+# auto-build rebuild
+c006="$SCRATCH_DIR/c006"
+mkdir -p "$c006/skills" "$c006/repo"
+seed_top_level_skill "$c006/skills"
+seed_top_level_skill "$c006/repo"
+printf '%s\n' '{"name":"pack","version":"1.0.0","description":"Fixture plugin.","skills":["seed-skill"]}' > "$c006/skills/seed-skill/plugin-manifest.json"
+rc401=0
+run_sync "$c006/skills" "$c006/repo" "$SCRATCH_DIR/c006.out" "$SCRATCH_DIR/c006.err" || rc401=$?
+assert_eq "C-006 rebuild: the first sync builds the plugin" 0 "$rc401"
+printf '\nKept README text.\n' >> "$c006/repo/plugins/pack/README.md"
+printf '\nAn added line.\n' >> "$c006/skills/seed-skill/SKILL.md"
+rc401=0
+run_sync_c006 "$c006/skills" "$c006/repo" "$SCRATCH_DIR/c006.out" "$SCRATCH_DIR/c006.err" || rc401=$?
+assert_eq "C-006 rebuild: a failed rsync exits 1" 1 "$rc401"
+assert_contains "C-006 rebuild: the hand-written README is put back" "Kept README text." "$(cat "$c006/repo/plugins/pack/README.md")"
+assert_not_contains "C-006 rebuild: the junk the rsync left is gone" "JUNK" "$(cat "$c006/repo/plugins/pack/README.md")"
+assert_contains "C-006 rebuild: the error says the README was kept" "its README was kept" "$(cat "$SCRATCH_DIR/c006.err")"
 
 # Plugin-only monorepo: plugins/ is the source, so only the --add-plugin
 # destination is a published copy to check.
@@ -8655,6 +8725,11 @@ assert_eq "#401 plugin-only: a secret-like file in the --add-plugin destination 
 assert_line_present "#401 plugin-only: the refusal names the file" \
     "Error: plugins/po401/OLD.PEM is a secret-like file in a published copy" "$PO_ERR"
 assert_eq "#401 plugin-only: the refusal writes nothing" "$po401b_before" "$(tree_digest "$po401b")"
+po_sync "$po401b" r401-dest-dry --dry-run --add-plugin po401
+assert_eq "#401 plugin-only: --dry-run with a secret-like file in the destination refuses" 1 "$PO_RC"
+assert_line_present "#401 plugin-only: the --dry-run refusal names the file" \
+    "Error: plugins/po401/OLD.PEM is a secret-like file in a published copy" "$PO_ERR"
+assert_eq "#401 plugin-only: the --dry-run refusal writes nothing" "$po401b_before" "$(tree_digest "$po401b")"
 rm -rf "$RUN_CWD/build/po401"
 
 # copy_dir keeps .git, .claude and .DS_Store in a destination, and removes only

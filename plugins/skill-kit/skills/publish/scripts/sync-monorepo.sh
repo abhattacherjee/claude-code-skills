@@ -301,21 +301,30 @@ refuse_plugin_symlinks() {
 
 # refuse_published_secrets [dir...]: refuse the run when a published copy
 # holds a secret-like file (#401). With no arguments it checks plugins/ and
-# every top-level skill copy, hidden ones included. A top-level folder that is
-# its own source (an in-repo skill) is a source, not a copy, and is skipped.
-# Every hit is named. A scan that fails refuses too. Nothing is removed: the
-# person removes the file and re-runs.
+# every top-level folder that is a skill copy: one whose name resolves to a
+# skill source, with or without its own SKILL.md (the sync writes into a copy
+# whose SKILL.md is missing). Hidden folders are checked; .git and plugins are
+# not. A folder that is its own source (an in-repo skill) is a source, not a
+# copy, and is skipped. Every hit is named. A scan, or the listing of the
+# top-level folders, that fails refuses too. Nothing is removed: the person
+# removes the file and re-runs.
 refuse_published_secrets() {
-  local dirs=("$@") d name src hits
+  local dirs=("$@") d name src hits listing
   if [[ ${#dirs[@]} -eq 0 ]]; then
     dirs=("$MONOREPO_DIR/plugins")
-    while IFS= read -r -d '' d; do
+    if ! listing=$(find "$MONOREPO_DIR" -mindepth 1 -maxdepth 1 -type d); then
+      echo "Error: could not check the published copies for secret-like files" >&2
+      return 1
+    fi
+    while IFS= read -r d; do
+      [[ -n "$d" ]] || continue
       name=${d##*/}
-      [[ "$name" != .git && "$name" != plugins && -f "$d/SKILL.md" ]] || continue
+      [[ "$name" != .git && "$name" != plugins ]] || continue
       src=$(skill_source_dir "$name") || return 1
-      [[ -n "$src" && "$src" -ef "$d" ]] && continue
+      [[ -n "$src" ]] || continue
+      [[ "$src" -ef "$d" ]] && continue
       dirs+=("$d")
-    done < <(find "$MONOREPO_DIR" -mindepth 1 -maxdepth 1 -type d -print0)
+    done <<< "$listing"
   fi
   if ! hits=$(published_secret_hits "$MONOREPO_DIR" "${dirs[@]}"); then
     echo "Error: could not check the published copies for secret-like files" >&2
