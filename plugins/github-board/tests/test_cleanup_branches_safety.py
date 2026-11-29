@@ -153,6 +153,15 @@ def _merged_pr(tip, cross=False):
     return json.dumps([{"state": "MERGED", "headRefOid": tip, "isCrossRepository": cross}])
 
 
+def _merged_release_env(repo, other_prs="[]"):
+    """Give the release its merged PR while preserving the other head's PR history."""
+    return dict(ALL_JSON=_merged_pr(_git("rev-parse", "main", cwd=repo)), OTHER_PRS=other_prs,
+                ALL_HOOK='[[ "$*" == *"--head release/"* ]] || ALL_JSON=$OTHER_PRS')
+
+
+_FAIL_TEMP_LOOKUP = 'case "$*" in *"--head temp-"*) exit 1;; esac'
+
+
 def _wrap_git(tmp_path, body):
     real_git = shlex.quote(shutil.which("git"))
     wrapper = tmp_path / "bin" / "git"
@@ -295,7 +304,7 @@ def test_confirm_without_value_is_a_usage_error(args):
 def test_temp_branch_with_no_pr_and_unmerged_commits_is_kept(tmp_path):
     repo = _setup(tmp_path)
     tip = _unmerged_temp(repo)
-    done, _ = _run(tmp_path, repo)
+    done, _ = _run(tmp_path, repo, **_merged_release_env(repo))
     assert done.returncode == 0
     assert "KEPT (unmerged work, no open PR): temp-x" in done.stdout
     assert _origin_tip(tmp_path, "temp-x") == tip
@@ -305,7 +314,7 @@ def test_local_replacement_commit_cannot_prove_remote_ancestry(tmp_path):
     repo = _setup(tmp_path)
     tip = _unmerged_temp(repo)
     _git("replace", "--graft", "main", tip, cwd=repo)
-    done, _ = _run(tmp_path, repo)
+    done, _ = _run(tmp_path, repo, **_merged_release_env(repo))
     assert done.returncode == 0
     assert "KEPT (unmerged work, no open PR): temp-x" in done.stdout
     assert _origin_tip(tmp_path, "temp-x") == tip
@@ -315,7 +324,7 @@ def test_local_branch_cannot_stand_in_for_a_missing_remote_base(tmp_path):
     repo = _setup(tmp_path)
     tip = _unmerged_temp(repo)
     _git("branch", "refs/remotes/origin/develop", tip, cwd=repo)
-    done, _ = _run(tmp_path, repo)
+    done, _ = _run(tmp_path, repo, **_merged_release_env(repo))
     assert _origin_tip(tmp_path, "temp-x") == tip, done.stdout
     assert "KEPT (unmerged work, no open PR): temp-x" in done.stdout
 
@@ -337,7 +346,7 @@ def test_audit_uses_the_calling_worktrees_origin(tmp_path):
     _git("config", "extensions.worktreeConfig", "true", cwd=repo)
     _git("config", "--unset", "remote.origin.url", cwd=repo)
     _git("config", "--worktree", "remote.origin.url", str(tmp_path / "origin.git"), cwd=repo)
-    run, _ = _run(tmp_path, repo)
+    run, _ = _run(tmp_path, repo, **_merged_release_env(repo))
     assert run.returncode == 0, run.stdout + run.stderr
     assert "KEPT (unmerged work, no open PR): temp-x" in run.stdout
     assert _origin_tip(tmp_path, "temp-x") == tip
@@ -360,7 +369,7 @@ def test_newly_gone_upstream_does_not_authorize_deleting_unmerged_local_work(tmp
     tip = _unmerged_temp(repo, "feat")
     _git("branch", "--set-upstream-to=origin/feat", "feat", cwd=repo)
     _git("update-ref", "-d", "refs/heads/feat", cwd=tmp_path / "origin.git")
-    done, _ = _run(tmp_path, repo)
+    done, _ = _run(tmp_path, repo, **_merged_release_env(repo))
     assert done.returncode == 5, done.stdout + done.stderr
     assert f"local feat {tip}" in done.stdout
     assert _git("rev-parse", "feat", cwd=repo) == tip
@@ -378,7 +387,7 @@ def test_temp_branch_merged_head_differs_from_tip_is_kept(tmp_path):
 def test_temp_branch_equal_to_merged_head_is_deleted(tmp_path):
     repo = _setup(tmp_path)
     tip = _unmerged_temp(repo, "feature/temp-x")
-    done, calls = _run(tmp_path, repo, ALL_JSON=_merged_pr(tip))
+    done, calls = _run(tmp_path, repo, **_merged_release_env(repo, _merged_pr(tip)))
     assert done.returncode == 0, done.stderr
     assert any(c.startswith("pr list --state open --head feature/temp-x ") for c in calls), calls
     assert any(c.startswith("pr list --state all --head feature/temp-x ") for c in calls), calls
@@ -405,7 +414,7 @@ def _pr_with(state, cross, tip):
 def test_fork_pr_with_same_head_does_not_allow_delete(tmp_path, state, cross):
     repo = _setup(tmp_path)
     tip = _unmerged_temp(repo)
-    done, _ = _run(tmp_path, repo, ALL_JSON=_pr_with(state, cross, tip))
+    done, _ = _run(tmp_path, repo, **_merged_release_env(repo, _pr_with(state, cross, tip)))
     assert done.returncode == 0
     assert "KEPT (unmerged work, no open PR): temp-x" in done.stdout
     assert _origin_tip(tmp_path, "temp-x") == tip
@@ -424,7 +433,8 @@ def test_squash_merged_local_branch_is_kept_for_a_pr_that_is_not_a_same_repo_mer
 def test_temp_branch_kept_when_merged_lookup_fails(tmp_path):
     repo = _setup(tmp_path)
     tip = _unmerged_temp(repo)
-    done, _ = _run(tmp_path, repo, ALL_RC="1")
+    done, _ = _run(tmp_path, repo, ALL_JSON=_merged_pr(_git("rev-parse", "main", cwd=repo)),
+                   ALL_HOOK=_FAIL_TEMP_LOOKUP)
     assert done.returncode == 3
     assert "UNKNOWN (" in done.stdout and "; left alone): temp-x" in done.stdout
     assert _origin_tip(tmp_path, "temp-x") == tip
@@ -447,7 +457,7 @@ def test_temp_branch_merged_to_develop_is_deleted(tmp_path):
     repo = _setup(tmp_path)
     _unmerged_temp(repo)
     _git("push", "-q", "origin", "temp-x:develop", cwd=repo)
-    done, _ = _run(tmp_path, repo)
+    done, _ = _run(tmp_path, repo, **_merged_release_env(repo))
     assert done.returncode == 0
     assert _origin_tip(tmp_path, "temp-x") is None
 
@@ -504,7 +514,7 @@ def test_token_hashes_the_exact_sorted_action_lines(tmp_path):
     main = _git("rev-parse", "main", cwd=repo)
     _git("push", "-q", "origin", "main:temp-x|y", "main:release/r", cwd=repo)
     env = dict(PRS="8|dependabot/npm_and_yarn/x-1.0.0|old\n10|dependabot/npm_and_yarn/x-1.0.1|new",
-               ALL_JSON=_merged_pr(local),
+               **_merged_release_env(repo, _merged_pr(local)),
                PR_ISSUES=json.dumps([{"number": 5, "title": "PR #10", "author": {"login": "octo"}}]))
     git_log = tmp_path / "git.log"
     env["GIT_CALL_LOG"] = str(git_log)
@@ -552,10 +562,10 @@ def test_refused_delete_continues_and_takes_precedence_over_unknown(tmp_path, ls
     hook.chmod(0o755)
     if ls_remote_fails:
         _wrap_git(tmp_path, '[ "$1" = ls-remote ] && exit 128')
-    done, _ = _run(tmp_path, repo, OPEN_RC="1")
+    main = _git("rev-parse", "main", cwd=repo)
+    done, _ = _run(tmp_path, repo, OPEN_RC="1", ALL_JSON=_merged_pr(main))
     assert done.returncode == 5
     assert "SKIPPED remote (push refused): release/refused" in done.stdout + done.stderr
-    main = _git("rev-parse", "main", cwd=repo)
     assert _origin_tip(tmp_path, "release/refused") == main
     assert _origin_tip(tmp_path, "temp-unknown") == main
     assert _origin_tip(tmp_path, "release/z") is None
@@ -625,7 +635,8 @@ def test_hotfix_branch_is_unknown_when_origin_main_is_missing(tmp_path):
 def test_dry_run_with_a_failed_lookup_exits_3_and_still_prints_the_plan_and_token(tmp_path):
     repo = _setup(tmp_path)
     _unmerged_temp(repo)
-    done, _ = _run(tmp_path, repo, dry_run=True, ALL_RC="1")
+    done, _ = _run(tmp_path, repo, dry_run=True, ALL_JSON=_merged_pr(_git("rev-parse", "main", cwd=repo)),
+                   ALL_HOOK=_FAIL_TEMP_LOOKUP)
     assert done.returncode == 3, done.stdout + done.stderr
     assert "=== Plan ===\nrepo octo/app\n" in done.stdout
     assert "\nremote release/merged " in done.stdout
@@ -662,7 +673,8 @@ def test_a_failed_pr_close_exits_5(tmp_path):
 def test_a_failed_pr_close_wins_over_an_unknown_lookup(tmp_path):
     repo = _setup(tmp_path)
     _unmerged_temp(repo)
-    done, _ = _run(tmp_path, repo, PRS=_TWO_PRS, CLOSE_RC="1", ALL_RC="1")
+    done, _ = _run(tmp_path, repo, PRS=_TWO_PRS, CLOSE_RC="1",
+                   ALL_JSON=_merged_pr(_git("rev-parse", "main", cwd=repo)), ALL_HOOK=_FAIL_TEMP_LOOKUP)
     assert done.returncode == 5, done.stdout + done.stderr
 
 
@@ -743,7 +755,7 @@ def test_a_refused_remote_delete_shows_git_s_reason_under_the_skipped_line(tmp_p
     lines = "\n".join(f"echo 'reason line {i}' >&2" for i in range(8))
     hook.write_text(f"#!/bin/sh\n{lines}\nexit 1\n")
     hook.chmod(0o755)
-    done, _ = _run(tmp_path, repo)
+    done, _ = _run(tmp_path, repo, ALL_JSON=_merged_pr(_git("rev-parse", "main", cwd=repo)))
     out = done.stdout.splitlines()
     at = out.index("  SKIPPED remote (push refused): release/refused")
     shown = [ln for ln in out[at + 1:at + 9] if ln.startswith("    ")]
@@ -778,7 +790,7 @@ def test_a_refused_push_shows_what_git_wrote_to_stdout_too(tmp_path):
     repo = _setup(tmp_path)
     _git("push", "-q", "origin", "main:release/refused", cwd=repo)
     _wrap_git(tmp_path, '[ "$1" = push ] && { echo "hook said no (stdout)"; exit 1; }')
-    done, _ = _run(tmp_path, repo)
+    done, _ = _run(tmp_path, repo, ALL_JSON=_merged_pr(_git("rev-parse", "main", cwd=repo)))
     assert "    hook said no (stdout)" in done.stdout, done.stdout + done.stderr
     assert done.returncode == 5
 
@@ -808,7 +820,7 @@ def test_a_credential_in_the_url_is_not_shown_by_a_confirmed_run(tmp_path):
          cwd=repo)
     # A failing push whose stderr holds the raw URL, as git prints it on a network error.
     _wrap_git(tmp_path, f'[ "$1" = push ] && {{ echo "fatal: unable to access \'{url}\': boom" >&2; exit 1; }}')
-    done, _ = _run(tmp_path, repo)
+    done, _ = _run(tmp_path, repo, ALL_JSON=_merged_pr(_git("rev-parse", "main", cwd=repo)))
     assert "s3cret" not in done.stdout + done.stderr, done.stdout + done.stderr
     assert "SKIPPED remote (push refused): release/r" in done.stdout
     assert "fatal: unable to access 'https://example.invalid/octo/app.git'" in done.stdout
@@ -937,7 +949,7 @@ def test_a_symbolic_ref_branch_never_deletes_the_branch_it_points_to(tmp_path):
     _git("config", "branch.alias.remote", "origin", cwd=repo)
     _git("config", "branch.alias.merge", "refs/heads/alias", cwd=repo)
     main = _git("rev-parse", "main", cwd=repo)
-    done, _ = _run(tmp_path, repo)
+    done, _ = _run(tmp_path, repo, ALL_JSON=_merged_pr(main))
     assert done.returncode == 0, done.stdout + done.stderr
     assert _git("rev-parse", "main", cwd=repo) == main
     assert "main" in _branches(repo)
