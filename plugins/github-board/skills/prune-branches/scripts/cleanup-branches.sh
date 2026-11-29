@@ -89,8 +89,8 @@ PUSH_COUNT=$(printf '%s\n' "$PUSH_URLS" | grep -c . || true)
 # The repo is origin's, never gh's default repo (gh repo set-default, GH_REPO): in a fork that
 # defaults to upstream, an upstream PR with the same branch name and tip is not proof (#400).
 # Every gh pr / gh issue call below passes --repo "$GH_URL". gh is given origin's URL with the
-# userinfo of a scheme URL removed (scheme://user[:password]@; argv shows in ps), and its stderr
-# is dropped: it echoes the URL. An scp-style URL is passed unchanged: git ends the host at
+# user and password removed from a URL that has a scheme (argv shows in ps), and its stderr is
+# dropped: it echoes the URL. An scp-style URL is passed unchanged: git ends the host at
 # the FIRST colon and scp syntax has no password field, so rewriting `a:b@h:p` would give gh a
 # different target than the one git uses.
 strip_userinfo() {
