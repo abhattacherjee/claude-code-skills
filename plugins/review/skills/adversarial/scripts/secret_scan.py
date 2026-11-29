@@ -9,8 +9,10 @@ Usage: secret_scan.py [--unescape-at] FILE [FILE ...]
 
 --list-files prints each path the diff changes, one per line: the new-side path,
 or the old-side path for a deletion. It reads only real file headers, never an
-added line that looks like one, and decodes C-quoted paths. Exit 0, or 2 when the
-file cannot be read.
+added line that looks like one, and decodes C-quoted paths. Paths print exactly as
+they are. If any changed path has a non-printable character, it prints nothing to
+stdout, says so on stderr and exits 3, because a name that cannot be printed as-is
+is not a file a reviewer can open. Exit 0, 2 when the file cannot be read, or 3.
 
 Scans each file for the secret formats in audit_record.SECRET_PATTERNS (the same
 list redact() uses), and scans unified-diff headers for files whose names look
@@ -29,6 +31,7 @@ line per hit and never the matched value:
 Exit codes:
   0  no hits
   2  usage error, or an input file cannot be read (never treated as clean)
+  3  --list-files only: a changed file name has a non-printable character
   4  one or more hits
 """
 import ast
@@ -43,6 +46,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from audit_record import SECRET_PATTERNS  # noqa: E402
 
 EXIT_CLEAN, EXIT_USAGE, EXIT_HIT = 0, 2, 4
+EXIT_UNLISTABLE = 3
 # Must match SECRET_NAME_GLOBS in detect-mode.sh; test_secret_scan.py checks that.
 # Matched against the lower-cased last part of the path.
 SECRET_NAME_GLOBS = ('.env', '.env.*', '*.env', '.envrc', '*.pem', '*.key', 'id_rsa*', 'id_ed25519*',
@@ -373,8 +377,14 @@ def main(argv=None):
         except OSError as exc:
             print("secret_scan: cannot read %s: %s" % (args[1], exc.strerror or exc), file=sys.stderr)
             return EXIT_USAGE
-        for path in changed_paths(text):
-            print(show(path))
+        paths = list(changed_paths(text))
+        for path in paths:
+            if not path.isprintable():
+                print("secret_scan: a changed file name has a non-printable character: %s; "
+                      "refusing to list files" % show(path), file=sys.stderr)
+                return EXIT_UNLISTABLE
+        for path in paths:
+            print(path)
         return EXIT_CLEAN
     unescape_at = args[:1] == ["--unescape-at"]
     if unescape_at:

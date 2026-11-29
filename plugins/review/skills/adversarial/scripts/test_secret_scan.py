@@ -475,6 +475,17 @@ class ListFilesTests(Base):
         text = diff_header("dir\\\\file.txt")
         self.assertEqual(self.list_files("bs.diff", text), "dir\\file.txt\n")
 
+    def test_a_path_with_a_newline_is_refused_with_exit_3(self):
+        # Escaped it would read like a backslash-n path, and neither is a file a reviewer can open.
+        res = self.run_scan("--list-files", self.put("nl.diff", diff_header("a\\nb") + diff("ok.py", "x")))
+        self.assertEqual((res.returncode, res.stdout), (3, ""), res.stderr)
+        self.assertIn("a changed file name has a non-printable character: a\\nb; refusing to list files", res.stderr)
+
+    def test_a_backslash_path_and_a_normal_path_are_listed_as_written(self):
+        text = diff_header("dir\\\\file.txt") + diff("ok.py", "x")
+        res = self.run_scan("--list-files", self.put("both.diff", text))
+        self.assertEqual((res.returncode, res.stdout), (0, "dir\\file.txt\nok.py\n"), res.stderr)
+
     def test_a_removed_and_an_added_line_that_look_like_headers_are_not_paths(self):
         # The removed line "-- a/evil" shows as "--- a/evil" next to the added "++ b/evil"
         # as "+++ b/evil" in one hunk: the hunk counts keep both inside the hunk.

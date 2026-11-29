@@ -35,61 +35,11 @@ def run_sh(repo, command):
     return subprocess.run(["bash", "-c", command], cwd=repo, capture_output=True, text=True)
 
 
-# A global option that sits between `git` and its subcommand (`git -C <dir> diff ...`).
-# A -C or -c value may be quoted whole (`-C "a path with spaces"`).
-GIT_GLOBAL = re.compile(
-    r"""\bgit((?:\s+(?:-[Cc]\s+(?:"[^"]*"|'[^']*'|\S+)|--[\w-]+(?:=\S+)?))+)\s+""")
-# Subcommands whose plain arguments can name a branch.
-BRANCH_ARG_COMMANDS = re.compile(
-    r"\b(?:git\s+(?:diff|log|show|fetch|pull|merge-base|rev-list|cherry-pick|reset|blame|worktree\s+add)"
-    r"|gh\s+pr\s+checkout)(?![\w-])")
-# An argument word: quoted strings, <placeholders> and plain text, up to a shell operator.
-ARG_WORD = re.compile(r"""(?:"[^"]*"|'[^']*'|<[^<>\s]*>|[^\s;&|<>"')])+""")
-# What a safe argument is made of. Take these out; a safe argument leaves nothing behind.
-SAFE_PARTS = re.compile(
-    r"""["'+]|\$\{?[a-zA-Z_]\w*\}?|<[^<>\s]*>|/dev/null|@\{u\}|FETCH_HEAD|\bHEAD\b|\borigin\b"""
-    r"""|refs/(?:heads|remotes)/|[~^]\d*|\.\.\.?|[:/]|^\d+$""")
+SHELL_COMMAND = re.compile(r"\b(?:git|gh)\s")
+COMMANDS_FILE = HERE / "deep_shell_commands.txt"
+BRANCH_PLACEHOLDER = re.compile(r"<[^<>\n]*branch[^<>\n]*>", re.I)
 
 
-# Options whose `=value` is a path prefix, not a ref.
-PREFIX_OPTIONS = ("--src-prefix", "--dst-prefix")
-
-
-def arguments(text):
-    """The words of `text` up to the first shell operator (`;`, `&`, `|`, `<` or `>`)."""
-    words, pos = [], 0
-    while True:
-        pos += len(text[pos:]) - len(text[pos:].lstrip())
-        m = ARG_WORD.match(text, pos)
-        if not m:
-            return words
-        words.append(m.group(0))
-        pos = m.end()
-
-
-def typed_ref_in_arguments(cmd):
-    """True when a diff/log/show/fetch/worktree-add/gh-pr-checkout argument could be a typed
-    branch name. Flags, HEAD, shell variables, <placeholders>, origin and ranges built from
-    them are fine; everything after `--` is a path."""
-    cmd = GIT_GLOBAL.sub("git ", cmd)
-    for match in BRANCH_ARG_COMMANDS.finditer(cmd):
-        for word in arguments(cmd[match.end():]):
-            if word == "--":
-                break
-            if word.startswith("-"):
-                # `--opt=value`: the value can name a branch (`--branches=topic`). The two
-                # prefix options take a path prefix such as `a/`, never a ref.
-                name, _, value = word.partition("=")
-                if value and name not in PREFIX_OPTIONS and SAFE_PARTS.sub("", value):
-                    return True
-                continue
-            if SAFE_PARTS.sub("", word):
-                return True
-    return False
-
-
-# Inspect shell snippets, excluding standalone option descriptions and path templates.
-# For branch-taking commands require the documented quoted shell expansion.
 def snippets(markdown):
     """Every fenced line, inline code span and indented-code line in `markdown`."""
     found = [line for _, line in fenced_lines(markdown)]
@@ -101,30 +51,19 @@ def snippets(markdown):
     return found
 
 
-def unsafe_commands(markdown):
-    for cmd in snippets(markdown):
-        # These two snippets describe a flag and a filename, respectively.
-        if cmd == "--base <branch>" or cmd == "./<branch with / as ->.adversarial-review.md":
-            continue
-        if re.search(r"<[^<>\n]*branch[^<>\n]*>", cmd, re.I):
-            yield cmd
-            continue
-        if re.search(r"(?:^|[;\s\"'=])(?:refs/heads/|feature/|feat/|fix/|release/|hotfix/)[\w.-]", cmd):
-            yield cmd
-            continue
-        if re.search(r"(?:^|[;&\s])(?:b|branch)=[\"']?[\w/-]+(?:[\"']?[;\s]|$)", cmd):
-            yield cmd
-            continue
-        if typed_ref_in_arguments(cmd):
-            yield cmd
-            continue
-        for match in re.finditer(r"(?:--head(?![\w-])(?:=|\s+)|git\s+branch\s+(?:--list|-d|-D)\s+(?:--\s+)?|"
-                                 r"git\s+ls-remote\s+(?:-\S+\s+)*\S+\s+|git\s+push\s+(?:-\S+\s+)*\S+\s+|"
-                                 r"git\s+rev-parse\s+(?=[^-])|git\s+branch\s+(?=[^-])|git\s+(?:checkout|switch|merge|rebase)\s+(?:-\S+\s+)*)"
-                                 r"([^\s;&|)]+)", GIT_GLOBAL.sub("git ", cmd)):
-            if not re.fullmatch(r'"(?:refs/heads/)?\$(?:[a-zA-Z_]\w*|\{[a-zA-Z_]\w*\})"|HEAD', match[1]):
-                yield cmd
-                break
+def deep_commands(markdown):
+    """The distinct git/gh snippets in `markdown`."""
+    return {s for s in snippets(markdown) if SHELL_COMMAND.search(s)}
+
+
+def reviewed_commands():
+    lines = COMMANDS_FILE.read_text().splitlines()
+    return {line for line in lines if line.strip() and not line.startswith("# ")}
+
+
+def command_changes(actual, reviewed):
+    """(added, removed): snippets in the docs that are not in the reviewed list, and the reverse."""
+    return sorted(actual - reviewed), sorted(reviewed - actual)
 
 
 class BranchInCommand(unittest.TestCase):
@@ -148,40 +87,30 @@ class BranchInCommand(unittest.TestCase):
         self.assertIsNotNone(m, "no gh pr list --head command in deep/SKILL.md")
         return m.group(1).replace("gh pr list --head", "printf '%s\\n'")
 
-    def test_all_deep_markdown_commands_use_shell_derived_branch_names(self):
+    def test_deep_shell_commands_match_the_reviewed_list(self):
         paths = sorted(DEEP.rglob("*.md"))
-        self.assertIn(DEEP / "references" / "delegated-verification.md", paths)
-        # Positive control: the walk read real commands, so an empty result means "clean".
-        commands = [c for path in paths for c in snippets(path.read_text()) if re.search(r"\b(?:git|gh)\s", c)]
-        self.assertGreaterEqual(len(paths), 1)
-        self.assertGreaterEqual(len(commands), 1)
+        actual = set()
         for path in paths:
-            with self.subTest(path=path):
-                self.assertEqual(list(unsafe_commands(path.read_text())), [])
+            actual |= deep_commands(path.read_text())
+        reviewed = reviewed_commands()
+        # Positive control: the walk read real files and real commands.
+        self.assertGreaterEqual(len(paths), 1)
+        self.assertGreaterEqual(len(actual), 1)
+        self.assertGreaterEqual(len(reviewed), 1)
+        added, removed = command_changes(actual, reviewed)
+        self.assertEqual((added, removed), ([], []),
+                         "git/gh commands in the deep docs differ from %s.\nAdded to the docs:\n  %s\n"
+                         "Removed from the docs:\n  %s\nReview each added line for a typed branch name (#366)."
+                         % (COMMANDS_FILE.name, "\n  ".join(added), "\n  ".join(removed)))
 
-    def test_guard_catches_planted_commands_in_spans_and_fences(self):
-        for cmd in ('gh pr list --head "<head-branch>"', 'git branch --list feature/x',
-                    'git ls-remote --heads origin main', 'git diff feature/typed', 'git rev-parse topic',
-                    'git push origin typed', 'b=topic; git branch --list "$b"', 'cat "<branch>"',
-                    'git diff topic', 'git log topic', 'git show topic', 'git fetch origin topic',
-                    'git worktree add ../x topic', 'gh pr checkout topic',
-                    'git -C ../x diff topic', 'git -c k=v log topic', 'git -C ../x branch --list topic',
-                    'git diff HEAD topic', 'git log -n 3 topic -- <path>',
-                    'git -C "../my repo" diff topic', "git -C '../my repo' log topic",
-                    'git log --branches=topic', 'git log --remotes=x', 'git log --glob=refs/heads/x'):
-            for md in ("`%s`" % cmd, "~~~sh\n%s\n~~~" % cmd, "Run:\n\n    %s\n" % cmd,
-                       "Run:\n\n     %s\n" % cmd, "Run:\n\n\t%s\n" % cmd):
-                self.assertIn(cmd, list(unsafe_commands(md)), md)
-
-    def test_guard_allows_the_safe_forms(self):
-        for cmd in ('git diff <base>...HEAD', 'git diff HEAD -- <path>', 'git log --oneline "$b"',
-                    'git show --stat HEAD', 'git fetch origin "+refs/heads/$BASE:refs/remotes/origin/$BASE"',
-                    'git diff origin/<base>', 'git -C "<path>" diff <REVIEWED_SHA>..<FIX_SHA>',
-                    'git -c color.ui=never diff <BASE_REF>...<FIX_SHA> > "<RUN_DIR>/x.diff"',
-                    'git worktree add "<path>" "$b"', 'gh pr checkout "<PR>"',
-                    'git diff --no-index /dev/null <path> >> <DIFF>', 'git log HEAD~2..HEAD'):
-            for md in ("`%s`" % cmd, "~~~sh\n%s\n~~~" % cmd, "Run:\n\n    %s\n" % cmd):
-                self.assertEqual(list(unsafe_commands(md)), [], md)
+    def test_a_planted_command_is_reported_as_added(self):
+        doc = (DEEP / "references" / "delegated-verification.md").read_text()
+        base = deep_commands(doc)
+        self.assertEqual(command_changes(base, base), ([], []))
+        for planted in ("Run:\n\n```sh\ngit diff topic\n```\n", "Run `git diff topic` now.\n"):
+            with self.subTest(planted=planted):
+                added, removed = command_changes(deep_commands(doc + "\n" + planted), base)
+                self.assertEqual((added, removed), (["git diff topic"], []))
 
     def test_deletion_checks_follow_the_saved_branch_after_switching(self):
         doc = (DEEP / "references" / "delegated-verification.md").read_text()
@@ -222,6 +151,10 @@ class BranchInCommand(unittest.TestCase):
             text = path.read_text()
             for typed in ("--head <branch", "<branch with"):
                 self.assertNotIn(typed, text, path)
+        # No git/gh snippet in any deep doc names the branch as a <...branch...> placeholder.
+        for path in sorted(DEEP.rglob("*.md")):
+            for cmd in deep_commands(path.read_text()):
+                self.assertIsNone(BRANCH_PLACEHOLDER.search(cmd), (path, cmd))
 
     def test_local_out_runs_no_code_from_the_branch_name(self):
         r = run_sh(self.repo, self.local_out_command())

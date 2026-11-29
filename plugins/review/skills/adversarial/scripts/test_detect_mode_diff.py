@@ -110,6 +110,19 @@ class DeterministicDiffTests(unittest.TestCase):
                 self.assertIn("Could not list changed files", res.stderr)
                 self.assertNotIn("FILES_FILE=", res.stdout)
 
+    def test_a_file_name_with_a_newline_stops_detect_mode(self):
+        repo = self.hostile_repo()
+        self.stub_gh("exit 1")
+        (repo / "bad\nname.txt").write_text("x\n")
+        git(repo, "add", "-A")
+        res = subprocess.run(["bash", str(DETECT), "--base", "main"], cwd=str(repo), capture_output=True,
+                             text=True, env=self.env(), timeout=60)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("a changed file name has a non-printable character: bad\\nname.txt", res.stderr)
+        self.assertIn("Could not list changed files", res.stderr)
+        self.assertNotIn("DIFF_FILE=", res.stdout)
+        self.assertNotIn("FILES_FILE=", res.stdout)
+
     def test_a_failed_untracked_path_check_fails_closed_in_local_mode(self):
         repo = self.hostile_repo()
         self.stub_gh("exit 1")

@@ -1880,80 +1880,72 @@ class TrustGateDocTests(unittest.TestCase):
 
 
 class InstallHintsArePinnedTests(unittest.TestCase):
-    """Every global npm install hint under plugins/review names an exact version for every
-    package on the command."""
+    """Every npm install command under plugins/review is one of a short list of exact,
+    pinned commands. A new form has to be added to the list on purpose."""
 
-    NPM = "npm"  # fixtures below join this to the rest, so no literal install line sits in this file
-    INSTALL = re.compile(r"\bnpm\s+(?:i|install)\b")
-    # One argument: a quoted string that opens like a package name, or a run of plain text.
-    ARG = re.compile(r"""\s+(?:"(?=[@\w])([^"\n]*)"|'(?=[@\w])([^'\n]*)'|([^\s`'"#;&|)]+))""")
-    # An exact version: name@X.Y.Z with an optional -pre suffix, and nothing after it.
-    PINNED = re.compile(r"^@?[^@\s]+@\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$")
+    ALLOWED_INSTALL_HINTS = (
+        "npm install -g @google/gemini-cli@0.46.0",
+        "npm i -g @google/gemini-cli@0.46.0",
+        "npm install -g @openai/codex@0.155.1",
+    )
+    # `npm` then `i` or `install` as a word (a space, a tab or the end of the line follows it).
+    INSTALL = re.compile(r"\bnpm[ \t]+(?:i|install)(?=[ \t]|$)", re.M)
+    # Where the command text stops: a backtick, quote, `;`, `&&`, `|`, `)`, or a shell comment.
+    STOP = re.compile(r"""[`'";|)]|&&|[ \t]#""")
+    SUFFIXES = (".md", ".sh", ".py", ".json", ".toml")
 
     @classmethod
     def commands(cls, text):
-        """Each global install in `text`, as its list of package arguments."""
+        """Each npm install in `text`: from `npm` to the first stop or the end of the line."""
         found = []
         for m in cls.INSTALL.finditer(text):
-            line = text[m.end():].split("\n", 1)[0]
-            args, pos = [], 0
-            while True:
-                am = cls.ARG.match(line, pos)
-                if not am:
-                    break
-                args.append(next(g for g in am.groups() if g is not None))
-                pos = am.end()
-            if any(a in ("-g", "--global") for a in args):
-                found.append([a for a in args if not a.startswith("-")])
+            line = text[m.start():].split("\n", 1)[0]
+            stop = cls.STOP.search(line)
+            found.append((line[:stop.start()] if stop else line).rstrip())
         return found
 
     @classmethod
-    def unpinned(cls, text):
-        return [pkg for pkgs in cls.commands(text) for pkg in pkgs if not cls.PINNED.match(pkg)]
+    def not_allowed(cls, text):
+        return [c for c in cls.commands(text) if c not in cls.ALLOWED_INSTALL_HINTS]
 
     def hints(self):
         found = []
         for path in sorted(PLUGIN.rglob("*")):
-            if (not path.is_file() or "__pycache__" in path.parts
-                    or path.suffix not in (".md", ".sh", ".py", ".json", ".toml")):
+            if (not path.is_file() or "__pycache__" in path.parts or path.suffix not in self.SUFFIXES
+                    or path.resolve() == Path(__file__).resolve()):
                 continue
             text = path.read_text(encoding="utf-8", errors="replace")
-            found.extend((path, pkgs) for pkgs in self.commands(text))
+            found.extend((path, cmd) for cmd in self.commands(text))
         return found
 
-    def test_the_walk_finds_install_lines(self):
-        self.assertGreaterEqual(len(self.hints()), 1)
+    def test_every_npm_install_is_an_allowed_pinned_command(self):
+        hints = self.hints()
+        self.assertGreaterEqual(len(hints), 1)  # positive control: the walk saw real hints
+        for path, cmd in hints:
+            self.assertIn(cmd, self.ALLOWED_INSTALL_HINTS, "%s: not an allowed install command" % path)
 
-    def test_every_global_npm_install_names_a_version(self):
-        for path, pkgs in self.hints():
-            self.assertGreaterEqual(len(pkgs), 1, "%s: an install with no package" % path)
-            for pkg in pkgs:
-                self.assertRegex(pkg, self.PINNED, "%s: unpinned install of %s" % (path, pkg))
+    def test_every_allowed_hint_is_used(self):
+        used = {cmd for _, cmd in self.hints()}
+        for allowed in self.ALLOWED_INSTALL_HINTS:
+            self.assertIn(allowed, used, "stale allowlist entry: %s" % allowed)
 
-    def cmd(self, rest):
-        return self.NPM + " " + rest
+    def test_the_check_passes_each_allowed_form(self):
+        for allowed in self.ALLOWED_INSTALL_HINTS:
+            for text in (allowed, "`%s`" % allowed, "run %s; then" % allowed, "x=\"%s   # alt: brew\"" % allowed,
+                         "(%s)" % allowed):
+                with self.subTest(text=text):
+                    self.assertEqual(self.not_allowed(text), [])
 
-    def test_the_pattern_passes_the_pinned_forms(self):
-        for rest in ("install -g @google/gemini-cli@0.46.0", "i -g @google/gemini-cli@0.46.0`; add",
-                     "i --global pkg@1.2.3", "install pkg@1.2.3 -g", "install -g a@1.0.0 b@2.0.0-alpha.1",
-                     "install -g '@google/gemini-cli@0.46.0'", 'install -g @openai/codex@0.155.1", out',
-                     "install -g @google/gemini-cli@0.46.0   # alt: brew install gemini-cli",
-                     "install -g @google/gemini-cli@0.46.0 \" \"$OUT\"", "install left-pad"):
-            with self.subTest(rest=rest):
-                self.assertEqual(self.unpinned(self.cmd(rest)), [])
-
-    def test_the_pattern_flags_each_unpinned_form(self):
-        for rest in ("i -g @google/gemini-cli", "install -g @google/gemini-cli", "i --global @google/gemini-cli",
-                     "install --global @google/gemini-cli", "install @google/gemini-cli --global",
-                     "install @google/gemini-cli -g", "install -g a@1.0.0 b",
-                     "install -g a b@1.0.0", "install --global a@1.0.0 b@^2.0.0",
-                     "install -g '@google/gemini-cli@0.46.0 - 0.47.0'",
-                     'install -g "@google/gemini-cli@0.46.0 - 0.47.0"',
-                     "install -g pkg@^1.2.3", "install -g pkg@~1.2.3", "install -g pkg@>=1.2.3",
-                     "install -g pkg@1.x", "install -g pkg@*", "install -g pkg@latest", "install -g pkg@",
-                     "install -g pkg@1.2.3.4", "install -g pkg@1.2.3-"):
-            with self.subTest(rest=rest):
-                self.assertNotEqual(self.unpinned(self.cmd(rest)), [])
+    def test_the_check_fails_each_planted_form(self):
+        for text in ("npm i -g @google/gemini-cli", "npm install --global @google/gemini-cli@0.46.0",
+                     "npm i -g @google/gemini-cli@0.46.0 other-pkg",
+                     "npm i -g '@google/gemini-cli@0.46.0 - 0.47.0'",
+                     "npm i -g @google/gemini-cli@^0.46.0"):
+            for wrapped in (text, "`%s`" % text, "run: %s" % text):
+                with self.subTest(text=wrapped):
+                    self.assertEqual(len(self.not_allowed(wrapped)), 1)
+        # The quote ends the command text, so a range inside quotes is not read as a pin.
+        self.assertEqual(self.commands("npm i -g '@google/gemini-cli@0.46.0 - 0.47.0'"), ["npm i -g"])
 
 
 if __name__ == "__main__":

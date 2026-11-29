@@ -1288,6 +1288,41 @@ class LaunchGuardRecheckTests(unittest.TestCase):
         self.assertIn("gemini-launch.sh", launch_guard.__doc__)
 
 
+class DiagnosticMaskingTests(unittest.TestCase):
+    """The Gemini-config note, the prior-findings read error and the findings strict-JSON error
+    print a file name from the user's input. Each goes through diagnostic(), so a key in that
+    name is masked."""
+
+    def check_masked(self, res, marker):
+        self.assertIn(marker, res.stderr)
+        self.assertIn("[REDACTED:aws-key-id]", res.stderr)
+        self.assertNotIn(FAKE_AWS, res.stderr)
+
+    def test_the_gemini_config_note_masks_a_key_in_a_path(self):
+        h = GeminiHarness(self, [FOUND])
+        path = ".gemini/%s.json" % FAKE_AWS
+        h.put("c.diff", "diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1,1 +1,2 @@\n ctx\n+x\n"
+              % (path, path, path, path))
+        res = h.run("--diff", h.dir / "c.diff", "--mode", "find")
+        self.check_masked(res, "gemini-review: note: this diff changes Gemini config")
+
+    def test_the_prior_findings_read_error_masks_a_key_in_the_file_name(self):
+        h = GeminiHarness(self, [FOUND])
+        prior = h.put("prior-%s.json" % FAKE_AWS, "not json")
+        res = h.run("--diff", h.diff, "--mode", "find", "--prior", prior)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.check_masked(res, "gemini-review: cannot read prior findings")
+        self.assertEqual(h.calls(), [])
+
+    def test_the_findings_strict_json_error_masks_a_key_in_the_file_name(self):
+        h = GeminiHarness(self, [VERDICTS])
+        findings = h.put("findings-%s.json" % FAKE_AWS, "not json")
+        res = h.run("--diff", h.diff, "--mode", "judge", "--findings", findings)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.check_masked(res, "is not strict JSON")
+        self.assertEqual(h.calls(), [])
+
+
 class GeminiConfigNoteTests(unittest.TestCase):
     NOTE = "gemini-review: note: this diff changes Gemini config"
 

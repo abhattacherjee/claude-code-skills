@@ -1,0 +1,31 @@
+# Every git/gh command in the deep docs. A change to one must be reviewed for a typed branch name (#366) before it is added here.
+BASE="$(gh pr view <PR> --json baseRefName --jq .baseRefName)" && git fetch origin "+refs/heads/$BASE:refs/remotes/origin/$BASE"
+IFS= read -r b < "<RUN_DIR>/deletion-branch" && [ -n "$b" ] && git branch --list -- "$b"
+IFS= read -r b < "<RUN_DIR>/deletion-branch" && [ -n "$b" ] && git ls-remote --heads origin "refs/heads/$b"
+b=$(git branch --show-current | tr / -); [ -n "$b" ] || { echo "detached HEAD: pass --out with a file name you choose" >&2; false; } && python3 "<SCRIPTS_DIR>/pr-audit.py" local --record "<RUN_DIR>/round-<K>.json" --out "./$b.adversarial-review.md"
+b=$(git branch --show-current) && [ -n "$b" ] && printf '%s\n' "$b" > "<RUN_DIR>/deletion-branch"
+b=$(git branch --show-current); [ -n "$b" ] && gh pr list --head "$b"
+gh api user
+gh issue close
+gh issue view N --json state,milestone
+gh pr checks <PR>
+gh pr comment --body
+gh pr view "<PR>" --json headRefOid -q .headRefOid
+gh pr view N --json state,merged
+gh pr view N --json state,mergedAt
+git -c color.ui=never diff --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ <BASE_REF>...<FIX_SHA> > "<RUN_DIR>/cites-<K>.diff"
+git -c color.ui=never diff --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ <REVIEWED_SHA>..<FIX_SHA> > "<RUN_DIR>/fix-range-<FIX_K>.diff"
+git branch --show-current
+git commit -m
+git diff --name-only --no-renames
+git diff --no-index /dev/null <path> >> <DIFF>
+git diff <base>
+git diff <base>...HEAD
+git diff HEAD -- <path>
+git remote get-url origin
+git rev-parse HEAD
+git rev-parse HEAD @{u}
+git show --stat HEAD
+git status --porcelain <path>
+git worktree list
+git worktree prune

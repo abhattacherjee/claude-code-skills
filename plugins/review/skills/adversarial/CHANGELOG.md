@@ -8,6 +8,7 @@ All notable changes to the **adversarial** skill (was `adversarial-review`) are 
 
 ### Security
 
+- `secret_scan.py --list-files` refuses (exit 3) a diff that changes a file whose name has a non-printable character, so `detect-mode.sh` stops instead of listing a name nobody can open.
 - On a PR you did not write, the audit trail posts only adversary findings that Claude confirmed (#364). Other adversary findings get a summary row with their id, severity and origin, and the note "withheld: not confirmed by Claude". Adversary text in replies is replaced with a fixed note; the verdict or re-check result stays. Claude's own findings post as before.
 - New `pr_trust.py post --pr N --repo OWNER/NAME` decides this. A PR is yours only when you opened it from a branch in the same repo, and every commit's author and committer map to you (`web-flow` is allowed as committer). A fork PR, a gh failure, bad data or 100+ commits count as not yours. It does not need your checkout to match the PR head, so a fix commit you have not pushed yet keeps your own audit text.
 - `origin` is now set in code: an adversary finding that calls itself `claude` keeps the adversary's name, in `synthesize.py` and in `pr-audit.py recheck`. A new `claude_confirmed` flag carries Claude's confirmation through re-check rounds.
