@@ -2,6 +2,12 @@
 
 All notable changes to the **publish** skill (was `skill-publishing`) are documented here.
 
+## [1.4.1] - 2026-11-29
+
+### Fixed
+
+- `validate-plugin.sh` fails an agent `tools:` line whose YAML tag or anchor has nothing after it (`tools: &a # none`, `tools: !!str`), an anchored `*` in a list (`tools: [&a "*"]`), an alias, and any item that is not a tool name (#384).
+
 ## [1.4.0] - 2026-11-28
 
 ### Security

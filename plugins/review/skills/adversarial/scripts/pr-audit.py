@@ -36,7 +36,10 @@ its new findings are added unconfirmed. An earlier finding the adversary did
 not re-check is carried over unchanged with no events (its thread stays open),
 and stderr reports `unchecked=<N> (<ids>)`; the exit is still 0, since the
 record is valid, so the caller must read that count. A "resolved" re-check by the adversary
-closes the thread when the record is posted. By default `recheck` is Codex-only: only
+closes the thread when the record is posted if it has a nonblank reason. A "resolved"
+re-check with an empty reason closes nothing and counts as unchecked. Stderr also
+reports `no_reason=<N> (<ids>)`, the resolved re-checks with no reason.
+By default `recheck` is Codex-only: only
 `codex-review.sh --mode find --prior` re-checks earlier findings against
 current source, so a prior round whose adversary is not `codex` (Gemini or
 Claude-only) is refused (exit 2). Pass --gemini-sweep when Codex refused the
@@ -45,9 +48,10 @@ output for the fix range: every earlier finding (Codex's and Claude's) is
 carried over unchanged with no events, so no thread closes, and Gemini's
 findings are added with origin gemini. Their severity is mapped as in `record`
 (an unknown spelling becomes important and is noted in the rationale).
-With --adversary gemini, --rechecks is Gemini find output with prior_status:
-resolved findings whose origin is gemini or claude get closing recheck events,
-as a Codex re-check closes Codex and Claude findings. Gemini never closes a
+With --adversary gemini, --rechecks is Gemini find output with prior_status values
+that are either legacy status strings or objects with "status" and "reason" fields.
+Gemini can close Gemini and Claude findings with a "resolved" re-check and a
+nonblank reason. Codex can close Codex and Claude findings. Gemini never closes a
 Codex finding: those stay open and are named on stderr. This cannot be combined with
 --gemini-sweep.
 
@@ -943,7 +947,7 @@ def cmd_recheck(args):
             return 2
         earlier = {f["id"]: f for f in prior["findings"]}
         rechecks = []
-        for fid, status in out["prior_status"].items():
+        for fid, value in out["prior_status"].items():
             if fid not in earlier:
                 print(f"pr-audit: warning: skipped a re-check for unknown id {fid!r}", file=sys.stderr)
                 continue
@@ -952,10 +956,17 @@ def cmd_recheck(args):
                       "cannot close; its thread stays open",
                       file=sys.stderr)
                 continue
+            # Only a re-check Gemini may act on is validated: a bad value on a skipped id
+            # must not stop the whole re-check.
+            status, reason = value, ""
+            if isinstance(value, dict):
+                status = value.get("status")
+                reason = value.get("reason")
             if status not in ("resolved", "unresolved"):
-                print(f"pr-audit: invalid prior_status for {fid}: {status!r}", file=sys.stderr)
+                print(f"pr-audit: invalid prior_status for {fid}: {value!r}", file=sys.stderr)
                 return 2
-            rechecks.append({"id": fid, "result": "resolved" if status == "resolved" else "missed"})
+            rechecks.append({"id": fid, "result": "resolved" if status == "resolved" else "missed",
+                             "reason": reason if isinstance(reason, str) else ""})
         out = dict(out, rechecks=rechecks, adversary="gemini")
     if args.gemini_sweep:
         # Codex refused the re-check (ADVERSARY_REFUSED), so --rechecks is the
@@ -987,14 +998,21 @@ def cmd_recheck(args):
     by = args.adversary
     earlier = {f["id"]: f for f in prior["findings"]}
     events = {}
+    no_reason = []
     for item in out["rechecks"]:
         rid = item.get("id") if isinstance(item, dict) else None
-        if not isinstance(rid, str) or rid not in earlier or rid in events:
+        if not isinstance(rid, str) or rid not in earlier or rid in events or rid in no_reason:
             print(f"pr-audit: warning: skipped a re-check for unknown or repeated id {rid!r}",
                   file=sys.stderr)
             continue
-        events[rid] = [{"by": by, "kind": "recheck", "result": item.get("result"),
-                        "text": item.get("reason") or ""}]
+        result, reason = item.get("result"), item.get("reason")
+        if result == "resolved" and (not isinstance(reason, str) or not reason.strip()):
+            no_reason.append(rid)
+            print(f"pr-audit: warning: {rid} was marked resolved with no reason; "
+                  "counted as unchecked, so its thread stays open", file=sys.stderr)
+            continue
+        events[rid] = [{"by": by, "kind": "recheck", "result": result,
+                        "text": reason if isinstance(reason, str) else ""}]
     # Every earlier finding stays in the record, in its earlier order. One the
     # adversary did not re-check is carried over unchanged with no events, so its
     # thread stays open and Step 2.6 still sees it as not resolved.
@@ -1009,11 +1027,13 @@ def cmd_recheck(args):
             if args.gemini_sweep:
                 print(f"pr-audit: warning: Codex refused the re-check; {fid} not closed "
                       "(carried over with no events, so its thread stays open)", file=sys.stderr)
-            else:
+            elif fid not in no_reason:
                 print(f"pr-audit: warning: no re-check for {fid}; carried over with no events, "
                       "so its thread stays open", file=sys.stderr)
         findings.append(f)
     print(f"pr-audit: unchecked={len(unchecked)}" + (f" ({', '.join(unchecked)})" if unchecked else ""),
+          file=sys.stderr)
+    print(f"pr-audit: no_reason={len(no_reason)}" + (f" ({', '.join(no_reason)})" if no_reason else ""),
           file=sys.stderr)
     for nf in out.get("findings") or []:
         if not isinstance(nf, dict):

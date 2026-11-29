@@ -123,6 +123,17 @@ class ArgvAndStdinTests(unittest.TestCase):
         for needle in (DIFF_MARK, FIND_MARK, "@theme", "touch pwned", "C-001"):
             self.assertNotIn(needle, argv)
 
+    def test_prior_prompt_requires_a_reason_for_resolved_rechecks(self):
+        prior_status = {"G-001": {"status": "resolved", "reason": "fixed at src/a.css:2"}}
+        h = GeminiHarness(self, [{"findings": [], "prior_status": prior_status}])
+        prior = h.put("prior.json", json.dumps(FOUND))
+        res = h.run("--diff", h.diff, "--mode", "find", "--prior", prior)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        call, = h.calls()
+        self.assertIn('"reason"', call["stdin"])
+        self.assertIn("counts as not re-checked", call["stdin"])
+        self.assertEqual(json.loads(res.stdout)["prior_status"], prior_status)
+
     def test_argv_enforces_the_review_tool_policy(self):
         call = self.judge()
         argv = call["argv"]

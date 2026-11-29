@@ -5,12 +5,15 @@ Subcommands:
   author --pr <N>                 Is PR <N> mine, and is my checkout its head?
   author --local --base <ref>     Are the commits on top of <ref> mine?
   post --pr <N> --repo OWNER/NAME Is it safe to post the full exchange on this PR?
-  instructions --base <ref> --out <dir>
+  instructions --base <ref> --out <dir> --scope committed|worktree|untracked
                                   Write the base ref's CLAUDE.md, AGENTS.md,
                                   GEMINI.md and .claude/rules/* files to <dir>
                                   and list the ones the diff changes.
 
 Every KEY=VALUE line goes to stdout. Human messages go to stderr.
+After fetching the PR target, author --pr prints BASE_REPO=<owner>/<repo>,
+BASE_REF=refs/review/pr-<N>/base and BASE_SHA=<commit> before the trust verdict.
+REASON=base-fetch-failed means the PR base could not be validated or fetched.
 
 Exit codes:
   author, post:  0 = TRUST=self, 3 = TRUST=other, 2 = usage error
@@ -44,25 +47,18 @@ def gh_env():
             if k not in ("CLICOLOR_FORCE", "GH_FORCE_TTY")}
 
 
-def run(argv):
+def run(argv, **kwargs):
     """Run an argument list (never a shell); return stdout text or raise."""
-    try:
-        p = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                           timeout=TIMEOUT, env=gh_env())
-    except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        raise CmdError("%s: %s" % (argv[0], exc))
-    if p.returncode != 0:
-        raise CmdError("%s exited %d" % (" ".join(argv[:3]), p.returncode))
-    return p.stdout.decode("utf-8", "replace")
+    return run_bytes(argv, **kwargs).decode("utf-8", "replace")
 
 
-def run_bytes(argv):
+def run_bytes(argv, *, env=None, ok=(0,)):
     try:
         p = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                           timeout=TIMEOUT, env=gh_env())
+                           timeout=TIMEOUT, env=gh_env() if env is None else env)
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         raise CmdError("%s: %s" % (argv[0], exc))
-    if p.returncode != 0:
+    if p.returncode not in ok:
         raise CmdError("%s exited %d" % (" ".join(argv[:3]), p.returncode))
     return p.stdout
 
@@ -146,21 +142,69 @@ def local_commit_oids(base):
     return set(commits.lower().splitlines())
 
 
+def base_fetch_url(host, owner, repo):
+    # Match the configured URL before Git expands any insteadOf rewrite.
+    hostname = re.escape(host)
+    path = re.escape(f"{owner}/{repo}") + r"(?:\.git)?"
+    user = r"(?:[a-z0-9._+-]+@)?"
+    remote = re.compile(
+        rf"(?:(?:https://{hostname}|ssh://{user}{hostname}(?::[0-9]+)?)/{path}/?"
+        rf"|{user}{hostname}:{path})", re.IGNORECASE | re.ASCII)
+    entries = run(["git", "config", "--null", "--get-regexp", r"^remote\..*\.url$"],
+                  ok=(0, 1))  # 1 means there were no matching keys.
+    for entry in entries.split("\0"):
+        _, _, url = entry.partition("\n")
+        if remote.fullmatch(url):
+            return url
+    return f"https://{host}/{owner}/{repo}.git"
+
+
+def fetch_pr_base(pr, base, url):
+    match = re.fullmatch(
+        r"https://(?P<host>[A-Za-z0-9.-]+)/(?P<owner>[A-Za-z0-9][A-Za-z0-9-]*)/"
+        r"(?P<repo>[A-Za-z0-9_][A-Za-z0-9._-]*)/pull/(?P<num>[0-9]+)", url)
+    if not match or match["num"] != pr:
+        raise Untrusted("base-fetch-failed")
+    owner, repo = match["owner"], match["repo"]
+    if repo.lower().endswith(".git") or ".." in repo or base.startswith("-"):
+        raise Untrusted("base-fetch-failed")
+    ref = f"refs/review/pr-{pr}/base"
+    run(["git", "check-ref-format", "--branch", base])
+    fetch_url = base_fetch_url(match["host"], owner, repo)
+    run(["git", "update-ref", "--no-deref", "-d", ref], ok=(0, 1))
+    # Only exit 1 confirms that the old ref no longer resolves.
+    run(["git", "rev-parse", "--verify", "--quiet", ref], ok=(1,))
+    run(["git", "fetch", "--no-tags", "--no-recurse-submodules", "-q", "--",
+         fetch_url, f"+refs/heads/{base}:{ref}"], env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+    sha = run(["git", "rev-parse", "--verify", "--quiet", ref + "^{commit}"]).removesuffix("\n")
+    if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", sha):
+        raise Untrusted("base-fetch-failed")
+    emit(f"BASE_REPO={owner}/{repo}", "BASE_REF=" + ref, "BASE_SHA=" + sha)
+    return ref
+
+
 def author_pr(pr):
     try:
         pr_login = run(["gh", "pr", "view", pr, "--json", "author",
                         "--jq", ".author.login"]).strip()
-        refs = run(["gh", "pr", "view", pr, "--json", "headRefOid,baseRefName",
-                    "--jq", "[.headRefOid, .baseRefName] | @tsv"])
-        head, _, base = refs.removesuffix("\n").partition("\t")
+        refs = run(["gh", "pr", "view", pr, "--json", "headRefOid,baseRefName,url",
+                    "--jq", "[.headRefOid, .baseRefName, .url] | @tsv"])
         me = run(["gh", "api", "user", "--jq", ".login"]).strip()
         local_head = run(["git", "rev-parse", "HEAD"]).strip()
     except CmdError as exc:
         sys.stderr.write("pr_trust: %s\n" % exc)
         return other("gh-failed")
+    fields = refs.removesuffix("\n").split("\t")
+    if len(fields) != 3 or not all(single_line(field) for field in fields):
+        return other("base-fetch-failed")
+    head, base, url = fields
+    try:
+        base_ref = fetch_pr_base(pr, base, url)
+    except CmdError as exc:
+        sys.stderr.write("pr_trust: %s\n" % exc)
+        return other("base-fetch-failed")
     # A value with a newline could forge KEY=VALUE lines; refuse it unprinted.
-    if not (single_line(pr_login) and single_line(me)
-            and single_line(head) and single_line(local_head)):
+    if not (single_line(pr_login) and single_line(me) and single_line(local_head)):
         return other("gh-failed")
     emit("PR_AUTHOR=" + pr_login, "GH_USER=" + me)
     if not pr_login or not me:
@@ -172,9 +216,7 @@ def author_pr(pr):
         return other("head-mismatch")
     oids = verified_commit_oids(pr, me, local_head)
     try:
-        base_tip = run(["git", "show-ref", "--verify", "--hash",
-                        "refs/remotes/origin/" + base]).strip()
-        merge_base = run(["git", "merge-base", "HEAD", base_tip]).strip()
+        merge_base = run(["git", "merge-base", "HEAD", base_ref]).strip()
     except CmdError as exc:
         sys.stderr.write("pr_trust: %s\n" % exc)
         return other("commit-range-mismatch")
@@ -312,7 +354,7 @@ def fail(msg):
     return 2
 
 
-def instructions(base, out):
+def instructions(base, out, scope):
     try:
         top = run_bytes(["git", "rev-parse", "--show-toplevel"]).removesuffix(b"\n")
     except CmdError as exc:
@@ -327,8 +369,11 @@ def instructions(base, out):
         merge_base = run(git + ["merge-base", base, "HEAD"]).strip()
         diff_cmd = git + ["diff", "--name-only", "--no-renames", "-z"]
         diff = run_bytes(diff_cmd + [merge_base, "HEAD", "--"])
-        diff += run_bytes(diff_cmd + ["--cached", merge_base, "--"])
-        diff += run_bytes(diff_cmd + [merge_base, "--"])
+        if scope in ("worktree", "untracked"):
+            diff += run_bytes(diff_cmd + ["--cached", merge_base, "--"])
+            diff += run_bytes(diff_cmd + [merge_base, "--"])
+        if scope == "untracked":
+            diff += run_bytes(git + ["ls-files", "--others", "--exclude-standard", "-z", "--full-name"])
     except CmdError as exc:
         return fail(str(exc))
     kept = sorted(set(p for p in _paths(tree) if is_instruction(p)))
@@ -402,6 +447,7 @@ def parser():
     i = sub.add_parser("instructions", help="base-ref instruction files")
     i.add_argument("--base", required=True)
     i.add_argument("--out", required=True)
+    i.add_argument("--scope", required=True, choices=("committed", "worktree", "untracked"))
     return ap
 
 
@@ -429,7 +475,7 @@ def main(argv=None):
     if args.base.startswith("-"):
         ap.error("--base must not start with '-'")
     try:
-        return instructions(args.base, args.out)
+        return instructions(args.base, args.out, args.scope)
     except Exception as exc:  # fail closed: any surprise is an error exit
         return fail("unexpected error: %s" % exc)
 

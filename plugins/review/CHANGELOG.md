@@ -4,6 +4,14 @@ All notable changes to the **review** plugin are documented here.
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-11-29
+
+### Security
+
+- `adversarial` 1.8.0, `deep` 1.7.0: the trust check reads the PR's base from the repository the PR targets, never from a fork `origin`, and lists changed instruction files from the same scope as the review diff (#384).
+- `deep` 1.7.0: every step that runs code carries an explicit gate marker, and the doc test checks the markers instead of nearby words (#384).
+- `adversarial` 1.8.0, `deep` 1.7.0: a re-check that says `resolved` with no reason closes nothing and is not a sign-off; a fired confirm-rate guard is kept and shown next to the sign-off (#388).
+
 ## [1.8.0] - 2026-11-29
 
 ### Security

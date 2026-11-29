@@ -1,5 +1,4 @@
 # Every git/gh command in the deep docs. A change to one must be reviewed for a typed branch name (#366) before it is added here.
-BASE="$(gh pr view <PR> --json baseRefName --jq .baseRefName)" && git fetch origin "+refs/heads/$BASE:refs/remotes/origin/$BASE"
 IFS= read -r b < "<RUN_DIR>/deletion-branch" && [ -n "$b" ] && git branch --list -- "$b"
 IFS= read -r b < "<RUN_DIR>/deletion-branch" && [ -n "$b" ] && git ls-remote --heads origin "refs/heads/$b"
 b=$(git branch --show-current | tr / -); [ -n "$b" ] || { echo "detached HEAD: pass --out with a file name you choose" >&2; false; } && python3 "<SCRIPTS_DIR>/pr-audit.py" local --record "<RUN_DIR>/round-<K>.json" --out "./$b.adversarial-review.md"
