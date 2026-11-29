@@ -12,6 +12,40 @@ the documented `~/.claude/commands/<cmd>.md` form working.
 Write every test first and watch it fail. Keep exploit recipes out of commit messages, test
 labels and CHANGELOGs: say what is refused, not how to abuse it.
 
+## Amendments after review of this plan (they override the tasks below)
+
+- **One exclude list.** `_lib.sh` holds one list (`.git`, `.claude`, `.DS_Store`, `.env*`,
+  `*.pem`, `*.key`, `__pycache__`, `*.pyc`, `node_modules`) used by every rsync writer:
+  `prepare-plugin.sh`'s skill rsync, `copy_dir`, and the resync stage's `scripts/` and
+  `references/` rsyncs in `sync-monorepo.sh` (~:1980-2000), plus that stage's `diff -rq`
+  filter. Test through `sync-monorepo.sh`: an excluded file is absent after a full sync, and a
+  second sync reports no update.
+- **Pre-pass before the first write.** `sync-monorepo.sh` scans every selected skill dir
+  (bare skills and `--dry-run` included) for symlinks before it writes anything. The
+  `copy_file` / `copy_dir` refusals stay as backstops.
+- **The source dir itself.** Use `find "$src/" -mindepth 1 -type l`, so a source dir that is a
+  link inside the roots (the #92 K3 control) still works.
+- **No `.git` component.** A source whose physical path has a `.git` component is refused,
+  even under an allowed root.
+- **`is_safe_name`** refuses a leading `-` and runs under `LC_ALL=C`.
+- **Every fixture suite.** Tasks 1-4 run `scripts/test-sync-hygiene.sh`,
+  `scripts/test-catalogue.sh` and `plugins/skill-kit/tests/run-tests.sh` before each commit.
+- **`--init` scan order.** Scan before `git init` (or undo the init this run made), so a
+  blocked run leaves no `.git` and the next `--init` scans again. Test: hit, fix, re-run, and
+  the scan runs again. Build the fake secret at runtime in the test, so this repo's own
+  `pre-commit.sh` does not block the commit. Set a git identity and a scratch `HOME`; the
+  `gh` shim answers `gh api user`. Update existing `--init` tests to pass `--public`;
+  `--dry-run --init` does not need it. No override flag for a false positive: the user fixes
+  or removes the file (documented).
+- **Auto-build of unnamed manifests.** Check the auto-build loop (~:1572). If it builds
+  manifests for skills the user did not name, list it in the report as carried, unless the
+  fix is small.
+- **Task 6:** check that `record/SKILL.md` gives the verifier a run dir; shim `npm` in the
+  scaffold test; run Task 6 last of the #379 tasks.
+- **Task 7:** write the receipt after the `rsync --delete`. Skills installed before receipts
+  existed are now skipped without `--force`; say so in the report (Task 9 puts it in the
+  CHANGELOG).
+
 ## Task 1: confine manifest sources (#370, criterion 1)
 
 Delegate: codex — self-contained in 4 files, with one check command.
