@@ -45,4 +45,7 @@ def _fake_ssh(tmp_path, monkeypatch):
     script.chmod(0o755)
     monkeypatch.setenv("GIT_SSH_COMMAND", shlex.quote(str(script)))
     monkeypatch.setenv("GIT_SSH_VARIANT", "simple")
+    # Only file and ssh: a user's global url.<https>.insteadOf rule for git@github.com: cannot
+    # turn a test fetch or push into an https call to GitHub.
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file:ssh")
     monkeypatch.setenv("FAKE_SSH_BARE", str(tmp_path / "origin.git"))

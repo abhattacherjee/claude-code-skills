@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 
 import pytest
 
@@ -198,17 +199,38 @@ def test_a_credential_in_origin_s_fetch_url_never_reaches_gh_or_the_output(tmp_p
     assert views and set(views) == {"https://github.com/octo/app.git"}, views
 
 
-def test_a_password_in_an_scp_push_url_never_reaches_gh(tmp_path):
+def test_an_scp_push_url_reaches_gh_unchanged(tmp_path):
+    # git ends the host of `[user@]host:path` at the FIRST colon: this is host `bob`, path
+    # `<planted>@github.com:octo/app.git`. scp syntax has no password field, so nothing is stripped.
     repo = _setup(tmp_path)
+    _confirm_action(repo)
     planted = "PLANTEDVALUE"
-    _git("remote", "set-url", "--push", "origin", "bob:" + planted + "@github.com:octo/app.git",
-         cwd=repo)
-    # gh must see the URL with the password removed.
-    done, calls = _run(tmp_path, repo, dry_run=True, KNOWN_URLS="bob@github.com:octo/app.git")
-    assert "will refuse" not in done.stdout, done.stdout + done.stderr
-    argv = (tmp_path / "gh.log.argv").read_text()
-    for seen in (*calls, argv, done.stdout, done.stderr):
-        assert planted not in seen, seen
+    push = "bob:" + planted + "@github.com:octo/app.git"
+    _git("remote", "set-url", "--push", "origin", push, cwd=repo)
+    known = dict(KNOWN_URLS="bob@github.com:octo/app.git")
+    dry, _ = _run(tmp_path, repo, dry_run=True, **known)
+    assert "WARN: origin pushes to a different repo than it fetches from; --delete will refuse." \
+        in dry.stdout, dry.stdout + dry.stderr
+    views = [c[2] for c in _argv_calls(tmp_path) if c[:2] == ["repo", "view"]]
+    assert push in views, views
+    assert "bob@github.com:octo/app.git" not in views, views
+    done, calls = _run(tmp_path, repo, token=_token(dry), **known)
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert not any(c.startswith("pr close") for c in calls)
+    assert _origin_tip(tmp_path, "temp-confirm") is not None
+
+
+def test_an_https_rewrite_of_the_scp_origin_fails_fast_and_never_reaches_github(tmp_path):
+    # A user's url.<https>.insteadOf rule for git@github.com: must not turn a test fetch into an
+    # https call. conftest.py allows only file and ssh, so git refuses the rewritten URL up front.
+    repo = _setup(tmp_path)
+    _git("config", "url.https://github.com/.insteadOf", "git@github.com:", cwd=repo)
+    start = time.monotonic()
+    done = subprocess.run(["git", "fetch", "origin"], cwd=repo, capture_output=True, text=True,
+                          timeout=15)
+    assert time.monotonic() - start < 10
+    assert done.returncode != 0, done.stdout + done.stderr
+    assert "transport 'https' not allowed" in done.stderr, done.stderr
 
 
 def _flag(call, name):
