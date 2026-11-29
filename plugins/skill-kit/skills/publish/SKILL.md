@@ -397,7 +397,7 @@ The script:
 - Updates the CHANGELOG top entry from "Monorepo sync" to a versioned section
 - Commits the changelog update
 - Creates an annotated tag with skill inventory
-- Pushes `main` and the new tag only (`origin main refs/tags/<tag>`), not every local tag
+- Pushes `main` and the new tag only (`--no-follow-tags origin main refs/tags/<tag>`), not every local tag
 
 Use `--dry-run` to preview without making changes.
 
