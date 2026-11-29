@@ -316,6 +316,8 @@ The `LOW SIGNAL` banner line is printed only when `synthesize.py` reports `low_s
 
 Re-run `synthesize.py` after the escalation pass and relay the updated digest. The `low_signal` flag is informational only — it does not change survivor classification; surviving findings are still those confirmed by the opposing model (see Survivor Rule).
 
+`--json` writes `summary.confirm_rate_guard`: for each direction, `fired`, `confirm_rate` and `judged`. `--guard-log <file>` appends one JSON line per guard that fired, and a later run never clears the file.
+
 ### Step 4 — Converge: Synthesize
 
 ```bash

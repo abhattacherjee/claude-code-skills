@@ -163,6 +163,18 @@ class GeminiRecheckTests(unittest.TestCase):
         self.assertIn("pr-audit: unchecked=1 (G-001)", res.stderr)
         self.assertIn("pr-audit: no_reason=1 (G-001)", res.stderr)
 
+    def test_recheck_gemini_unresolved_becomes_a_missed_event_in_both_forms(self):
+        # #388 review C-004: unresolved maps to missed, and keeps its reason when it has one.
+        for value, text in (("unresolved", ""),
+                            ({"status": "unresolved", "reason": "x.py:3 still unguarded"},
+                             "x.py:3 still unguarded")):
+            with self.subTest(value=value):
+                res, rec = self.recheck("gemini", prior_status=value)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertEqual(rec["findings"][0]["events"], [
+                    {"by": "gemini", "kind": "recheck", "result": "missed", "text": text}])
+                self.assertIn("pr-audit: no_reason=0\n", res.stderr)
+
     def test_recheck_gemini_object_with_reason_closes_resolved_gemini_thread(self):
         reason = "fixed at x.py:3"
         res, rec = self.recheck("gemini", prior_status={"status": "resolved", "reason": reason})
@@ -201,6 +213,28 @@ class GeminiRecheckTests(unittest.TestCase):
         self.assertFalse(ar.should_resolve(rec["findings"][0], rec))
         self.assertEqual(rec["findings"][0]["events"], [])
         self.assertIn("X-001 is codex's finding, which Gemini cannot close", res.stderr)
+
+    def test_recheck_gemini_bad_value_on_a_skipped_id_does_not_stop_the_recheck(self):
+        # An unknown id, or an id Gemini cannot close, is skipped with a warning before its
+        # status is checked. The valid entry beside it is still recorded.
+        prior = record([finding("G-001", origin="gemini"), finding("X-001", origin="codex")],
+                       rnd=4, head=SHA2, phase="phase2-fix", adversary="gemini")
+        path = self.h.write(prior, "round-4.json")
+        for skipped in ("Z-999", "X-001"):
+            with self.subTest(skipped=skipped):
+                checks = self.h.write(
+                    {"findings": [],
+                     "prior_status": {skipped: {"status": "maybe"},
+                                      "G-001": {"status": "resolved", "reason": "fixed at x.py:3"}}},
+                    "recheck-gemini.json")
+                res = self.h.run("recheck", "--adversary", "gemini", "--prior", path,
+                                 "--rechecks", checks, "--round", 5, "--head-sha", SHA3,
+                                 "--out", self.out)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                rec = json.loads(self.out.read_text())
+                g = [f for f in rec["findings"] if f["id"] == "G-001"][0]
+                self.assertEqual(g["events"][0]["result"], "resolved")
+                self.assertNotIn("invalid prior_status", res.stderr)
 
     def test_recheck_gemini_sweep_and_adversary_gemini_conflict(self):
         res, _ = self.recheck("gemini", "--gemini-sweep")
@@ -300,6 +334,17 @@ class RecheckTests(unittest.TestCase):
         self.assertEqual([f["events"] for f in rec["findings"]],
                          [[{"by": "codex", "kind": "recheck", "result": "missed", "text": ""}], []])
         self.assertIn("pr-audit: no_reason=1 (X-004)", res.stderr)
+
+    def test_a_repeat_after_a_no_reason_resolve_cannot_close_the_thread(self):
+        # #388 review C-007: the first entry for X-003 had no reason; a second entry for the same
+        # id is a repeat and is skipped, so it cannot sneak a closing event in.
+        res, rec = self.recheck({"adversary": "codex", "findings": [], "rechecks": [
+            {"id": "X-003", "result": "resolved", "reason": ""},
+            {"id": "X-003", "result": "resolved", "reason": "fixed at x.py:3"}]})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual({f["id"]: f for f in rec["findings"]}["X-003"]["events"], [])
+        self.assertIn("skipped a re-check for unknown or repeated id 'X-003'", res.stderr)
+        self.assertIn("pr-audit: no_reason=1 (X-003)", res.stderr)
 
     def test_unknown_repeated_and_unhashable_ids_are_skipped(self):
         res, rec = self.recheck({"adversary": "codex", "findings": [], "rechecks": [

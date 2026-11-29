@@ -37,7 +37,8 @@ not re-check is carried over unchanged with no events (its thread stays open),
 and stderr reports `unchecked=<N> (<ids>)`; the exit is still 0, since the
 record is valid, so the caller must read that count. A "resolved" re-check by the adversary
 closes the thread when the record is posted if it has a nonblank reason. A "resolved"
-re-check with an empty reason closes nothing and counts as unchecked.
+re-check with an empty reason closes nothing and counts as unchecked. Stderr also
+reports `no_reason=<N> (<ids>)`, the resolved re-checks with no reason.
 By default `recheck` is Codex-only: only
 `codex-review.sh --mode find --prior` re-checks earlier findings against
 current source, so a prior round whose adversary is not `codex` (Gemini or
@@ -947,13 +948,6 @@ def cmd_recheck(args):
         earlier = {f["id"]: f for f in prior["findings"]}
         rechecks = []
         for fid, value in out["prior_status"].items():
-            status, reason = value, ""
-            if isinstance(value, dict):
-                status = value.get("status")
-                reason = value.get("reason")
-            if status not in ("resolved", "unresolved"):
-                print(f"pr-audit: invalid prior_status for {fid}: {value!r}", file=sys.stderr)
-                return 2
             if fid not in earlier:
                 print(f"pr-audit: warning: skipped a re-check for unknown id {fid!r}", file=sys.stderr)
                 continue
@@ -962,6 +956,15 @@ def cmd_recheck(args):
                       "cannot close; its thread stays open",
                       file=sys.stderr)
                 continue
+            # Only a re-check Gemini may act on is validated: a bad value on a skipped id
+            # must not stop the whole re-check.
+            status, reason = value, ""
+            if isinstance(value, dict):
+                status = value.get("status")
+                reason = value.get("reason")
+            if status not in ("resolved", "unresolved"):
+                print(f"pr-audit: invalid prior_status for {fid}: {value!r}", file=sys.stderr)
+                return 2
             rechecks.append({"id": fid, "result": "resolved" if status == "resolved" else "missed",
                              "reason": reason if isinstance(reason, str) else ""})
         out = dict(out, rechecks=rechecks, adversary="gemini")

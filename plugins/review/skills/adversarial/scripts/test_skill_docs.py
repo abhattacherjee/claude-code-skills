@@ -906,6 +906,10 @@ class UntrustedInputDocTests(unittest.TestCase):
         self.assertNotRegex(step, r"`git diff <REVIEWED_SHA>")
         self.assertIn('--findings "<RUN_DIR>/round-<K>.json" --status survivor', step)
         self.assertIn("<BASE_REF>...<FIX_SHA>", step)
+        # In PR mode BASE_REF is the BASE_REF= line from Phase 0a (origin can be a fork), the
+        # same ref trust-gate.md uses.
+        self.assertIn("`BASE_REF`: in PR mode the `BASE_REF=` line from Phase 0a; in local mode "
+                      "the Phase 0 base", step)
 
     def test_check_cites_exit_codes_match_the_script(self):
         step = norm(section(self.deep, "### Step 2.5", "### Step 2.6"))
@@ -1638,13 +1642,17 @@ GATE_MARKER = re.compile(r"<!--\s*gate:(.*?)-->")
 GATE_MARKER_LINE = re.compile(r"^\s*<!--\s*gate:(.*?)-->\s*$")
 LIST_ITEM = re.compile(r"^\s*(?:\d+\.|[-*+])\s")
 TABLE_ROW = re.compile(r"^\s*\|")
-FENCE = re.compile(r"^\s*(```|~~~)")
+FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 
 
 def gate_units(text):
-    """(heading, kind, lines, marker_above) for every unit of a Markdown file; kind is para,
-    item, row or fence. marker_above is the marker line above a fence, else None."""
-    units, heading, cur, pending = [], "(top)", None, None
+    """(heading, kind, lines, marker_above, intro) for every unit of a Markdown file; kind is
+    para, item, row, fence or orphan. marker_above is the marker line above a fence, else None.
+    intro is the text of the unit right before that marker line, in the same section (the
+    paragraph or item that introduces the fenced command), else "".
+    A fence closes only on a line of the same character, at least as long as the opening run,
+    with nothing after it but whitespace (CommonMark)."""
+    units, heading, cur, pending, intro = [], "(top)", None, None, ""
     lines = text.split("\n")
     i = 0
 
@@ -1660,39 +1668,50 @@ def gate_units(text):
         if m:
             flush()
             fence, body = m.group(1), [line]
+            closer = re.compile(r"^ {0,3}" + re.escape(fence[0]) + "{%d,}\\s*$" % len(fence))
             i += 1
             while i < len(lines):
                 body.append(lines[i])
-                if lines[i].strip().startswith(fence):
+                if closer.match(lines[i]):
                     break
                 i += 1
-            units.append((heading, "fence", body, pending))
+            units.append((heading, "fence", body, pending, intro if pending else ""))
             pending = None
             i += 1
             continue
         if pending is not None:
             # A marker line binds only to a fence that opens on the very next line.
-            units.append((heading, "orphan", [pending], None))
+            units.append((heading, "orphan", [pending], None, ""))
             pending = None
         if re.match(r"^#{2,4} ", line):
             flush()
+            if GATE_MARKER.search(line):
+                # A marker binds to a paragraph, item, row or fence, never to a heading.
+                units.append((heading, "orphan", [line], None, ""))
             heading = line.strip()
         elif not line.strip():
             flush()
         elif GATE_MARKER_LINE.match(line):
+            # The unit before the marker is the one that introduces the fence, if it is in
+            # this section.
+            intro = ""
+            if cur:
+                intro = "\n".join(cur[2])
+            elif units and units[-1][0] == heading and units[-1][1] != "orphan":
+                intro = "\n".join(units[-1][2])
             flush()
             pending = line
         elif LIST_ITEM.match(line) or TABLE_ROW.match(line):
             flush()
-            cur = (heading, "row" if TABLE_ROW.match(line) else "item", [line], None)
+            cur = (heading, "row" if TABLE_ROW.match(line) else "item", [line], None, "")
         elif cur is None:
-            cur = (heading, "para", [line], None)
+            cur = (heading, "para", [line], None, "")
         else:
             cur[2].append(line)
         i += 1
     flush()
     if pending is not None:
-        units.append((heading, "orphan", [pending], None))
+        units.append((heading, "orphan", [pending], None, ""))
     return units
 
 
@@ -1714,7 +1733,7 @@ def gate_sweep(docs):
     hits, problems, describes = 0, [], {}
     for name, text in docs:
         describes.setdefault(name, 0)
-        for heading, kind, lines, above in gate_units(text):
+        for heading, kind, lines, above, intro in gate_units(text):
             excerpt = " ".join(x.strip() for x in lines)[:120]
             if kind == "orphan":
                 problems.append((name, heading, "orphan marker", excerpt))
@@ -1741,7 +1760,9 @@ def gate_sweep(docs):
                 if hit:
                     problems.append((name, heading, "no gate marker", excerpt))
             elif kind_of == "run-code":
-                if kind != "fence" and "RUN_CODE=yes" not in content:
+                # A fence takes RUN_CODE=yes from the unit that introduces it.
+                gate_text = intro if kind == "fence" else content
+                if "RUN_CODE=yes" not in gate_text:
                     problems.append((name, heading, "run-code marker without RUN_CODE=yes", excerpt))
             else:
                 describes[name] += 1
@@ -1927,8 +1948,34 @@ class TrustGateDocTests(unittest.TestCase):
         # and a blank line inside the fence does not end it.
         fence = "## H\n\n```bash\n<!-- gate: run-code -->\n\npytest -q\n```\n"
         self.assertEqual(problems(fence), ["no gate marker"])
-        marked = "## H\n\n<!-- gate: run-code -->\n```bash\n\npytest -q\n```\n"
+        marked = ("## H\n\nOnly with `RUN_CODE=yes`, run:\n\n<!-- gate: run-code -->\n"
+                  "```bash\n\npytest -q\n```\n")
         self.assertEqual(problems(marked), [])
+        # A run-code marker on a fence needs RUN_CODE=yes in the unit right before the marker.
+        self.assertEqual(problems("## H\n\n<!-- gate: run-code -->\n```bash\npytest -q\n```\n"),
+                         ["run-code marker without RUN_CODE=yes"])
+        self.assertEqual(problems("## H\n\nRun:\n\n<!-- gate: run-code -->\n```bash\npytest -q\n```\n"),
+                         ["run-code marker without RUN_CODE=yes"])
+        # ...and not from an earlier section.
+        self.assertEqual(problems("## A\n\nNeeds `RUN_CODE=yes`.\n\n## B\n\n<!-- gate: run-code -->\n"
+                                  "```bash\npytest -q\n```\n"),
+                         ["run-code marker without RUN_CODE=yes"])
+        # A fence closes only on a line with the same character, at least as long, and nothing
+        # after it. An inner ``` line does not close a ```` fence, so the pytest stays inside.
+        nested = ("## H\n\nOnly with `RUN_CODE=yes`, run:\n\n<!-- gate: run-code -->\n````md\n```\n"
+                  "x\n```\n````\n\nThen run `pytest -q`.\n")
+        self.assertEqual(problems(nested), ["no gate marker"])
+        # With the old close rule the inner ``` ended the fence; the text after it would then be
+        # a plain paragraph. Plant an unmarked step inside the long fence: it must not be found
+        # as a paragraph (one fence unit, marked, no problem).
+        inside = ("## H\n\nOnly with `RUN_CODE=yes`, run:\n\n<!-- gate: run-code -->\n````md\n```\n```\n"
+                  "run `pytest -q`\n````\n")
+        self.assertEqual(problems(inside), [])
+        # A closing line with trailing text, or fewer characters, does not close either.
+        self.assertEqual(problems("## H\n\n```bash\n```x\n```\nrun `pytest`\n"), ["no gate marker"])
+        # A marker on a heading line is an orphan.
+        self.assertEqual(problems("## Foo <!-- gate: run-code -->\n\nMake one dispatch.\n"),
+                         ["orphan marker"])
         orphan = "## H\n\n<!-- gate: run-code -->\n\n```bash\npytest -q\n```\n"
         self.assertEqual(sorted(problems(orphan)), ["no gate marker", "orphan marker"])
         # Every detector word is caught.

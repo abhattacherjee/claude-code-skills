@@ -246,6 +246,26 @@ class ConfirmRateGuardTests(unittest.TestCase):
             "claude_on_codex": {"fired": False, "confirm_rate": 0.5, "judged": 2},
         })
 
+    def test_claude_rubber_rejecting_the_adversary_fires_the_other_direction(self):
+        # #388 review C-006: the guard fires on a near-zero rate too, and in the claude_on_<adv>
+        # direction; the log names that direction.
+        findings = []
+        for i in range(1, 7):
+            f = claude_finding(f"X-{i:03d}", f"Adversary finding {i}")
+            f["origin"] = "codex"
+            findings.append(f)
+        verdicts = [{"id": f["id"], "claude_verdict": "refute", "reason": "not real"} for f in findings]
+        res, report = self.synth(
+            "--adversary-findings", self.fixture.put("adv-all-refuted.json", {"findings": findings}),
+            "--claude-verdicts", self.fixture.put("claude-all-refuted.json", {"verdicts": verdicts}),
+            "--adversary-verdicts", self.fixture.put("adv-none.json", {"verdicts": []}))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        guard = report["summary"]["confirm_rate_guard"]
+        self.assertEqual(guard["claude_on_codex"], {"fired": True, "confirm_rate": 0.0, "judged": 6})
+        self.assertFalse(guard["codex_on_claude"]["fired"])
+        lines = self.guard_log.read_text().splitlines()
+        self.assertEqual([json.loads(line)["direction"] for line in lines], ["claude_on_codex"])
+
     def test_no_guard_fires_or_creates_a_log(self):
         res, report = self.synth()
         self.assertEqual(res.returncode, 0, res.stderr)

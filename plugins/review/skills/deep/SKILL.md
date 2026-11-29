@@ -362,7 +362,7 @@ after writing the `phase2-fix` record, note these values and write them into the
 - `FIX_K`: the `phase2-fix` record's own round number (`K` at that moment).
 - `FIX_SHA`: that record's `head_sha`, the commit its resolution events point to.
 - `REVIEWED_SHA`: the head the Phase 2 R1 diff was taken from.
-- `BASE_REF`: the base ref the Phase 0 diff was taken against (for example `origin/develop`).
+- `BASE_REF`: in PR mode the `BASE_REF=` line from Phase 0a; in local mode the Phase 0 base (for example `origin/develop`).
 - `RECHECK_ROUND`: re-check rounds run so far. It starts at 0 and is capped at 3 (see step 4).
 - `ID_START`: the highest finding number used anywhere in this run so far (Codex's, Claude's and
   Gemini's) + 1, worked out again before each `--id-start`, so a new id never reuses a dropped one.

@@ -321,6 +321,25 @@ if [[ ${#AGENT_FILES[@]} -gt 0 ]]; then
         }
         return value
       }
+      # Split on commas at parenthesis depth 0, outside quotes, into the global
+      # parts array. Quotes are tracked only so a quoted item keeps its commas.
+      function split_top(value,    n, i, ch, depth, cur, q) {
+        n = 0; depth = 0; cur = ""; q = ""
+        for (i = 1; i <= length(value); i++) {
+          ch = substr(value, i, 1)
+          if (q != "") { if (ch == q) q = "" }
+          else if (ch == "\"" || ch == "\047") q = ch
+          else if (ch == "(") depth++
+          else if (ch == ")" && depth > 0) depth--
+          if (ch == "," && depth == 0 && q == "") {
+            parts[++n] = cur; cur = ""
+          } else {
+            cur = cur ch
+          }
+        }
+        parts[++n] = cur
+        return n
+      }
       function add_item(item) {
         item = trim(strip_properties(trim(item)))
         if (item == "~" || item == "null") return
@@ -349,8 +368,13 @@ if [[ ${#AGENT_FILES[@]} -gt 0 ]]; then
           # A folded or literal block (">-", "|") is a string, not a tool list.
           if (v ~ /^[>|]/) blockscalar = 1
           if (!inlist && !blockscalar) {
-            if (v ~ /^\[.*\]$/) v = substr(v, 2, length(v) - 2)
-            count = split(v, parts, ",")
+            if (v ~ /^\[.*\]$/) {
+              v = substr(v, 2, length(v) - 2)
+            } else if ((v ~ /^".*"$/ && substr(v, 2, length(v) - 2) !~ /"/) || (v ~ /^\047.*\047$/ && substr(v, 2, length(v) - 2) !~ /\047/)) {
+              # A whole value in matching quotes is a string of comma-separated names.
+              v = substr(v, 2, length(v) - 2)
+            }
+            count = split_top(v)
             for (i = 1; i <= count; i++) add_item(parts[i])
           }
           next
