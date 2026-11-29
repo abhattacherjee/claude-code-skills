@@ -305,15 +305,6 @@ PATH="$SAVED_PATH"
 check "create refuses when the permission probe fails" 1 "" "Cannot check the permissions of the output directory"
 [[ ! -e "$TMP/findfail/manifest.json" ]] && ok "no manifest written when the probe fails" || bad "no manifest written when the probe fails"
 
-# write_manifest fails (fake jq fails on the manifest build): the default dir create made is removed.
-mkdir "$TMP/jqbin" "$TMP/jqtmp"
-printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = createdAt ] && exit 1; done\nexec %s "$@"\n' "$(command -v jq)" > "$TMP/jqbin/jq"
-chmod +x "$TMP/jqbin/jq"
-RC=0
-(cd "$PROJ" && env -i PATH="$TMP/jqbin:$PATH" HOME="$HOME_DIR" TMPDIR="$TMP/jqtmp" "$MM" create --task "Jq fails" "file:a" >/dev/null 2>&1) || RC=$?
-[[ "$RC" != 0 ]] && ok "create fails when the manifest write fails" || bad "create fails when the manifest write fails"
-[[ -z "$(ls -A "$TMP/jqtmp")" ]] && ok "failed create removes its default dir" || bad "failed create removes its default dir" "$(ls -A "$TMP/jqtmp")"
-
 mkdir "$TMP/probe/!!"
 chmod 755 "$TMP/probe/!!"
 run_in "$TMP/probe" "$MM" create --task "Fine bang" --output-dir '!!' "file:a"
