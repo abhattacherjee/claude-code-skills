@@ -20,9 +20,9 @@ Options:
   --dpr <n>                Device pixel ratio (default: 2)
   --hide-selectors <sel>   CSS selectors to hide before capture (comma-separated)
   --fullpage               Capture full-page screenshots for scrolling effects
-  --install                Install playwright@1.65.1 and its Chromium if missing
-                           (ask the user first). Without it, a missing playwright
-                           exits 3 and nothing is installed.
+  --install                Install playwright@1.65.1 and its Chromium if either is
+                           missing (ask the user first). Without it, a missing
+                           playwright or browser exits 3 and nothing is installed.
   -h, --help               Show this help
 
 For a custom click-through flow, write your own Playwright script.
@@ -91,6 +91,20 @@ mkdir -p "$OUTPUT_DIR"
 
 # Load playwright from the current directory. Install it there only with --install.
 PLAYWRIGHT_PKG="playwright@1.65.1"
+BROWSER_CMD="npx --no-install playwright install chromium"
+# browser_ok: the package resolves and its Chromium is on disk (the package alone is not enough:
+# the capture fails at launch when the browser is missing).
+browser_ok() {
+  node -e 'const p = require("playwright"); const fs = require("fs"); process.exit(fs.existsSync(p.chromium.executablePath()) ? 0 : 1)' >/dev/null 2>&1
+}
+install_browser() {
+  if ! NPX_OUT=$($BROWSER_CMD 2>&1); then
+    printf '%s\n' "$NPX_OUT" | tail -n 5 >&2
+    echo "Error: $BROWSER_CMD failed" >&2
+    exit 1
+  fi
+}
+BROWSER_TRIED=false
 if ! node -e 'require.resolve("playwright")' >/dev/null 2>&1; then
   if ! $INSTALL; then
     echo "Would install: $PLAYWRIGHT_PKG (npm, in $PWD) and its Chromium browser" >&2
@@ -103,13 +117,25 @@ if ! node -e 'require.resolve("playwright")' >/dev/null 2>&1; then
     echo "Error: npm install playwright failed in $PWD" >&2
     exit 1
   fi
-  if ! NPX_OUT=$(npx --no-install playwright install chromium 2>&1); then
-    printf '%s\n' "$NPX_OUT" | tail -n 5 >&2
-    echo "Error: npx playwright install chromium failed" >&2
-    exit 1
-  fi
+  install_browser
+  BROWSER_TRIED=true
   if ! node -e 'require.resolve("playwright")' >/dev/null 2>&1; then
     echo "Error: the playwright package still cannot be loaded from $PWD after npm install" >&2
+    exit 1
+  fi
+fi
+if ! browser_ok; then
+  if ! $BROWSER_TRIED; then
+    if ! $INSTALL; then
+      echo "Would install: the Chromium browser for playwright ($BROWSER_CMD)" >&2
+      echo "Ask the user, then run again with --install." >&2
+      exit 3
+    fi
+    echo "Installing the Chromium browser for playwright ..."
+    install_browser
+  fi
+  if ! browser_ok; then
+    echo "Error: the Chromium browser for playwright is still missing after the install" >&2
     exit 1
   fi
 fi

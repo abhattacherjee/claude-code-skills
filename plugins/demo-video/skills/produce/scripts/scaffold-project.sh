@@ -15,7 +15,9 @@ Options:
   --name <name>         Project name (default: derived from directory name)
   --aspect <ratio>      Aspect ratio: 9:16, 16:9, or 1:1 (default: 9:16)
   --install             Also run npm install (ask the user first). Without it the
-                        files are written and nothing is installed.
+                        files are written and nothing is installed. An existing
+                        project whose package.json has a version that is not an
+                        exact x.y.z is refused.
   --skip-install        The default; still accepted
   -h, --help            Show this help
 
@@ -101,14 +103,67 @@ install_note() {
   echo "Ask the user, then run again with --install."
 }
 
+# floating_specs <package.json>: print "name@spec" for every dependency and devDependency whose
+# version is not an exact x.y.z (latest, ^1.2.3, ~1.2.3, a range, a tag, a URL). Fails when the
+# file cannot be read or parsed, so a manifest that cannot be checked is never called pinned.
+floating_specs() {
+  node -e '
+const fs = require("fs");
+let pkg;
+try { pkg = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); } catch (e) { process.exit(2); }
+if (pkg === null || typeof pkg !== "object") process.exit(2);
+for (const key of ["dependencies", "devDependencies"]) {
+  const deps = pkg[key];
+  if (deps === undefined) continue;
+  if (deps === null || typeof deps !== "object" || Array.isArray(deps)) process.exit(2);
+  for (const [name, spec] of Object.entries(deps)) {
+    if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(String(spec))) console.log(name + "@" + spec);
+  }
+}
+' -- "$1"
+}
+
 # An existing project keeps its files. With --install the install still runs, so a rerun
 # after a failed install finishes it. npm install is quick when nothing changed.
 if [[ -d "$PROJECT_DIR" ]] && [[ -f "$PROJECT_DIR/remotion.config.ts" ]]; then
   echo "Remotion project already exists at $PROJECT_DIR"
   echo "Skipping scaffold — using existing project."
+  # An old scaffold may hold floating versions (latest, ^x.y.z). Check before anything installs.
+  CHECK_WHY=""
+  FLOATING=""
+  if ! command -v node >/dev/null 2>&1; then
+    CHECK_WHY="node is not installed"
+  elif ! FLOATING="$(floating_specs "$PROJECT_DIR/package.json" 2>/dev/null)"; then
+    CHECK_WHY="$PROJECT_DIR/package.json could not be read as JSON"
+  fi
   if $INSTALL; then
+    if [[ -n "$CHECK_WHY" ]]; then
+      echo "Error: cannot check that the dependency versions are exact ($CHECK_WHY). Nothing was installed." >&2
+      exit 1
+    fi
+    if [[ -n "$FLOATING" ]]; then
+      echo "Error: these dependencies in $PROJECT_DIR/package.json float (they are not an exact x.y.z version), so npm install would fetch whatever is newest. Nothing was installed:" >&2
+      printf '%s\n' "$FLOATING" | sed 's/^/  /' >&2
+      echo "Set each to an exact version in package.json, then run again with --install." >&2
+      case "$FLOATING" in
+        *lucide-react@*) echo "For an old scaffold: \"lucide-react\": \"1.72.0\"" >&2 ;;
+      esac
+      exit 1
+    fi
     cd "$PROJECT_DIR"
     install_deps
+  elif [[ -n "$CHECK_WHY" ]]; then
+    echo "Would install: the npm packages in $PROJECT_DIR/package.json (npm install)"
+    echo "Note: the versions were not checked ($CHECK_WHY)."
+    echo "Ask the user, then run again with --install."
+  elif [[ -n "$FLOATING" ]]; then
+    echo "Would install: the npm packages in $PROJECT_DIR/package.json (npm install)"
+    echo "Note: these dependencies float (they are not an exact x.y.z version), so --install would refuse them until each is set to an exact version:"
+    printf '%s\n' "$FLOATING" | sed 's/^/  /'
+    case "$FLOATING" in
+      *lucide-react@*) echo "For an old scaffold: \"lucide-react\": \"1.72.0\"" ;;
+    esac
+    echo "Ask the user, then run again with --install."
   else
     install_note
   fi

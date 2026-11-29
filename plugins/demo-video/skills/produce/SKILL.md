@@ -67,7 +67,7 @@ Options:
 - `--name "<NAME>"` sets the `name` in `package.json`. Without it, the name is the directory name. Use it when the user gave a project name. npm only accepts lowercase letters, digits and hyphens, so for "Launch Reel" pass `launch-reel` and keep "Launch Reel" as the title inside the video.
 - `--install` also runs `npm install`. Without it the script writes the files, installs nothing and prints a `Would install:` line. Show the user that line. Ask the user, then run again with `--install` only after they say yes. Never add `--install` on your own. `--skip-install` is still accepted and means the default.
 
-The script creates a complete Remotion + Tailwind + Lucide project with Google Fonts pre-configured. Every dependency in `package.json` is pinned to an exact version. If `<PROJECT_DIR>/remotion.config.ts` already exists, it leaves the files alone (and with `--install` only runs `npm install`), so running it again after a failed install finishes the install.
+The script creates a complete Remotion + Tailwind + Lucide project with Google Fonts pre-configured. Every dependency in `package.json` is pinned to an exact version. If `<PROJECT_DIR>/remotion.config.ts` already exists, it leaves the files alone (and with `--install` only runs `npm install`), so running it again after a failed install finishes the install. It first checks that every version in that `package.json` is an exact `x.y.z`: an old scaffold with `latest` or `^1.2.3` is named in the `Would install:` note, and `--install` refuses it (exit 1) until you set exact versions.
 
 `capture-screenshots.sh` and `generate-voiceover.sh` (OpenAI) need `playwright@1.65.1` and `openai@7.57.0` in the project. When one is missing the script exits 3 with a `Would install:` line and installs nothing: show it to the user, and with their yes run the same command again with `--install` added. A sub-agent never adds `--install`; it reports the exit 3 back.
 
@@ -236,7 +236,8 @@ After user selects a track:
 "${CLAUDE_SKILL_DIR}/scripts/fetch-music.sh" --url-file music-url.txt --out public/audio/bg-music-raw.mp3
 ```
    It takes only https URLs on `assets.mixkit.co`, `cdn.pixabay.com`, `freemusicarchive.org` and
-   `files.freemusicarchive.org`, and refuses a redirect that leaves them. When it refuses, ask
+   `files.freemusicarchive.org`. It checks every redirect hop before it follows it (at most 5), so a
+   host that is not on the list is never contacted. When it refuses, ask
    the user to download the track in a browser and save it as `public/audio/bg-music-raw.mp3`.
    Never widen the list to get past a refusal.
 2. Process with ffmpeg for fade-in/fade-out, writing `public/audio/bg-music.mp3` (the file the composition uses):

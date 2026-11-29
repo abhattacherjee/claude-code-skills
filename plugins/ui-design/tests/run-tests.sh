@@ -421,11 +421,58 @@ done
 echo "figma serves mockups without installing anything (#371)"
 lacks "figma does not run npx http-server (an unpinned download)" "$SKILLS/figma/SKILL.md" 'npx http-server'
 has "figma serves with python3 on loopback only" "$SKILLS/figma/SKILL.md" 'python3 -m http.server 8080 --bind 127.0.0.1 --directory'
-if grep -nE '(npx|npm (install|i)|pip3? install) ' "$SKILLS/figma/SKILL.md" | grep -v '@[0-9]' >/dev/null; then
-  bad "figma SKILL.md has no unpinned npx, npm or pip install" "$(grep -nE '(npx|npm (install|i)|pip3? install) ' "$SKILLS/figma/SKILL.md" | head -3)"
-else
-  ok "figma SKILL.md has no unpinned npx, npm or pip install"
-fi
+# Every npx, npm install and pip install command in figma SKILL.md names only pinned packages
+# (name@x.y.z, or name==x.y.z for pip). For npx only the first word that is not a flag is the
+# package; for npm and pip install every such word is. A command ends at a backtick, ; ) | or &&.
+# Continued lines are joined. The http.server command (its code span) must have exactly one --bind, and it is 127.0.0.1.
+# The real file has no npx, npm or pip command today, so the fixtures below are the positive control:
+# the scan must flag the bad ones and pass the good ones, or it proves nothing.
+cat > "$TMP/scan-pins.py" <<'PYEND'
+import re, sys
+PIN = re.compile(r"(@\d+\.\d+\.\d+[^@\s]*|==\d[^\s]*)$")
+CMD = re.compile(r"\b(npx|npm\s+(?:install|i)|pip3?\s+install)\b(.*)")
+BIND_OK = re.compile(r"--bind 127\.0\.0\.1(?![0-9.])")
+lines, buf = [], ""
+for line in open(sys.argv[1], encoding="utf-8"):
+    l = line.rstrip("\n")
+    if l.endswith("\\"):
+        buf += l[:-1] + " "
+        continue
+    lines.append(buf + l)
+    buf = ""
+n_cmds = n_http = 0
+for no, t in enumerate(lines, 1):
+    for m in CMD.finditer(t):
+        n_cmds += 1
+        rest = re.split(r"`|;|\)|\||&&", m.group(2))[0]
+        toks = [x.strip("\"'") for x in rest.split() if not x.startswith("-")]
+        if m.group(1) == "npx":
+            toks = toks[:1]
+        for tok in toks:
+            if not PIN.search(tok):
+                print("PROBLEM line %d: unpinned %r in: %s" % (no, tok, t.strip()[:100]))
+    if "http.server" in t:
+        n_http += 1
+        # The command is the inline code span that holds http.server (prose may name --bind again).
+        cmd = ([sp for sp in re.findall(r"`([^`]*)`", t) if "http.server" in sp] or [t])[0]
+        if cmd.count("--bind") != 1 or not BIND_OK.search(cmd):
+            print("PROBLEM line %d: http.server needs exactly one --bind 127.0.0.1: %s" % (no, cmd.strip()[:100]))
+print("SEEN commands=%d http=%d" % (n_cmds, n_http))
+PYEND
+scan_out="$(python3 "$TMP/scan-pins.py" "$SKILLS/figma/SKILL.md" 2>&1)" || scan_out="PROBLEM the scan failed: $scan_out"
+hits="$(printf '%s\n' "$scan_out" | grep '^PROBLEM' || true)"
+[[ -z "$hits" ]] && ok "figma SKILL.md: every npx, npm and pip package is pinned, and http.server binds 127.0.0.1 only" || bad "figma SKILL.md: every npx, npm and pip package is pinned, and http.server binds 127.0.0.1 only" "$hits"
+printf '%s\n' "$scan_out" | grep -Eq '^SEEN commands=[0-9]+ http=1$' && ok "the pin scan saw the one http.server line" || bad "the pin scan saw the one http.server line" "$(printf '%s\n' "$scan_out" | grep '^SEEN')"
+pins_flags() { printf '%s\n' "$1" > "$TMP/scan-pins-fix.md"; python3 "$TMP/scan-pins.py" "$TMP/scan-pins-fix.md" | grep -c '^PROBLEM' || true; }
+[[ "$(pins_flags 'run `npx http-server -p 8080`')" == 1 ]] && ok "the pin scan flags an unpinned npx package" || bad "the pin scan flags an unpinned npx package" "not flagged"
+[[ "$(pins_flags 'run `npx http-server@14.1.1 -p 8080`')" == 0 ]] && ok "the pin scan passes a pinned npx package" || bad "the pin scan passes a pinned npx package" "flagged"
+[[ "$(pins_flags 'run `npm install left-pad@1.3.0 lodash`')" == 1 ]] && ok "the pin scan flags the one unpinned npm package among pinned ones" || bad "the pin scan flags the one unpinned npm package among pinned ones" "wrong count"
+[[ "$(pins_flags 'run `pip install requests`')" == 1 ]] && ok "the pin scan flags an unpinned pip package" || bad "the pin scan flags an unpinned pip package" "not flagged"
+[[ "$(pins_flags 'run `pip3 install requests==2.32.3`')" == 0 ]] && ok "the pin scan passes a pinned pip package" || bad "the pin scan passes a pinned pip package" "flagged"
+[[ "$(pins_flags 'run `python3 -m http.server 8080 --directory x`')" == 1 ]] && ok "the pin scan flags http.server with no --bind" || bad "the pin scan flags http.server with no --bind" "not flagged"
+[[ "$(pins_flags 'run `python3 -m http.server 8080 --bind 0.0.0.0 --directory x`')" == 1 ]] && ok "the pin scan flags http.server bound to 0.0.0.0" || bad "the pin scan flags http.server bound to 0.0.0.0" "not flagged"
+[[ "$(pins_flags 'run `python3 -m http.server 8080 --bind 127.0.0.1 --bind 0.0.0.0`')" == 1 ]] && ok "the pin scan flags a second --bind" || bad "the pin scan flags a second --bind" "not flagged"
+[[ "$(pins_flags 'run `python3 -m http.server 8080 --bind 127.0.0.10`')" == 1 ]] && ok "the pin scan flags 127.0.0.10 (not exactly 127.0.0.1)" || bad "the pin scan flags 127.0.0.10 (not exactly 127.0.0.1)" "not flagged"
 
 echo
 echo "passed: $PASS  failed: $FAIL"

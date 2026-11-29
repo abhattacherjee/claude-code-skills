@@ -375,14 +375,46 @@ check "--help exits 0 and shows usage" 0 'USAGE:'
 run_in "$PROJ" "$REC/install-deps.sh" --bogus
 check "an unknown option exits 2 with a message" 2 "" 'Unknown option: --bogus'
 usage_on_stderr "an unknown option prints the usage on stderr, nothing on stdout"
-# The installer with every Python module missing (blocked) and a fake python3 that passes
-# everything to the real one except `-m pip`, which it logs and answers per FAKE_PIP:
-# "pep668" refuses like a Homebrew Python, "ok" claims success but installs nothing.
+# The installer with a fake python3 first on PATH. It answers the version query itself
+# (FAKE_PY_VERSION, default 3.12), so the host python never decides what the tests see. It logs
+# `-m pip` calls, copies the constraints file after -c to DEPS_CONSTRAINTS_SEEN, and answers per
+# FAKE_PIP: "pep668" refuses like a Homebrew Python, "ok" claims success but installs nothing.
+# Every other call (the import checks) goes to the real python3, whose modules are blocked
+# (nocv), faked as present (allmods), or missing only Quartz (qmiss) through PYTHONPATH.
 mkdir -p "$TMP/deps-bin"
 REAL_PY3="$(command -v python3)"
-printf '#!/bin/sh\nif [ "$1" = "-m" ] && [ "$2" = "pip" ]; then\n  echo "pip $*" >> "$DEPS_LOG"\n  if [ "$FAKE_PIP" = pep668 ]; then echo "error: externally-managed-environment" >&2; exit 1; fi\n  echo "Successfully installed $4"; exit 0\nfi\nexec "%s" "$@"\n' "$REAL_PY3" > "$TMP/deps-bin/python3"
+cat > "$TMP/deps-bin/python3.tmpl" <<'PYSTUB'
+#!/bin/sh
+if [ "$1" = "-c" ]; then
+  case "$2" in
+    *version_info*) echo "${FAKE_PY_VERSION:-3.12}"; exit 0 ;;
+  esac
+fi
+if [ "$1" = "-m" ] && [ "$2" = "pip" ]; then
+  echo "pip $*" >> "$DEPS_LOG"
+  prev=""
+  for a in "$@"; do
+    [ "$prev" = "-c" ] && [ -n "${DEPS_CONSTRAINTS_SEEN:-}" ] && cp "$a" "$DEPS_CONSTRAINTS_SEEN"
+    prev="$a"
+  done
+  if [ "$FAKE_PIP" = pep668 ]; then echo "error: externally-managed-environment" >&2; exit 1; fi
+  echo "Successfully installed $4"; exit 0
+fi
+exec "@REAL_PY3@" "$@"
+PYSTUB
+sed "s|@REAL_PY3@|$REAL_PY3|" "$TMP/deps-bin/python3.tmpl" > "$TMP/deps-bin/python3"
+rm -f "$TMP/deps-bin/python3.tmpl"
 printf '#!/bin/sh\necho "ffmpeg version 9.9 fake"\n' > "$TMP/deps-bin/ffmpeg"
 chmod +x "$TMP/deps-bin/python3" "$TMP/deps-bin/ffmpeg"
+# Import checks: allmods has every module, qmiss lacks only Quartz, nmiss lacks only numpy.
+mkdir -p "$TMP/allmods" "$TMP/qmiss" "$TMP/nmiss"
+printf 'CGEventCreate = None\n' > "$TMP/allmods/Quartz.py"
+: > "$TMP/allmods/cv2.py"
+: > "$TMP/allmods/numpy.py"
+cp "$TMP/allmods/cv2.py" "$TMP/allmods/numpy.py" "$TMP/qmiss/"
+printf 'raise ImportError("blocked by run-tests.sh")\n' > "$TMP/qmiss/Quartz.py"
+cp "$TMP/allmods/Quartz.py" "$TMP/allmods/cv2.py" "$TMP/nmiss/"
+printf 'raise ImportError("blocked by run-tests.sh")\n' > "$TMP/nmiss/numpy.py"
 : > "$TMP/deps-log"
 # Without --install nothing is installed: it lists the pinned set and exits 3 (#371).
 run_in "$PROJ" env PATH="$TMP/deps-bin:$TMP/stubs:$PATH" PYTHONPATH="$TMP/nocv" DEPS_LOG="$TMP/deps-log" FAKE_PIP=ok "$REC/install-deps.sh"
@@ -397,8 +429,11 @@ grep -Eq '^pip -m pip install --only-binary :all: -c [^ ]+ pyobjc-framework-Quar
 [[ "$(grep -c '^pip ' "$TMP/deps-log")" == 1 ]] && ok "--install calls pip once for the whole set" || bad "--install calls pip once for the whole set" "$(cat "$TMP/deps-log")"
 run_in "$PROJ" env PATH="$TMP/deps-bin:$TMP/stubs:$PATH" PYTHONPATH="$TMP/nocv" DEPS_LOG="$TMP/deps-log" FAKE_PIP=ok "$REC/install-deps.sh" --install --bogus
 check "a second argument exits 2" 2 "" 'Unknown option: --bogus'
-run_in "$PROJ" env PATH="$TMP/deps-bin:$TMP/stubs:$PATH" PYTHONPATH="$TMP/nocv" DEPS_LOG="$TMP/deps-log" FAKE_PIP=ok "$REC/install-deps.sh" --install
+run_in "$PROJ" env PATH="$TMP/deps-bin:$TMP/stubs:$PATH" PYTHONPATH="$TMP/nocv" DEPS_LOG="$TMP/deps-log" DEPS_CONSTRAINTS_SEEN="$TMP/constraints-seen" FAKE_PIP=ok "$REC/install-deps.sh" --install
 check "pip says yes but the imports still fail: exit 1 and names them" 1 "" 'still missing after the install: pyobjc-framework-Quartz opencv-python numpy'
+# The constraints file pip is given pins the whole set, dependencies included.
+[[ "$(cat "$TMP/constraints-seen" 2>/dev/null)" == "$(printf '%s\n' pyobjc-core==13.0 pyobjc-framework-Cocoa==13.0 pyobjc-framework-Quartz==13.0 opencv-python==4.14.0.94 numpy==2.5.4)" ]] \
+  && ok "the constraints file holds exactly the five pins" || bad "the constraints file holds exactly the five pins" "$(cat "$TMP/constraints-seen" 2>/dev/null)"
 case "$OUT" in *"All dependencies installed"*) bad "no 'All dependencies installed' when something is missing" "$OUT" ;; *) ok "no 'All dependencies installed' when something is missing" ;; esac
 # A python3 older than 3.12 (or one that cannot say its version) is refused before any check.
 mkdir -p "$TMP/oldpy-bin" "$TMP/badpy-bin"
@@ -411,6 +446,56 @@ check "python3 3.11: exit 1, naming the 3.12 floor" 1 "" 'version 3.11; the pinn
 [[ "$(grep -c . "$TMP/deps-log")" == 1 ]] && ok "python3 3.11: only the version is asked, pip never runs" || bad "python3 3.11: only the version is asked, pip never runs" "$(cat "$TMP/deps-log")"
 run_in "$PROJ" env PATH="$TMP/badpy-bin:$TMP/deps-bin:$TMP/stubs:$PATH" DEPS_LOG="$TMP/deps-log" "$REC/install-deps.sh"
 check "a python3 that cannot report its version counts as too old: exit 1" 1 "" 'version unknown'
+# Python 3.12 exactly is accepted; 3.11 is refused (both through the fake version answer).
+: > "$TMP/deps-log"
+run_in "$PROJ" env PATH="$TMP/deps-bin:$TMP/stubs:$PATH" PYTHONPATH="$TMP/allmods" DEPS_LOG="$TMP/deps-log" FAKE_PY_VERSION=3.12 "$REC/install-deps.sh"
+check "python3 3.12 exactly is accepted, everything present: exit 0, All dependencies installed" 0 'python3: +3\.12 .*'
+case "$OUT" in *"All dependencies installed."*) ok "everything present: says All dependencies installed" ;; *) bad "everything present: says All dependencies installed" "$OUT" ;; esac
+[[ ! -s "$TMP/deps-log" ]] && ok "everything present: pip is never run" || bad "everything present: pip is never run" "$(cat "$TMP/deps-log")"
+run_in "$PROJ" env PATH="$TMP/deps-bin:$TMP/stubs:$PATH" PYTHONPATH="$TMP/allmods" DEPS_LOG="$TMP/deps-log" FAKE_PY_VERSION=3.11 "$REC/install-deps.sh"
+check "python3 3.11 (fake version answer): exit 1, naming the 3.12 floor" 1 "" 'version 3.11; the pinned packages need Python 3.12 or newer'
+# Only the missing packages go to pip, each at its exact pin, still with the full constraints file.
+: > "$TMP/deps-log"
+run_in "$PROJ" env PATH="$TMP/deps-bin:$TMP/stubs:$PATH" PYTHONPATH="$TMP/qmiss" DEPS_LOG="$TMP/deps-log" "$REC/install-deps.sh"
+check "only Quartz missing, no --install: exit 3" 3 'Would install:'
+case "$OUT" in *"python3 -m pip install --only-binary :all: pyobjc-framework-Quartz==13.0"$'\n'"Ask the user"*) ok "only Quartz missing: the would-install line names only pyobjc-framework-Quartz==13.0" ;; *) bad "only Quartz missing: the would-install line names only pyobjc-framework-Quartz==13.0" "$OUT" ;; esac
+run_in "$PROJ" env PATH="$TMP/deps-bin:$TMP/stubs:$PATH" PYTHONPATH="$TMP/qmiss" DEPS_LOG="$TMP/deps-log" DEPS_CONSTRAINTS_SEEN="$TMP/constraints-seen" FAKE_PIP=ok "$REC/install-deps.sh" --install
+check "only Quartz missing, --install: the stub installs nothing, so exit 1 naming Quartz only" 1 "" 'still missing after the install: pyobjc-framework-Quartz$'
+grep -Eq '^pip -m pip install --only-binary :all: -c [^ ]+ pyobjc-framework-Quartz==13\.0$' "$TMP/deps-log" \
+  && ok "only Quartz missing: the pip call names only pyobjc-framework-Quartz==13.0, with a constraints file" \
+  || bad "only Quartz missing: the pip call names only pyobjc-framework-Quartz==13.0, with a constraints file" "$(cat "$TMP/deps-log")"
+[[ "$(wc -l < "$TMP/constraints-seen" | tr -d ' ')" == 5 ]] && ok "only Quartz missing: the constraints file still holds all five pins" || bad "only Quartz missing: the constraints file still holds all five pins" "$(cat "$TMP/constraints-seen")"
+: > "$TMP/deps-log"
+run_in "$PROJ" env PATH="$TMP/deps-bin:$TMP/stubs:$PATH" PYTHONPATH="$TMP/nmiss" DEPS_LOG="$TMP/deps-log" FAKE_PIP=ok "$REC/install-deps.sh" --install
+grep -Eq '^pip -m pip install --only-binary :all: -c [^ ]+ numpy==2\.5\.4$' "$TMP/deps-log" \
+  && ok "only numpy missing: the pip call names only numpy==2.5.4" || bad "only numpy missing: the pip call names only numpy==2.5.4" "$(cat "$TMP/deps-log")"
+# ffmpeg missing, every module importable: only the brew line; --install calls brew and no pip.
+# The PATH has no ffmpeg (a fake python3, and a brew that logs to its own file).
+mkdir -p "$TMP/noff-bin"
+cp "$TMP/deps-bin/python3" "$TMP/noff-bin/python3"
+cat > "$TMP/noff-bin/brew" <<'BREWSTUB'
+#!/bin/sh
+echo "brew $*" >> "$BREW_LOG"
+[ -n "${FAKE_BREW_MAKES:-}" ] && printf '#!/bin/sh\necho "ffmpeg version 9.9 fake"\n' > "$FAKE_BREW_MAKES" && chmod +x "$FAKE_BREW_MAKES"
+exit 0
+BREWSTUB
+chmod +x "$TMP/noff-bin/brew"
+NOFF_PATH="$TMP/noff-bin:/usr/bin:/bin"
+if PATH="$NOFF_PATH" command -v ffmpeg >/dev/null 2>&1; then
+  skip "install-deps.sh with ffmpeg missing: this machine has ffmpeg in /usr/bin or /bin"
+else
+  : > "$TMP/deps-log"
+  : > "$TMP/brew-log"
+  run_in "$PROJ" env PATH="$NOFF_PATH" PYTHONPATH="$TMP/allmods" DEPS_LOG="$TMP/deps-log" BREW_LOG="$TMP/brew-log" "$REC/install-deps.sh"
+  check "ffmpeg missing, every module importable, no --install: exit 3" 3 'ffmpeg: +missing'
+  case "$OUT" in *"Would install:"$'\n'"  brew install ffmpeg"$'\n'"Ask the user, then run again with --install."*) ok "ffmpeg missing: Would install lists only brew install ffmpeg" ;; *) bad "ffmpeg missing: Would install lists only brew install ffmpeg" "$OUT" ;; esac
+  [[ ! -s "$TMP/brew-log" && ! -s "$TMP/deps-log" ]] && ok "ffmpeg missing without --install: neither brew nor pip runs" || bad "ffmpeg missing without --install: neither brew nor pip runs" "$(cat "$TMP/brew-log" "$TMP/deps-log")"
+  run_in "$PROJ" env PATH="$NOFF_PATH" PYTHONPATH="$TMP/allmods" DEPS_LOG="$TMP/deps-log" BREW_LOG="$TMP/brew-log" FAKE_BREW_MAKES="$TMP/noff-bin/ffmpeg" "$REC/install-deps.sh" --install
+  check "ffmpeg missing, --install: brew runs, then everything is present: exit 0" 0 'All dependencies installed'
+  [[ "$(cat "$TMP/brew-log")" == "brew install ffmpeg" ]] && ok "ffmpeg missing, --install: one brew install ffmpeg" || bad "ffmpeg missing, --install: one brew install ffmpeg" "$(cat "$TMP/brew-log")"
+  [[ ! -s "$TMP/deps-log" ]] && ok "ffmpeg missing, --install: pip is not run (every package is there)" || bad "ffmpeg missing, --install: pip is not run" "$(cat "$TMP/deps-log")"
+  rm -f "$TMP/noff-bin/ffmpeg"
+fi
 
 echo "record.sh"
 run_in "$PROJ" "$REC/record.sh" --help
@@ -1058,6 +1143,43 @@ check "a rerun with --skip-install exits 0" 0 'already exists'
 [[ ! -e "$TMP/npm-ok-log" ]] && ok "a rerun with --skip-install runs no npm install" || bad "a rerun with --skip-install runs no npm install" "log: $(cat "$TMP/npm-ok-log")"
 run_in "$PROJ" env PATH="$TMP/npm-fail:$PATH" "$PRO/scaffold-project.sh" "$TMP/work/npm-fails" --install
 check "a rerun whose npm install fails again exits 1" 1 "" 'npm install failed'
+# An existing project whose manifest floats (an old scaffold with "latest"): --install is refused
+# before npm runs, and without --install the note names what floats and does not call it pinned.
+OLD="$TMP/work/old-scaffold"
+mkdir -p "$OLD"
+: > "$OLD/remotion.config.ts"
+sed 's/"lucide-react": "1.72.0"/"lucide-react": "latest"/' "$TMP/work/no-flag/package.json" > "$OLD/package.json"
+grep -Fq '"lucide-react": "latest"' "$OLD/package.json" && ok "the old-scaffold fixture floats lucide-react" || bad "the old-scaffold fixture floats lucide-react" "sed did not change package.json"
+rm -f "$TMP/npm-ok-log"
+run_in "$PROJ" env PATH="$TMP/npm-ok:$PATH" "$PRO/scaffold-project.sh" "$OLD" --install
+check "an existing project with a floating version and --install: exit 1, naming lucide-react" 1 "" 'lucide-react@latest'
+case "$ERR" in *'"lucide-react": "1.72.0"'*) ok "that refusal says how to pin it" ;; *) bad "that refusal says how to pin it" "$ERR" ;; esac
+[[ ! -e "$TMP/npm-ok-log" ]] && ok "an existing project with a floating version and --install: npm is never called" || bad "an existing project with a floating version and --install: npm is never called" "$(cat "$TMP/npm-ok-log")"
+run_in "$PROJ" env PATH="$TMP/npm-ok:$PATH" "$PRO/scaffold-project.sh" "$OLD"
+check "an existing project with a floating version, no --install: exit 0, names lucide-react as floating" 0 'lucide-react@latest'
+case "$OUT" in *"packages pinned in"*) bad "a floating manifest is not called pinned" "$OUT" ;; *float*) ok "a floating manifest is not called pinned, and the note says float" ;; *) bad "the note says float" "$OUT" ;; esac
+case "$OUT" in *"react@19.2.3"*) bad "the note lists only what floats" "$OUT" ;; *) ok "the note lists only what floats" ;; esac
+[[ ! -e "$TMP/npm-ok-log" ]] && ok "no --install on a floating manifest: npm is never called" || bad "no --install on a floating manifest: npm is never called" "$(cat "$TMP/npm-ok-log")"
+# A ^ range in devDependencies floats too.
+sed 's/"typescript": "5.9.3"/"typescript": "^5.9.3"/' "$TMP/work/no-flag/package.json" > "$OLD/package.json"
+run_in "$PROJ" env PATH="$TMP/npm-ok:$PATH" "$PRO/scaffold-project.sh" "$OLD" --install
+check "a ^ range in devDependencies floats: --install exit 1" 1 "" 'typescript@\^5\.9\.3'
+# A manifest that cannot be read is never called pinned: --install refuses it.
+printf '{ not json' > "$OLD/package.json"
+run_in "$PROJ" env PATH="$TMP/npm-ok:$PATH" "$PRO/scaffold-project.sh" "$OLD" --install
+check "an unreadable package.json and --install: exit 1, nothing installed" 1 "" 'cannot check that the dependency versions are exact'
+rm -f "$OLD/package.json"
+run_in "$PROJ" env PATH="$TMP/npm-ok:$PATH" "$PRO/scaffold-project.sh" "$OLD" --install
+check "a missing package.json and --install: exit 1, nothing installed" 1 "" 'cannot check that the dependency versions are exact'
+[[ ! -e "$TMP/npm-ok-log" ]] && ok "an unreadable or missing package.json: npm is never called" || bad "an unreadable or missing package.json: npm is never called" "$(cat "$TMP/npm-ok-log")"
+run_in "$PROJ" env PATH="$TMP/npm-ok:$PATH" "$PRO/scaffold-project.sh" "$OLD"
+check "a missing package.json, no --install: exit 0, says the versions were not checked" 0 'versions were not checked'
+# A fully pinned existing project with --install still runs npm once.
+rm -f "$TMP/npm-ok-log"
+run_in "$PROJ" env PATH="$TMP/npm-ok:$PATH" "$PRO/scaffold-project.sh" "$TMP/work/no-flag" --install
+check "a fully pinned existing project with --install: exit 0" 0 'already exists'
+[[ "$(cat "$TMP/npm-ok-log" 2>/dev/null)" == "$TMP/work/no-flag: npm install --no-audit --no-fund" ]] && ok "a fully pinned existing project with --install runs npm install once" || bad "a fully pinned existing project with --install runs npm install once" "log: $(cat "$TMP/npm-ok-log" 2>/dev/null)"
+rm -f "$TMP/npm-ok-log"
 run_in "$PROJ" "$PRO/scaffold-project.sh" "$TMP/work/bad-aspect" --skip-install --aspect 4:3
 check "an unknown aspect ratio exits 2 with a message" 2 "" 'Unknown aspect ratio'
 [[ ! -e "$TMP/work/bad-aspect" ]] && ok "an unknown aspect ratio creates nothing" || bad "an unknown aspect ratio creates nothing" "directory exists"
@@ -1283,10 +1405,14 @@ const page = {
   evaluate: async (fn, arg) => { if (arg !== undefined) log("hide " + arg); return { scrollHeight: 1, clientHeight: 1 }; },
   screenshot: async (o) => { fs.writeFileSync(o.path, "png"); log("shot " + o.path); },
 };
-exports.chromium = { launch: async () => ({
-  newContext: async (o) => { log("ctx " + JSON.stringify(o)); return { newPage: async () => page }; },
-  close: async () => log("close"),
-}) };
+// The browser is "installed" when FAKE_PW_BROWSER names a file that exists (default: this file).
+exports.chromium = {
+  executablePath: () => process.env.FAKE_PW_BROWSER || __filename,
+  launch: async () => ({
+    newContext: async (o) => { log("ctx " + JSON.stringify(o)); return { newPage: async () => page }; },
+    close: async () => log("close"),
+  }),
+};
 JSEND
   : > "$TMP/pw-log"
   run_in "$CS" env FAKE_PW_LOG="$TMP/pw-log" "$PRO/capture-screenshots.sh" "shots dir" \
@@ -1301,6 +1427,28 @@ JSEND
   run_in "$CS" env FAKE_PW_LOG="$TMP/pw-log" FAKE_PW_FAIL=1 "$PRO/capture-screenshots.sh" "shots2"
   check "capture: a failure in the browser exits 1 with a message" 1 "" 'screenshot capture failed: fake goto failure'
   [[ "$(tail -1 "$TMP/pw-log")" == close ]] && ok "capture: the browser is closed after a failure" || bad "capture: the browser is closed after a failure" "$(cat "$TMP/pw-log")"
+  # The package is there but its Chromium is not: exit 3 without --install, one npx call with it.
+  # The fake npx creates the browser file only when FAKE_NPX_MAKES is set.
+  mkdir -p "$TMP/cs-bin"
+  printf '#!/bin/sh\necho "npx $*" >> "$NI_LOG"\n[ -n "${FAKE_NPX_MAKES:-}" ] && : > "$FAKE_NPX_MAKES"\nexit 0\n' > "$TMP/cs-bin/npx"
+  chmod +x "$TMP/cs-bin/npx"
+  CSPATH="$TMP/cs-bin:$TMP/stubs:$PATH"
+  : > "$TMP/ni-log"
+  : > "$TMP/pw-log"
+  run_in "$CS" env PATH="$CSPATH" NI_LOG="$TMP/ni-log" FAKE_PW_LOG="$TMP/pw-log" FAKE_PW_BROWSER="$TMP/no-such-browser" "$PRO/capture-screenshots.sh" shots3
+  check "capture: playwright there, browser missing, no --install: exit 3" 3 "" 'Would install: the Chromium browser for playwright \(npx --no-install playwright install chromium\)'
+  case "$ERR" in *"Ask the user, then run again with --install."*) ok "capture: a missing browser says to ask, then rerun with --install" ;; *) bad "capture: a missing browser says to ask, then rerun with --install" "$ERR" ;; esac
+  [[ ! -s "$TMP/ni-log" && ! -s "$TMP/pw-log" ]] && ok "capture: a missing browser without --install runs no npx and no capture" || bad "capture: a missing browser without --install runs no npx and no capture" "$(cat "$TMP/ni-log" "$TMP/pw-log")"
+  run_in "$CS" env PATH="$CSPATH" NI_LOG="$TMP/ni-log" FAKE_PW_LOG="$TMP/pw-log" FAKE_PW_BROWSER="$TMP/made-browser" FAKE_NPX_MAKES="$TMP/made-browser" "$PRO/capture-screenshots.sh" shots3 --install
+  check "capture --install: a missing browser is installed, then the capture runs: exit 0" 0 'Done! Screenshots saved'
+  [[ "$(cat "$TMP/ni-log")" == "npx --no-install playwright install chromium" ]] && ok "capture --install: one npx --no-install playwright install chromium, and no npm" || bad "capture --install: one npx --no-install playwright install chromium, and no npm" "$(cat "$TMP/ni-log")"
+  : > "$TMP/ni-log"
+  run_in "$CS" env PATH="$CSPATH" NI_LOG="$TMP/ni-log" FAKE_PW_LOG="$TMP/pw-log" FAKE_PW_BROWSER="$TMP/never-made" "$PRO/capture-screenshots.sh" shots3 --install
+  check "capture --install: an install that leaves no browser: exit 1" 1 "" 'still missing after the install'
+  : > "$TMP/ni-log"
+  run_in "$CS" env PATH="$CSPATH" NI_LOG="$TMP/ni-log" FAKE_PW_LOG="$TMP/pw-log" "$PRO/capture-screenshots.sh" shots3 --install
+  check "capture --install: the browser is there already: exit 0" 0 'Done! Screenshots saved'
+  [[ ! -s "$TMP/ni-log" ]] && ok "capture --install: a browser that is there is not reinstalled" || bad "capture --install: a browser that is there is not reinstalled" "$(cat "$TMP/ni-log")"
 else
   skip "capture-screenshots.sh capture program: node is not installed"
 fi
@@ -1355,22 +1503,39 @@ check "no eslint in the project is reported as not installed, not as lint errors
 mv "$RP/node_modules.off" "$RP/node_modules"
 
 echo "fetch-music.sh (produce)"
-# A fake curl, first on PATH, that logs its argv one per line, writes FAKE_BODY to the -o file
-# and prints "<FAKE_CODE> <FAKE_FINAL>" for -w. FAKE_CURL_RC makes it fail.
+# A fake curl, first on PATH. Every call appends "--call--" and its argv (one per line) to FM_LOG
+# and its last argument (the URL) to FM_URLS. Answers come from the file FAKE_CHAIN, one line per
+# call: "<code> <redirect_url>" (the line number is the call count). With no FAKE_CHAIN it answers
+# FAKE_CODE (default 200). It writes FAKE_BODY to the -o file, and prints the -w answer only when
+# -w was passed. FAKE_CURL_RC makes it fail.
 FM="$TMP/fm proj"
 mkdir -p "$FM/public/audio" "$TMP/fm-bin"
 cat > "$TMP/fm-bin/curl" <<'SHEND'
 #!/bin/sh
-: > "$FM_LOG"
 out=""
+w=""
 last=""
+printf '%s\n' '--call--' >> "$FM_LOG"
 for a in "$@"; do
   printf '%s\n' "$a" >> "$FM_LOG"
   [ "$last" = "-o" ] && out="$a"
+  [ "$last" = "-w" ] && w="$a"
   last="$a"
 done
+printf '%s\n' "$last" >> "$FM_URLS"
+n="$(cat "$FM_COUNT" 2>/dev/null || true)"
+n=$(( ${n:-0} + 1 ))
+printf '%s' "$n" > "$FM_COUNT"
+code="${FAKE_CODE:-200}"
+red=""
+if [ -n "${FAKE_CHAIN:-}" ]; then
+  line="$(sed -n "${n}p" "$FAKE_CHAIN")"
+  code="${line%% *}"
+  red="${line#* }"
+  [ "$red" = "$line" ] && red=""
+fi
 [ -n "$out" ] && printf '%s' "${FAKE_BODY-ID3data}" > "$out"
-printf '%s %s' "${FAKE_CODE:-200}" "${FAKE_FINAL:-$last}"
+[ -n "$w" ] && printf '%s %s' "$code" "$red"
 exit "${FAKE_CURL_RC:-0}"
 SHEND
 chmod +x "$TMP/fm-bin/curl"
@@ -1381,8 +1546,14 @@ fm_run() { # fm_run <url-file-content (printf format)> [env...]
   printf "$content" > "$FM/url.txt"
   rm -f "$FM/public/audio/bg-music-raw.mp3"
   : > "$TMP/fm-log"
-  run_in "$FM" env "$FMENV" FM_LOG="$TMP/fm-log" "$@" "$PRO/fetch-music.sh" --url-file url.txt --out public/audio/bg-music-raw.mp3
+  : > "$TMP/fm-urls"
+  : > "$TMP/fm-count"
+  run_in "$FM" env "$FMENV" FM_LOG="$TMP/fm-log" FM_URLS="$TMP/fm-urls" FM_COUNT="$TMP/fm-count" "$@" "$PRO/fetch-music.sh" --url-file url.txt --out public/audio/bg-music-raw.mp3
 }
+# fm_chain <line>...: write the scripted curl answers ("<code> <redirect_url>", one per call).
+fm_chain() { printf '%s\n' "$@" > "$TMP/fm-chain"; }
+# fm_adjacent <flag> <value>: the logged curl call has <value> right after <flag>.
+fm_adjacent() { awk -v f="$1" -v v="$2" 'prev == f && $0 == v { found = 1 } { prev = $0 } END { exit !found }' "$TMP/fm-log"; }
 fm_nothing_written() {
   if [[ -e "$FM/public/audio/bg-music-raw.mp3" ]] || ls -A "$FM/public/audio" | grep -q .; then
     bad "$1: nothing is written" "$(ls -A "$FM/public/audio")"
@@ -1394,8 +1565,13 @@ fm_nothing_written() {
 fm_run 'https://assets.mixkit.co/music/738/738.mp3\n'
 check "an allowed https URL downloads, exit 0" 0 'Downloaded: public/audio/bg-music-raw.mp3'
 [[ "$(cat "$FM/public/audio/bg-music-raw.mp3" 2>/dev/null)" == ID3data ]] && ok "the download lands at --out" || bad "the download lands at --out" "missing or wrong"
-for flag in -L --proto =https --proto-redir =https --max-redirs --max-filesize; do
-  grep -Fxq -- "$flag" "$TMP/fm-log" && ok "curl gets $flag" || bad "curl gets $flag" "$(tr '\n' ' ' < "$TMP/fm-log")"
+# The values, not just the flags: an adjacent pair, so "--proto" cannot pass on a different value.
+for pair in '--proto|=https' '--max-redirs|0' '--max-filesize|52428800' '-w|%{http_code} %{redirect_url}'; do
+  fm_adjacent "${pair%%|*}" "${pair#*|}" && ok "curl gets ${pair%%|*} ${pair#*|}" || bad "curl gets ${pair%%|*} ${pair#*|}" "$(tr '\n' ' ' < "$TMP/fm-log")"
+done
+grep -Eq -- '^-[a-zA-Z]*f[a-zA-Z]*$' "$TMP/fm-log" && ok "curl gets -f (an HTTP error fails the call)" || bad "curl gets -f" "$(tr '\n' ' ' < "$TMP/fm-log")"
+for flag in -L --location --proto-redir; do
+  grep -Fxq -- "$flag" "$TMP/fm-log" && bad "curl does not get $flag (the script follows redirects itself)" "found $flag" || ok "curl does not get $flag (the script follows redirects itself)"
 done
 grep -Fxq 'https://assets.mixkit.co/music/738/738.mp3' "$TMP/fm-log" && ok "curl gets the URL as one argument" || bad "curl gets the URL as one argument" "$(cat "$TMP/fm-log")"
 fm_run 'https://cdn.pixabay.com/download/audio/2022/05/27/audio_1808fbf07a.mp3?filename=calm-112191.mp3'
@@ -1429,12 +1605,57 @@ a NUL byte|https://cdn.pixabay.com/a\000b.mp3\n
 an empty file|
 CASES
 
-fm_run 'https://cdn.pixabay.com/a.mp3\n' FAKE_FINAL=https://evil.example/a.mp3
-check "a redirect that ends off the list: exit 1" 1 "" 'redirected off the allowed hosts'
-fm_nothing_written "a redirect that ends off the list"
-fm_run 'https://cdn.pixabay.com/a.mp3\n' FAKE_CODE=302
-check "an answer other than 200: exit 1" 1 "" 'answered 302'
+# Redirect chains. Every hop is checked before it is requested.
+fm_chain '302 https://files.freemusicarchive.org/x/a.mp3' '301 https://cdn.pixabay.com/y/b.mp3' '200 '
+fm_run 'https://assets.mixkit.co/a.mp3\n' FAKE_CHAIN="$TMP/fm-chain"
+check "allowed -> allowed -> 200: downloads, exit 0" 0 'Downloaded:'
+[[ "$(cat "$FM/public/audio/bg-music-raw.mp3" 2>/dev/null)" == ID3data ]] && ok "a followed chain lands at --out" || bad "a followed chain lands at --out" "missing or wrong"
+[[ "$(cat "$TMP/fm-urls")" == "$(printf '%s\n' https://assets.mixkit.co/a.mp3 https://files.freemusicarchive.org/x/a.mp3 https://cdn.pixabay.com/y/b.mp3)" ]] \
+  && ok "a followed chain requests each hop, in order" || bad "a followed chain requests each hop, in order" "$(cat "$TMP/fm-urls")"
+fm_chain '302 https://evil.example/a.mp3' '200 '
+fm_run 'https://cdn.pixabay.com/a.mp3\n' FAKE_CHAIN="$TMP/fm-chain"
+check "a redirect off the list: exit 1" 1 "" 'a redirect leads off the allowed hosts'
+grep -Fq evil.example "$TMP/fm-urls" && bad "a redirect off the list: the off-list URL is never requested" "$(cat "$TMP/fm-urls")" || ok "a redirect off the list: the off-list URL is never requested"
+[[ "$(grep -c . "$TMP/fm-urls")" == 1 ]] && ok "a redirect off the list: curl ran once" || bad "a redirect off the list: curl ran once" "$(cat "$TMP/fm-urls")"
+fm_nothing_written "a redirect off the list"
+fm_chain '302 http://cdn.pixabay.com/a.mp3' '200 '
+fm_run 'https://cdn.pixabay.com/a.mp3\n' FAKE_CHAIN="$TMP/fm-chain"
+check "a redirect to http: exit 1" 1 "" 'a redirect leads off the allowed hosts'
+grep -Fq 'http://' "$TMP/fm-urls" && bad "a redirect to http: it is never requested" "$(cat "$TMP/fm-urls")" || ok "a redirect to http: it is never requested"
+fm_nothing_written "a redirect to http"
+fm_chain '302 https://cdn.pixabay.com@evil.example/a.mp3' '200 '
+fm_run 'https://cdn.pixabay.com/a.mp3\n' FAKE_CHAIN="$TMP/fm-chain"
+check "a redirect with an allowed host as user info: exit 1" 1 "" 'a redirect leads off the allowed hosts'
+grep -Fq evil.example "$TMP/fm-urls" && bad "a redirect with user info: it is never requested" "$(cat "$TMP/fm-urls")" || ok "a redirect with user info: it is never requested"
+fm_nothing_written "a redirect with user info"
+fm_chain '302 /relative/path.mp3' '200 '
+fm_run 'https://cdn.pixabay.com/a.mp3\n' FAKE_CHAIN="$TMP/fm-chain"
+check "a redirect with no host: exit 1" 1 "" 'a redirect leads off the allowed hosts'
+fm_chain '302 ' '200 '
+fm_run 'https://cdn.pixabay.com/a.mp3\n' FAKE_CHAIN="$TMP/fm-chain"
+check "a redirect with no Location: exit 1" 1 "" 'a redirect leads off the allowed hosts'
+fm_chain '302 https://cdn.pixabay.com/1' '302 https://cdn.pixabay.com/2' '302 https://cdn.pixabay.com/3' '302 https://cdn.pixabay.com/4' '302 https://cdn.pixabay.com/5' '200 '
+fm_run 'https://cdn.pixabay.com/a.mp3\n' FAKE_CHAIN="$TMP/fm-chain"
+check "5 redirects then 200: downloads, exit 0" 0 'Downloaded:'
+fm_chain '302 https://cdn.pixabay.com/1' '302 https://cdn.pixabay.com/2' '302 https://cdn.pixabay.com/3' '302 https://cdn.pixabay.com/4' '302 https://cdn.pixabay.com/5' '302 https://cdn.pixabay.com/6' '200 '
+fm_run 'https://cdn.pixabay.com/a.mp3\n' FAKE_CHAIN="$TMP/fm-chain"
+check "6 redirects: exit 1" 1 "" 'more than 5 redirects'
+[[ "$(grep -c . "$TMP/fm-urls")" == 6 ]] && ok "6 redirects: curl ran 6 times, not 7" || bad "6 redirects: curl ran 6 times, not 7" "$(cat "$TMP/fm-urls")"
+fm_nothing_written "6 redirects"
+fm_chain '302 https://cdn.pixabay.com/dl/a,b.mp3?sig=a,b;c=d&e=f%2B' '200 '
+fm_run 'https://assets.mixkit.co/a.mp3\n' FAKE_CHAIN="$TMP/fm-chain"
+check "a redirect to an allowed host with a comma and ; in the path and query: downloads" 0 'Downloaded:'
+grep -Fxq 'https://cdn.pixabay.com/dl/a,b.mp3?sig=a,b;c=d&e=f%2B' "$TMP/fm-urls" && ok "that redirect URL reaches curl as one argument, unchanged" || bad "that redirect URL reaches curl as one argument, unchanged" "$(cat "$TMP/fm-urls")"
+[[ ! -e "$FM/c=d&e=f%2B" ]] && ok "a ; in a redirect URL is not run as a command" || bad "a ; in a redirect URL is not run as a command" "stray file"
+fm_chain '302 https://cdn.pixabay.com/a b.mp3' '200 '
+fm_run 'https://assets.mixkit.co/a.mp3\n' FAKE_CHAIN="$TMP/fm-chain"
+check "a redirect URL with a space: exit 1" 1 "" 'a redirect leads off the allowed hosts'
+fm_run 'https://cdn.pixabay.com/a.mp3\n' FAKE_CODE=204
+check "an answer other than 200 or a redirect: exit 1" 1 "" 'answered 204'
 fm_nothing_written "an answer other than 200"
+fm_run 'https://cdn.pixabay.com/a.mp3\n' FAKE_CODE=302
+check "a redirect with no URL: exit 1" 1 "" 'a redirect leads off the allowed hosts'
+fm_nothing_written "a redirect with no URL"
 fm_run 'https://cdn.pixabay.com/a.mp3\n' FAKE_CURL_RC=22
 check "curl failing: exit 1" 1 "" 'download failed'
 fm_nothing_written "curl failing"
@@ -1444,6 +1665,13 @@ fm_nothing_written "an empty download"
 ln -s url.txt "$FM/link.txt"
 run_in "$FM" env "$FMENV" FM_LOG="$TMP/fm-log" "$PRO/fetch-music.sh" --url-file link.txt --out public/audio/x.mp3
 check "a symlinked URL file is refused" 1 "" 'symlink'
+# --out that is a directory: refused, and nothing is dropped in or beside it.
+printf 'https://cdn.pixabay.com/a.mp3\n' > "$FM/url.txt"
+: > "$TMP/fm-log"
+run_in "$FM" env "$FMENV" FM_LOG="$TMP/fm-log" FM_URLS="$TMP/fm-urls" FM_COUNT="$TMP/fm-count" "$PRO/fetch-music.sh" --url-file url.txt --out public/audio
+check "--out that is a directory: exit 1" 1 "" 'not a regular file'
+[[ ! -s "$TMP/fm-log" ]] && ok "--out that is a directory: curl is not run" || bad "--out that is a directory: curl is not run" "$(cat "$TMP/fm-log")"
+[[ -z "$(ls -A "$FM/public/audio")" && "$(ls -A "$FM/public")" == audio ]] && ok "--out that is a directory: no file or hidden temp file is left in or beside it" || bad "--out that is a directory: no file or hidden temp file is left in or beside it" "$(ls -A "$FM/public" "$FM/public/audio")"
 run_in "$FM" env "$FMENV" FM_LOG="$TMP/fm-log" "$PRO/fetch-music.sh" --url-file url.txt
 check "no --out exits 2 with the usage" 2 "" 'Usage:'
 run_in "$FM" env "$FMENV" FM_LOG="$TMP/fm-log" "$PRO/fetch-music.sh" --url-file
@@ -1451,27 +1679,152 @@ check "--url-file with no value exits 2" 2 "" 'Option --url-file needs a value'
 echo "installs are asked for, not assumed (#371)"
 # No SKILL.md, agent or README shows a command with --install; the docs tell the model to run
 # without it, show the list and ask. figma lives in ui-design and is checked there.
-hits="$(grep -rn -- '--install' "$SKILLS"/*/SKILL.md "$AGENTS" "$ROOT/README.md" | grep -E '\.sh"? [^`]*--install' || true)"
-[[ -z "$hits" ]] && ok "no doc example runs an installer with --install" || bad "no doc example runs an installer with --install" "$hits"
+# The scan joins backslash-continued lines first (a flag on the second line of a command is still
+# part of that command). In a fenced block every joined line is a command: a .sh and --install on
+# it fails. Outside a fence a joined line fails when .sh is followed by a space and later
+# --install, or when one inline code span holds both. SEEN lines are positive controls: a scan
+# that saw no real command would pass on anything.
+cat > "$TMP/scan-install.py" <<'PYEND'
+import re, sys
+
+def joined(path):
+    out, buf, start, fence = [], "", 0, False
+    for no, line in enumerate(open(path, encoding="utf-8"), 1):
+        l = line.rstrip("\n")
+        if re.match(r"\s*(`{3,}|~{3,})", l):
+            fence = not fence
+            continue
+        if l.endswith("\\"):
+            if not buf:
+                start = no
+            buf += l[:-1] + " "
+            continue
+        out.append((start if buf else no, buf + l, fence))
+        buf = ""
+    return out
+
+seen_capture = seen_voice = 0
+for path in sys.argv[1:]:
+    for no, t, fence in joined(path):
+        if "scripts/capture-screenshots.sh" in t:
+            seen_capture += 1
+        if fence and "generate-voiceover.sh" in t:
+            seen_voice += 1
+        bad = False
+        if fence:
+            bad = ".sh" in t and "--install" in t
+        else:
+            bad = bool(re.search(r'\.sh"? [^`]*--install', t)) or any(".sh" in sp and "--install" in sp for sp in re.findall(r"`([^`]*)`", t))
+        if bad:
+            print("PROBLEM %s:%d: %s" % (path, no, t.strip()[:120]))
+print("SEEN capture=%d voice=%d" % (seen_capture, seen_voice))
+PYEND
+scan_files=("$SKILLS"/*/SKILL.md "$AGENTS"/*.md "$ROOT/README.md")
+scan_out="$(python3 "$TMP/scan-install.py" "${scan_files[@]}" 2>&1)" || scan_out="PROBLEM the scan failed: $scan_out"
+hits="$(printf '%s\n' "$scan_out" | grep '^PROBLEM' || true)"
+[[ -z "$hits" ]] && ok "no doc example runs an installer with --install (continued lines joined)" || bad "no doc example runs an installer with --install (continued lines joined)" "$hits"
+printf '%s\n' "$scan_out" | grep -Eq '^SEEN capture=[1-9][0-9]* voice=[1-9][0-9]*$' \
+  && ok "the --install scan saw capture-screenshots.sh and generate-voiceover.sh commands (positive control)" \
+  || bad "the --install scan saw capture-screenshots.sh and generate-voiceover.sh commands (positive control)" "$(printf '%s\n' "$scan_out" | grep '^SEEN')"
+# The scan must catch a flag on a continuation line, and an inline span, and let prose through.
+printf '```bash\n"${CLAUDE_SKILL_DIR}/scripts/capture-screenshots.sh" out \\\n  --url x --install\n```\n' > "$TMP/scan-fix1.md"
+printf 'Run `scripts/x.sh out --install` now.\n' > "$TMP/scan-fix2.md"
+printf '`a.sh` and `b.sh` need a package; run again with `--install` added.\n' > "$TMP/scan-fix3.md"
+python3 "$TMP/scan-install.py" "$TMP/scan-fix1.md" | grep -q '^PROBLEM' && ok "the --install scan flags --install on a continued line" || bad "the --install scan flags --install on a continued line" "not flagged"
+python3 "$TMP/scan-install.py" "$TMP/scan-fix2.md" | grep -q '^PROBLEM' && ok "the --install scan flags an inline command with --install" || bad "the --install scan flags an inline command with --install" "not flagged"
+python3 "$TMP/scan-install.py" "$TMP/scan-fix3.md" | grep -q '^PROBLEM' && bad "the --install scan lets prose that names --install through" "flagged" || ok "the --install scan lets prose that names --install through"
 for f in "$SKILLS/record/SKILL.md" "$SKILLS/produce/SKILL.md"; do
   has "$(basename "$(dirname "$f")") SKILL.md says to ask the user before --install" "$f" 'Ask the user, then run again with `--install` only after they say yes'
   has "$(basename "$(dirname "$f")") SKILL.md forbids adding --install unasked" "$f" 'Never add `--install` on your own'
 done
-hits="$(grep -rnE 'pip3? install [a-z]' "$SKILLS"/*/SKILL.md "$ROOT/README.md" "$SKILLS"/record/scripts/*.py | grep -v '==' || true)"
-[[ -z "$hits" ]] && ok "no doc or script hint names an unpinned pip install" || bad "no doc or script hint names an unpinned pip install" "$hits"
+# Every `pip install` / `pip3 install` anywhere in the plugin's .sh, .py and .md files (not
+# tests/, not a CHANGELOG, which names old commands) must give every package an exact pin (==)
+# or expand a pinned list. The expansions allowed are the install-deps.sh variables PIP_PINS,
+# MISSING_PINS and CONSTRAINTS_FILE. Flags are skipped. A command ends at a backtick, 2>&1, ; or ).
+# The one exception is an error message that says "pip install failed (see above)", not a command.
+cat > "$TMP/scan-pip.py" <<'PYEND'
+import os, re, sys
+ALLOWED_VARS = ("$PIP_PINS", "$MISSING_PINS", "$CONSTRAINTS_FILE")
+EXCEPTIONS = ("pip install failed (see above)",)
+n_cmds = 0
+for base in sys.argv[1:]:
+    for d, dirs, files in os.walk(base):
+        for f in files:
+            if f == "CHANGELOG.md" or not f.endswith((".sh", ".py", ".md")):
+                continue
+            path = os.path.join(d, f)
+            for no, line in enumerate(open(path, encoding="utf-8", errors="replace"), 1):
+                m = re.search(r"pip3?\s+install\b(.*)", line)
+                if not m:
+                    continue
+                if any(e in line for e in EXCEPTIONS):
+                    continue
+                n_cmds += 1
+                rest = re.split(r"\\?`|2>&1|;|\)\s*;", m.group(1))[0]
+                for tok in rest.split():
+                    tok = tok.strip('"\'')
+                    if tok.startswith("-") or tok == ":all:" or tok in ALLOWED_VARS or "==" in tok:
+                        continue
+                    print("PROBLEM %s:%d: unpinned package %r in: %s" % (path, no, tok, line.strip()[:100]))
+print("SEEN commands=%d" % n_cmds)
+PYEND
+scan_out="$(python3 "$TMP/scan-pip.py" "$ROOT" 2>&1)" || scan_out="PROBLEM the scan failed: $scan_out"
+hits="$(printf '%s\n' "$scan_out" | grep '^PROBLEM' || true)"
+[[ -z "$hits" ]] && ok "no script or doc names an unpinned pip install" || bad "no script or doc names an unpinned pip install" "$hits"
+printf '%s\n' "$scan_out" | grep -Eq '^SEEN commands=([3-9]|[1-9][0-9]+)$' && ok "the pip scan saw the install-deps.sh pip commands (positive control)" || bad "the pip scan saw the install-deps.sh pip commands (positive control)" "$(printf '%s\n' "$scan_out" | grep '^SEEN')"
+mkdir -p "$TMP/scan-pipfix"
+printf 'pip3 install --user requests numpy==1.0\n' > "$TMP/scan-pipfix/a.md"
+python3 "$TMP/scan-pip.py" "$TMP/scan-pipfix" | grep -q 'unpinned package .requests' && ok "the pip scan flags an unpinned package next to a pinned one" || bad "the pip scan flags an unpinned package next to a pinned one" "not flagged"
 
 echo "narrator: text goes through a file, never the command line (#366)"
 lacks "the narrator does not type text into say" "$AGENTS/product-video-narrator.md" 'say -v'
 lacks "the narrator has no inline Node TTS program" "$AGENTS/product-video-narrator.md" 'import OpenAI'
 lacks "the narrator puts no --instructions on the command line" "$AGENTS/product-video-narrator.md" '--instructions'
+# Stronger than a fixed string: say with an option or a quote after it types text on a command line, and
+# --instructions with anything but a placeholder after it puts model text on one. Continued lines are
+# joined, so a value on the second line counts.
+cat > "$TMP/scan-voice.py" <<'PYEND'
+import re, sys
+SAY = re.compile(r"(^|[^a-z])say\s+(-|\"|')")
+INSTR = re.compile(r"--instructions\s+[^<\s]")
+
+def joined(path):
+    out, buf, fence = [], "", False
+    for line in open(path, encoding="utf-8"):
+        l = line.rstrip("\n")
+        if re.match(r"\s*(`{3,}|~{3,})", l):
+            fence = not fence
+            continue
+        if l.endswith("\\"):
+            buf += l[:-1] + " "
+            continue
+        out.append((buf + l, fence))
+        buf = ""
+    return out
+
+narrator, produce = sys.argv[1], sys.argv[2]
+seen_n = seen_p = 0
+for t, fence in joined(narrator):
+    if '"<generateVoiceover>"' in t:
+        seen_n += 1
+    if SAY.search(t):
+        print("PROBLEM narrator types text into say: " + t.strip()[:100])
+    if INSTR.search(t):
+        print("PROBLEM narrator puts --instructions text on a command: " + t.strip()[:100])
+for t, fence in joined(produce):
+    if "generate-voiceover.sh" in t and fence:
+        seen_p += 1
+        if INSTR.search(t):
+            print("PROBLEM produce SKILL.md command has --instructions text: " + t.strip()[:100])
+print("SEEN narrator=%d produce=%d" % (seen_n, seen_p))
+PYEND
+scan_out="$(python3 "$TMP/scan-voice.py" "$AGENTS/product-video-narrator.md" "$SKILLS/produce/SKILL.md" 2>&1)" || scan_out="PROBLEM the scan failed: $scan_out"
+hits="$(printf '%s\n' "$scan_out" | grep '^PROBLEM' || true)"
+[[ -z "$hits" ]] && ok "the narrator and the generate-voiceover.sh commands type no text into say or --instructions" || bad "the narrator and the generate-voiceover.sh commands type no text into say or --instructions" "$hits"
+printf '%s\n' "$scan_out" | grep -Eq '^SEEN narrator=[1-9][0-9]* produce=[1-9][0-9]*$' && ok "the voice scan saw the narrator and produce commands (positive control)" || bad "the voice scan saw the narrator and produce commands (positive control)" "$(printf '%s\n' "$scan_out" | grep '^SEEN')"
 has "the narrator runs the generate-voiceover.sh path it is given" "$AGENTS/product-video-narrator.md" '"<generateVoiceover>" narration.json'
 has "the narrator never passes --install" "$AGENTS/product-video-narrator.md" 'Never pass `--install` yourself'
 has "produce SKILL.md passes the narrator the generate-voiceover.sh path" "$SKILLS/produce/SKILL.md" 'as `generateVoiceover`'
-if grep -E 'scripts/generate-voiceover\.sh' -A3 "$SKILLS/produce/SKILL.md" | grep -q -- '--instructions "'; then
-  bad "produce SKILL.md shows no --instructions text on the generate-voiceover.sh command" "found one"
-else
-  ok "produce SKILL.md shows no --instructions text on the generate-voiceover.sh command"
-fi
 lacks "the music curator returns no shell command" "$AGENTS/product-video-music-curator.md" 'downloadCommand'
 has "the music curator returns downloadUrl" "$AGENTS/product-video-music-curator.md" '"downloadUrl"'
 has "produce SKILL.md downloads the track with fetch-music.sh" "$SKILLS/produce/SKILL.md" 'scripts/fetch-music.sh" --url-file'

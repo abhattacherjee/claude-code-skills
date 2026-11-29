@@ -29,7 +29,7 @@ With --install it installs ffmpeg with Homebrew and the Python packages at these
 exact versions with \`python3 -m pip install --only-binary :all:\` (wheels only, so
 no package build script runs), into the same python3 that runs the scripts:
     $PIP_PINS
-Anything already installed is left alone. At the end it checks every import again
+Only the missing ones are named in the pip call. Anything already installed is left alone. At the end it checks every import again
 and exits 1 if one still fails. macOS only.
 
 Exit codes: 0 everything is installed, 1 an error, 2 usage, 3 something is
@@ -76,6 +76,8 @@ else
     echo "  ffmpeg:                    missing"
     NEED_FFMPEG=true
 fi
+# Only the missing packages are installed, each at its exact pin from PIP_PINS.
+MISSING_PINS=""
 for check in "pyobjc-framework-Quartz|from Quartz import CGEventCreate" "opencv-python|import cv2" "numpy|import numpy"; do
     name="${check%%|*}"
     if module_ok "${check#*|}"; then
@@ -83,6 +85,9 @@ for check in "pyobjc-framework-Quartz|from Quartz import CGEventCreate" "opencv-
     else
         printf '  %-26s missing\n' "$name:"
         NEED_PIP=true
+        for pin in $PIP_PINS; do
+            [[ "${pin%%==*}" == "$name" ]] && MISSING_PINS="${MISSING_PINS:+$MISSING_PINS }$pin"
+        done
     fi
 done
 
@@ -96,7 +101,7 @@ if ! $INSTALL; then
     echo ""
     echo "Would install:"
     $NEED_FFMPEG && echo "  brew install ffmpeg"
-    $NEED_PIP && echo "  python3 -m pip install --only-binary :all: $PIP_PINS"
+    $NEED_PIP && echo "  python3 -m pip install --only-binary :all: $MISSING_PINS"
     echo "Ask the user, then run again with --install."
     exit 3
 fi
@@ -111,17 +116,18 @@ if $NEED_FFMPEG; then
     fi
 fi
 
-# One pip call for the whole set: pip resolves numpy and the pyobjc dependencies once, against
-# the constraints, instead of letting the first package pull an unpinned numpy.
+# One pip call for the missing packages: pip resolves their dependencies once, against the
+# constraints for the whole set (so a dependency pip has to install is pinned too, and a package
+# that is already installed is not replaced unless pip needs a different version).
 # A Python managed by Homebrew or the OS refuses (PEP 668, "externally-managed-environment");
 # say how to get past that instead of showing pip's long error alone.
 if $NEED_PIP; then
-    echo "  python packages:           installing $PIP_PINS ..."
+    echo "  python packages:           installing $MISSING_PINS ..."
     CONSTRAINTS_FILE="$(mktemp "${TMPDIR:-/tmp}/demo-video-constraints.XXXXXX")"
     trap 'rm -f -- "$CONSTRAINTS_FILE"' EXIT
     printf '%s\n' "$PIP_CONSTRAINTS" > "$CONSTRAINTS_FILE"
-    # shellcheck disable=SC2086  # PIP_PINS is a fixed list of words
-    if out=$(python3 -m pip install --only-binary :all: -c "$CONSTRAINTS_FILE" $PIP_PINS 2>&1); then
+    # shellcheck disable=SC2086  # MISSING_PINS is a list of fixed words taken from PIP_PINS
+    if out=$(python3 -m pip install --only-binary :all: -c "$CONSTRAINTS_FILE" $MISSING_PINS 2>&1); then
         printf '%s\n' "$out" | tail -n 1
     else
         printf '%s\n' "$out" | tail -n 5 >&2

@@ -6,7 +6,7 @@ All notable changes to the **produce** skill (was `product-video-creation`) are 
 
 ### Added
 
-- `fetch-music.sh --url-file <file> --out <path>` downloads the chosen track. It takes one https URL from a file, checks its host against an allow-list, follows redirects only over https, and re-checks the host it ends at (#366).
+- `fetch-music.sh --url-file <file> --out <path>` downloads the chosen track. It takes one https URL from a file, checks its host against an allow-list, follows redirects itself (at most 5, https only) and checks every hop against the list before it asks that host (#366).
 
 ### Changed
 
