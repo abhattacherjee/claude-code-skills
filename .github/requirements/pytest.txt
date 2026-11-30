@@ -14,7 +14,12 @@
 #   echo 'pytest==8.4.2' > in.txt && uv pip compile in.txt --python-version 3.9 --no-header --no-annotate
 # then take each wheel's sha256 from https://pypi.org/pypi/<package>/<version>/json (the
 # py3-none-any wheel). When both sets resolve a package to the same version, keep one
-# shared line. Check with the install command above on Python 3.9 and 3.12.
+# shared line. Check: install the file on Python 3.9, 3.10 and 3.12 into fresh venvs, then run
+# `python -m pytest --version` in each. 3.9 must show 8.4.2 and 3.10+ must show the new pytest.
+# (3.10 is the only version that gets pytest 9 plus the `< "3.11"` lines.)
+#
+# Dependabot reads markers against its own Python, which is 3.10 or later, so it never updates
+# the `< "3.10"` lines. Update those by hand.
 
 # Python 3.10 and later
 pytest==9.0.3 ; python_version >= "3.10" \
