@@ -33,6 +33,7 @@ updates:
           - "*"
     open-pull-requests-limit: 2
     ignore:
-      # CI runs Python 3.9 and pytest 9 needs 3.10+.
+      # pytest.txt keeps a pytest 8 set for the Python 3.9 jobs (pytest 9 needs 3.10+)
+      # and a pytest 9 set for 3.10+, split by markers (#422). Bump majors by hand.
       - dependency-name: pytest
         update-types: ["version-update:semver-major"]
