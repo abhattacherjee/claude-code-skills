@@ -24,8 +24,9 @@
 # Update those by hand.
 
 # Python 3.10 and later
-pytest==9.0.3 ; python_version >= "3.10" \
-    --hash=sha256:2c5efc453d45394fdd706ade797c0a81091eccd1d6e4bccfcd476e2b8e0ab5d9
+pytest==9.2.0 ; python_version >= "3.10" \
+    --hash=sha256:07acdcf88ec174f907dc01af70bf52d49b014bbab03faeeade31c96b18c2e588 \
+    --hash=sha256:97c4f3b1f3c7414aa36465e09b8220f1d03627993bd51b1282e193753c80557b
 iniconfig==2.3.1 ; python_version >= "3.10" \
     --hash=sha256:9121e2c1fdb355232495be3194c8dfe87ccc2d5dee45947b78e68f499790d7a7
 packaging==26.4 ; python_version >= "3.10" \
