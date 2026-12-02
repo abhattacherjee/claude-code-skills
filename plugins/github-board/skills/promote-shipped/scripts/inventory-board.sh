@@ -25,7 +25,7 @@
 #     ]
 #   }
 #
-# Exit codes: 0=ok, 2=usage, 3=auth, 4=api, 5=no-status-field, 6=incomplete-inventory (collected items != totalCount, or totalCount missing/changed)
+# Exit codes: 0=ok, 2=usage, 3=auth, 4=api, 5=no-status-field, 6=incomplete-inventory (distinct collected items != totalCount, or totalCount missing/changed)
 
 set -eu
 . "$(dirname "${BASH_SOURCE[0]}")/../../../lib/config.sh"
@@ -273,9 +273,11 @@ while : ; do
   PAGE=$((PAGE + 1))
 done
 
-COLLECTED_COUNT=$(printf '%s\n' "$ALL_NODES" | jq 'length')
-if [ "$COLLECTED_COUNT" != "$TOTAL_COUNT" ]; then
-  echo "ERROR: collected $COLLECTED_COUNT items but board '$BOARD_ID' reports totalCount $TOTAL_COUNT; the inventory is incomplete." >&2
+# Count distinct item ids, not just rows: a card read twice must not cover for one skipped.
+COLLECTED_ROWS=$(printf '%s\n' "$ALL_NODES" | jq 'length')
+COLLECTED_DISTINCT=$(printf '%s\n' "$ALL_NODES" | jq '[.[].id] | unique | length')
+if [ "$COLLECTED_DISTINCT" != "$TOTAL_COUNT" ] || [ "$COLLECTED_ROWS" != "$TOTAL_COUNT" ]; then
+  echo "ERROR: collected $COLLECTED_DISTINCT distinct items in $COLLECTED_ROWS rows but board '$BOARD_ID' reports totalCount $TOTAL_COUNT; the inventory is incomplete." >&2
   exit 6
 fi
 

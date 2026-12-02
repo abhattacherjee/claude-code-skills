@@ -152,7 +152,8 @@ falls back to one with a `done|released|shipped` option. If no Status single-sel
 field is found, `inventory-board.sh` exits 5 — surface the error and stop.
 With a Status field but no Done-like option, it exits 0 with `doneOptionId: null`;
 `find-promotable.sh` then exits 5 because there is no target option.
-If the items it read do not add up to the board's `totalCount`, or a page has no
+If the distinct item ids it read do not add up to the board's `totalCount` (a card
+read twice cannot cover for one skipped), or a page has no
 `totalCount` or a different one, it exits 6 and prints no JSON. The inventory is
 incomplete: re-run it, and do not go on to Phase 3 with a partial board.
 
@@ -387,7 +388,8 @@ markdown table.
 - **Status field but no "Done"-like option** — `inventory-board.sh` exits 0 with
   `doneOptionId: null`; `find-promotable.sh` then exits 5 because there is no target option.
 - **Short or unverifiable read** — `inventory-board.sh` exits 6 when the items it
-  collected differ from `items.totalCount`, or when `totalCount` is missing or changes
+  collected differ from `items.totalCount` (counted by distinct item id, so a card read
+  twice cannot cover for a skipped one), or when `totalCount` is missing or changes
   between pages (#316).
 - **Item is a DraftIssue** — filtered out by `find-promotable.sh` (only Issue or PR).
 - **Issue closed but no linked PR at all** — promoted, with an explanatory comment.
