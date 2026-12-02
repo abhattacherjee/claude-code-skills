@@ -76,7 +76,7 @@ def test_a_large_board_does_not_overflow_argv(tmp_path):
                                                              "nodes": []}}}
              for i in range(1, 2001)]
     items = {"data": {"node": {"items": {"pageInfo": {"hasNextPage": False, "endCursor": None},
-                                         "nodes": nodes}}}}
+                                         "totalCount": len(nodes), "nodes": nodes}}}}
     (tmp_path / "meta.json").write_text(json.dumps(meta))
     (tmp_path / "items.json").write_text(json.dumps(items))
     bindir = tmp_path / "bin"

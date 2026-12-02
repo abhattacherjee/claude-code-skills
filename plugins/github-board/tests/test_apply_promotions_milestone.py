@@ -343,6 +343,7 @@ def test_inventory_and_find_promotable_carry_the_milestone(tmp_path):
           "baseRefName": "develop", "state": "MERGED", "mergeCommit": {"oid": SHA},
           "repository": {"nameWithOwner": "o/r"}}
     items = {"data": {"node": {"items": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+        "totalCount": 2,
         "nodes": [
             {"id": "PVTI_1", "fieldValues": sv, "content": {
                 "__typename": "Issue", "number": 7, "title": "i", "state": "CLOSED",

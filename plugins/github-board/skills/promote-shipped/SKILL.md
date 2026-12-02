@@ -2,7 +2,7 @@
 name: promote-shipped
 description: "Moves GitHub Projects (v2) board items to Done after a release or hotfix merges to main. Use when: (1) a release branch finished via Git Flow and the GitHub Release is published, (2) a hotfix shipped to main + back-merged to develop, (3) /finish just completed a release or hotfix, (4) the board has closed issues sitting in non-Done columns ('Dev Complete', 'In Review', 'Done in develop') whose linked PRs merged, (5) 'release board promote' or /github-release-board-promote (the old name of this skill). Previews before writing. No-op when the repo has no boards."
 metadata:
-  version: 2.1.6
+  version: 2.1.7
 ---
 
 # GitHub Release Board Promote
@@ -152,6 +152,9 @@ falls back to one with a `done|released|shipped` option. If no Status single-sel
 field is found, `inventory-board.sh` exits 5 — surface the error and stop.
 With a Status field but no Done-like option, it exits 0 with `doneOptionId: null`;
 `find-promotable.sh` then exits 5 because there is no target option.
+If the items it read do not add up to the board's `totalCount`, or a page has no
+`totalCount` or a different one, it exits 6 and prints no JSON. The inventory is
+incomplete: re-run it, and do not go on to Phase 3 with a partial board.
 
 ### Phase 3 — Find promotable
 
@@ -383,6 +386,9 @@ markdown table.
 - **No Status single-select field on board** — `inventory-board.sh` exits 5 with a clear error.
 - **Status field but no "Done"-like option** — `inventory-board.sh` exits 0 with
   `doneOptionId: null`; `find-promotable.sh` then exits 5 because there is no target option.
+- **Short or unverifiable read** — `inventory-board.sh` exits 6 when the items it
+  collected differ from `items.totalCount`, or when `totalCount` is missing or changes
+  between pages (#316).
 - **Item is a DraftIssue** — filtered out by `find-promotable.sh` (only Issue or PR).
 - **Issue closed but no linked PR at all** — promoted, with an explanatory comment.
   `stateReason=NOT_PLANNED` → `wontfix`; anything else with zero linked PRs → `nopr`

@@ -25,7 +25,7 @@
 #     ]
 #   }
 #
-# Exit codes: 0=ok, 2=usage, 3=auth, 4=api, 5=no-status-field
+# Exit codes: 0=ok, 2=usage, 3=auth, 4=api, 5=no-status-field, 6=incomplete-inventory (collected items != totalCount, or totalCount missing/changed)
 
 set -eu
 . "$(dirname "${BASH_SOURCE[0]}")/../../../lib/config.sh"
@@ -178,6 +178,7 @@ ITEMS_QUERY='query($id:ID!, $cursor:String) {
     ... on ProjectV2 {
       items(first:100, after:$cursor) {
         pageInfo { hasNextPage endCursor }
+        totalCount
         nodes {
           id
           fieldValues(first:30) {
@@ -231,6 +232,7 @@ ITEMS_QUERY='query($id:ID!, $cursor:String) {
 ALL_NODES="[]"
 CURSOR=""
 PAGE=1
+TOTAL_COUNT=""
 while : ; do
   if [ -z "$CURSOR" ]; then
     PAGE_RESP=$(gh api graphql -f query="$ITEMS_QUERY" -f id="$BOARD_ID" 2>&1) || {
@@ -249,6 +251,20 @@ while : ; do
     echo "       Response: $(echo "$PAGE_RESP" | tr '\n' ' ' | cut -c1-300)" >&2
     exit 4
   fi
+  # A short read must not pass as a whole board (#316): every page must carry the
+  # same totalCount, and the items collected must add up to it after the loop.
+  if ! PAGE_TOTAL_COUNT=$(printf '%s\n' "$PAGE_RESP" | jq -er '
+    .data.node.items.totalCount | numbers | select(. >= 0 and . == floor) | . + 0
+  '); then
+    echo "ERROR: board '$BOARD_ID' items page $PAGE has no totalCount; cannot verify the inventory is complete." >&2
+    exit 6
+  fi
+  if [ "$PAGE" -eq 1 ]; then
+    TOTAL_COUNT="$PAGE_TOTAL_COUNT"
+  elif [ "$PAGE_TOTAL_COUNT" != "$TOTAL_COUNT" ]; then
+    echo "ERROR: board '$BOARD_ID' item count changed while paging ($TOTAL_COUNT then $PAGE_TOTAL_COUNT); re-run." >&2
+    exit 6
+  fi
   # Both arrays go in on stdin, never argv: a big board overflows ARG_MAX (E2BIG).
   ALL_NODES=$({ printf '%s\n' "$ALL_NODES"; printf '%s\n' "$PAGE_NODES"; } | jq -s '.[0] + .[1]')
   HAS_NEXT=$(echo "$PAGE_RESP" | jq -r '.data.node.items.pageInfo.hasNextPage')
@@ -256,6 +272,12 @@ while : ; do
   [ "$HAS_NEXT" != "true" ] && break
   PAGE=$((PAGE + 1))
 done
+
+COLLECTED_COUNT=$(printf '%s\n' "$ALL_NODES" | jq 'length')
+if [ "$COLLECTED_COUNT" != "$TOTAL_COUNT" ]; then
+  echo "ERROR: collected $COLLECTED_COUNT items but board '$BOARD_ID' reports totalCount $TOTAL_COUNT; the inventory is incomplete." >&2
+  exit 6
+fi
 
 STATUS_FIELD_ID=$(echo "$STATUS_FIELD_ENRICHED" | jq -r '.id')
 

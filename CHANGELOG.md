@@ -7,6 +7,10 @@ Format: Monorepo-level events only. For per-skill change details, see `plugins/<
 
 ## [Unreleased]
 
+### Fixed
+
+- **github-board 1.8.4: promote-shipped's `inventory-board.sh` exits 6 on a short board read (#316).** It checks the items it collected against the board's `totalCount`, so a partial board no longer passes as complete.
+
 ## [4.6.1] - 2026-12-01
 
 ### Security
