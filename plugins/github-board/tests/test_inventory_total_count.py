@@ -18,24 +18,19 @@ case "$1 $2" in
   "auth status") echo "  - Token scopes: 'project', 'read:project', 'repo'"; exit 0 ;;
   "api graphql")
     case "$*" in
-      *"fields(first:50)"*) cat "$META_FILE" ;;
-      *)
-        # totalCount must be a selection on its own line, not a comment or substring.
-        if ! printf '%s\n' "$@" | grep -Eq '^[[:space:]]*totalCount[[:space:]]*$'; then
-          echo "stub: query without a totalCount selection" >&2; exit 1
-        fi
-        has_cursor=0; cursor_ok=0
-        for a in "$@"; do
-          case "$a" in
-            cursor=*) has_cursor=1; [ "$a" = "cursor=$EXPECTED_CURSOR" ] && cursor_ok=1 ;;
-          esac
-        done
-        if [ "$has_cursor" = 0 ]; then cat "$FIRST_PAGE_FILE"
-        elif [ "$cursor_ok" = 1 ]; then cat "$SECOND_PAGE_FILE"
-        else echo "stub: bad cursor" >&2; exit 1
-        fi ;;
+      *"fields(first:50)"*) cat "$META_FILE"; exit $? ;;
     esac
-    exit $? ;;
+    # Record the request; never judge it. Pages are served in call order.
+    printf '%s\0' "$@" >> "$CALLS_FILE"; printf '\036' >> "$CALLS_FILE"
+    n=0
+    [ -f "$COUNTER_FILE" ] && n=$(cat "$COUNTER_FILE")
+    n=$((n + 1))
+    echo "$n" > "$COUNTER_FILE"
+    case "$n" in
+      1) cat "$FIRST_PAGE_FILE"; exit $? ;;
+      2) cat "$SECOND_PAGE_FILE"; exit $? ;;
+      *) echo "stub: unexpected items call $n" >&2; exit 1 ;;
+    esac ;;
 esac
 exit 1
 '''
@@ -68,15 +63,23 @@ def _run(tmp_path, first_page, second_page=None, *, human=False):
     fd = os.open(gh, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o700)
     with os.fdopen(fd, "w") as stub:
         stub.write(_GH)
-    node = (first_page.get("data") or {}).get("node") or {}
-    expected_cursor = (node.get("items") or {}).get("pageInfo", {}).get("endCursor") or ""
-    env = dict(os.environ, EXPECTED_CURSOR=expected_cursor, PATH=f"{tmp_path}:{os.environ['PATH']}",
+    env = dict(os.environ, PATH=f"{tmp_path}:{os.environ['PATH']}",
                META_FILE=str(meta_file), FIRST_PAGE_FILE=str(first_page_file),
-               SECOND_PAGE_FILE=str(second_page_file), XDG_CACHE_HOME=str(tmp_path / "cache"))
+               SECOND_PAGE_FILE=str(second_page_file), XDG_CACHE_HOME=str(tmp_path / "cache"),
+               CALLS_FILE=str(tmp_path / "calls.bin"), COUNTER_FILE=str(tmp_path / "counter"))
     args = ["/bin/bash", str(INVENTORY), "--board-id", "PVT_1"]
     if human:
         args.append("--human")
     return subprocess.run(args, capture_output=True, text=True, env=env, timeout=30)
+
+
+def _item_calls(tmp_path):
+    """Return the argv of each recorded items request, in call order."""
+    calls_file = tmp_path / "calls.bin"
+    if not calls_file.exists():
+        return []
+    records = calls_file.read_bytes().split(b"\x1e")[:-1]
+    return [[arg.decode("utf-8") for arg in record.split(b"\0")[:-1]] for record in records]
 
 
 def _assert_incomplete(result, message):
@@ -166,6 +169,32 @@ def test_two_pages_matching_count_exits_zero(tmp_path):
     result = _run(tmp_path, _page("I1", has_next=True, totalCount=2), _page("I2", totalCount=2))
     assert result.returncode == 0, result.stderr
     assert [item["itemId"] for item in json.loads(result.stdout)["items"]] == ["I1", "I2"]
+
+
+def test_the_request_pins_total_count_and_the_cursor(tmp_path):
+    """Deliberate exact pin of the request. The stub no longer judges requests, so a
+    reformat of the query or a different flag spelling must update this test on purpose."""
+    result = _run(tmp_path, _page("I1", has_next=True, totalCount=2), _page("I2", totalCount=2))
+    assert result.returncode == 0, result.stderr
+    calls = _item_calls(tmp_path)
+    assert len(calls) == 2
+    assert not any(arg.startswith("cursor=") for arg in calls[0])
+    assert ["-f", f"cursor={CURSOR}"] in [calls[1][i:i + 2] for i in range(len(calls[1]) - 1)]
+    selection = ("items(first:100, after:$cursor) { pageInfo { hasNextPage endCursor } "
+                 "totalCount nodes {")
+    for argv in calls:
+        queries = [argv[i + 1] for i, arg in enumerate(argv[:-1])
+                   if arg == "-f" and argv[i + 1].startswith("query=")]
+        assert len(queries) == 1
+        assert selection in " ".join(queries[0].split())
+
+
+def test_a_third_page_request_is_refused_by_the_stub(tmp_path):
+    result = _run(tmp_path, _page("I1", has_next=True, totalCount=3),
+                  _page("I2", has_next=True, totalCount=3))
+    assert result.returncode != 0
+    assert result.stdout == ""
+    assert len(_item_calls(tmp_path)) == 3
 
 
 def test_matching_count_exits_zero_and_output_has_no_total_count(tmp_path):
