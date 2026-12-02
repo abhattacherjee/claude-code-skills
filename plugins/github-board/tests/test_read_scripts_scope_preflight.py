@@ -28,7 +28,7 @@ pytestmark = pytest.mark.skipif(shutil.which("jq") is None, reason="requires jq"
 _META = ('{"data":{"node":{"id":"PVT_1","title":"B","number":1,"fields":{"nodes":'
          '[{"id":"F","name":"Status","options":[{"id":"D","name":"Done"}]}]}}}}')
 _ITEMS = ('{"data":{"node":{"items":{"pageInfo":{"hasNextPage":false,'
-          '"endCursor":null},"nodes":[]}}}}')
+          '"endCursor":null},"totalCount":0,"nodes":[]}}}}')
 _BOARDS = '{"data":{"repository":{"projectsV2":{"nodes":[]}}}}'
 
 _STUB = """#!/usr/bin/env bash

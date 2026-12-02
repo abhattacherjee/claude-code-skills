@@ -4,6 +4,12 @@ All notable changes to the `promote-shipped` skill (named `github-release-board-
 before 2.0.0) are documented here.
 This skill follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.7] - 2026-12-01
+
+### Fixed
+
+- `inventory-board.sh` reads `items.totalCount` and exits 6 when the distinct item ids it collected do not match it (a card read twice cannot cover for one skipped), or when a page has no `totalCount` or a different one (#316). Before, a short read exited 0 and looked like a whole board. A null items node still exits 4.
+
 ## [2.1.6] - 2026-11-29
 
 ### Security

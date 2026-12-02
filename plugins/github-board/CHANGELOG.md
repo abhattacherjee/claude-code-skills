@@ -2,6 +2,12 @@
 
 All notable changes to the **github-board** plugin are documented here.
 
+## [1.8.4] - 2026-12-01
+
+### Fixed
+
+- `promote-shipped` 2.1.7: `inventory-board.sh` exits 6 when the distinct item ids it read do not add up to the board's `totalCount` (a card read twice cannot cover for one skipped), or the count is missing or changes between pages, so a short read no longer passes as a whole board (#316).
+
 ## [1.8.3] - 2026-11-29
 
 ### Security
