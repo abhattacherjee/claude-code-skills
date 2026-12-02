@@ -19,18 +19,28 @@ case "$1 $2" in
   "api graphql")
     case "$*" in
       *"fields(first:50)"*) cat "$META_FILE" ;;
-      *cursor=*)
-        case "$*" in
-          *cursor=next*totalCount*|*totalCount*cursor=next*) cat "$SECOND_PAGE_FILE" ;;
-          *) echo "stub: bad cursor or query without totalCount" >&2; exit 1 ;;
-        esac ;;
-      *totalCount*) cat "$FIRST_PAGE_FILE" ;;
-      *) echo "stub: query without totalCount" >&2; exit 1 ;;
+      *)
+        # totalCount must be a selection on its own line, not a comment or substring.
+        if ! printf '%s\n' "$@" | grep -Eq '^[[:space:]]*totalCount[[:space:]]*$'; then
+          echo "stub: query without a totalCount selection" >&2; exit 1
+        fi
+        has_cursor=0; cursor_ok=0
+        for a in "$@"; do
+          case "$a" in
+            cursor=*) has_cursor=1; [ "$a" = "cursor=$EXPECTED_CURSOR" ] && cursor_ok=1 ;;
+          esac
+        done
+        if [ "$has_cursor" = 0 ]; then cat "$FIRST_PAGE_FILE"
+        elif [ "$cursor_ok" = 1 ]; then cat "$SECOND_PAGE_FILE"
+        else echo "stub: bad cursor" >&2; exit 1
+        fi ;;
     esac
     exit $? ;;
 esac
 exit 1
 '''
+
+CURSOR = "Y3Vyc29yOjEwMA=="
 
 _META = {"data": {"node": {"id": "PVT_1", "title": "Board", "number": 1, "fields": {"nodes": [
     {"id": "F1", "name": "Status", "options": [{"id": "D1", "name": "Done"}]},
@@ -40,7 +50,7 @@ _META = {"data": {"node": {"id": "PVT_1", "title": "Board", "number": 1, "fields
 def _page(*item_ids, has_next=False, **count):
     items = {
         "nodes": [{"id": item_id} for item_id in item_ids],
-        "pageInfo": {"hasNextPage": has_next, "endCursor": "next" if has_next else None},
+        "pageInfo": {"hasNextPage": has_next, "endCursor": CURSOR if has_next else None},
         **count,
     }
     return {"data": {"node": {"items": items}}}
@@ -58,7 +68,9 @@ def _run(tmp_path, first_page, second_page=None, *, human=False):
     fd = os.open(gh, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o700)
     with os.fdopen(fd, "w") as stub:
         stub.write(_GH)
-    env = dict(os.environ, PATH=f"{tmp_path}:{os.environ['PATH']}",
+    node = (first_page.get("data") or {}).get("node") or {}
+    expected_cursor = (node.get("items") or {}).get("pageInfo", {}).get("endCursor") or ""
+    env = dict(os.environ, EXPECTED_CURSOR=expected_cursor, PATH=f"{tmp_path}:{os.environ['PATH']}",
                META_FILE=str(meta_file), FIRST_PAGE_FILE=str(first_page_file),
                SECOND_PAGE_FILE=str(second_page_file), XDG_CACHE_HOME=str(tmp_path / "cache"))
     args = ["/bin/bash", str(INVENTORY), "--board-id", "PVT_1"]
@@ -86,6 +98,15 @@ def test_overlapping_pages_exit_six(tmp_path):
     """A card read twice must not cover for one that was skipped."""
     result = _run(tmp_path, _page("I1", "I2", has_next=True, totalCount=3),
                   _page("I2", totalCount=3))
+    assert result.returncode == 6, result.stderr
+    assert result.stdout == ""
+    assert "2 distinct items in 3 rows" in result.stderr
+
+
+def test_duplicate_rows_with_every_card_found_exits_six(tmp_path):
+    """Distinct ids equal totalCount, but a repeated row means the paging overlapped."""
+    result = _run(tmp_path, _page("I1", "I2", has_next=True, totalCount=2),
+                  _page("I2", totalCount=2))
     assert result.returncode == 6, result.stderr
     assert result.stdout == ""
     assert "2 distinct items in 3 rows" in result.stderr
