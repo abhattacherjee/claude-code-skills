@@ -4,6 +4,14 @@ All notable changes to the **review** plugin are documented here.
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-03
+
+### Added
+
+- `deep` 1.8.0: `/review:deep --recheck-cap N` sets the adversary re-check cap, from 1 to 6, default 3 (#440). Without the flag nothing changes.
+- `deep` 1.8.0: a run that is not signed off prints `Unsigned reason: cap|claude-only|stopped|other` under its first line (#440).
+- `adversarial` 1.9.0: new `recheck_cap.py` checks the cap, decides each re-check loop (`continue`, `stop cap`, `stop redesign`) and maps the first line to its reason (#440).
+
 ## [1.9.1] - 2026-12-03
 
 ### Fixed

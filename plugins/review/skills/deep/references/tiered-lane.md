@@ -149,8 +149,10 @@ re-checks every fix in T5. Verify the fixes in your own context, as Step 2.5 say
 
 ### T5 Re-check and sign-off
 
-The adversary re-checks the fix range `REVIEWED_SHA..FIX_SHA` with `--prior`, under the cap
-`RECHECK_ROUND` = 3. Right after the `phase2-fix` record, set `FIX_K` and `FIX_SHA` as Step 2.6
+The adversary re-checks the fix range `REVIEWED_SHA..FIX_SHA` with `--prior`, until
+the `next` call prints `stop cap` (cap `RECHECK_CAP`: `--recheck-cap N`, 1 to 6, default 3; SKILL.md checks it
+before Phase 0). Step 2.6's `next` call to recheck_cap.py is the only cap check, with Codex and with
+Gemini. Right after the `phase2-fix` record, set `FIX_K` and `FIX_SHA` as Step 2.6
 says, work out `ID_START` again before each call, and add 1 to `RECHECK_ROUND` on each pass. With
 Codex, run Step 2.6 as written, including its exit-code rules. With Gemini, T6 gives the command.
 The re-check is the sign-off:
@@ -166,10 +168,14 @@ The re-check is the sign-off:
   `(confirm-rate guard fired in T2: <direction> <confirm_rate> over <judged>)` next to the sign-off
   on the first line, once per direction (#388).
 - New findings go back through T2 to T4, for those findings only. Then re-check the new fix range.
-- At the cap, the open items go to the user. The run is not signed off.
+- At the cap (`stop cap`), the open items go to the user. The run is not signed off: the report's
+  first line says `Not signed off: re-check cap reached (<RECHECK_CAP> rounds)`.
 - Two re-check rounds in a row that each find a defect caused by the previous fix, in the same
   rule or subsystem: stop patching that rule and propose a redesign, as
-  `./redesign-stop.md` says. The report's first line says `Not signed off: redesign needed (<rule>)`.
+  `./redesign-stop.md` says, at any cap (`stop redesign`). The report's first line says
+  `Not signed off: redesign needed (<rule>)`.
+- A run that is not signed off prints an `Unsigned reason:` line under the first line (SKILL.md,
+  Final report).
 
 The Claude reviewers do not run again in rounds 2+. There is one exception: a re-check finding that
 changes the design, or touches the guard behind a Critical. For that, run T1's two reviewers once
@@ -185,7 +191,7 @@ more on the fix range.
 ```
 
   Exit 4 (`SECRET_SUSPECTED`): as in Step 2.1. Exit 3 or 1: stop, leave the threads open and name the
-  failure. On exit 0, build and post the record with
+  failure; the report's first line says `Not signed off: re-check stopped (Gemini exit <n>)`. On exit 0, build and post the record with
   `python3 "<SCRIPTS_DIR>/pr-audit.py" recheck --adversary gemini --prior "<RUN_DIR>/round-<FIX_K>.json" --rechecks "<RUN_DIR>/recheck-<K>.json" --round "<K>" --head-sha "<FIX_SHA>" --out "<RUN_DIR>/round-<K>.json"`.
   Gemini closes resolved threads for findings with `origin` `gemini` or `claude`, the way a Codex
   re-check closes Codex's and Claude's. It never closes a Codex finding: those threads stay open for

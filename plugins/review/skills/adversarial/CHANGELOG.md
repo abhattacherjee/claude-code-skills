@@ -4,6 +4,12 @@ All notable changes to the **adversarial** skill (was `adversarial-review`) are 
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-03
+
+### Added
+
+- `scripts/recheck_cap.py` with `parse`, `next` and `reason`, used by `review:deep` for `--recheck-cap` and the unsigned-reason line (#440).
+
 ## [1.8.1] - 2026-12-03
 
 ### Fixed

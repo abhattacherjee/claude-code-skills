@@ -25,7 +25,12 @@ of the guard, parser or heuristic that the fix changed.
    for the rule to handle.
 4. Ask the user (or the caller, such as `/ship`) once, with the trend and the proposal.
 5. The run is not signed off. The final report's first line says
-   `Not signed off: redesign needed (<rule>)`, followed by the trend.
+   `Not signed off: redesign needed (<rule>)`, the second line `Unsigned reason: stopped`, followed
+   by the trend.
+
+The rule ends the loop at any re-check cap. In Step 2.6 and T5, pass `--redesign-tripped` to
+the `next` call to recheck_cap.py, which then prints `stop redesign` before it looks at the cap. A larger
+`--recheck-cap` gives more rounds to unrelated findings, never a third patch to the same rule.
 
 An approved redesign is a design change. In the tiered lane, run T1's two reviewers once more on
 the fix range, as T5's exception says, and re-check that fix range as usual.
