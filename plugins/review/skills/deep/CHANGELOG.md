@@ -4,6 +4,12 @@ All notable changes to the **deep** skill (was `deep-review`) are documented her
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-12-03
+
+### Fixed
+
+- `references/untrusted-input.md` says which shell-variable values the secret scan skips and which short secrets that leaves undetected (#441).
+
 ## [1.7.0] - 2026-11-29
 
 ### Security

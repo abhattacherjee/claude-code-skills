@@ -4,6 +4,13 @@ All notable changes to the **review** plugin are documented here.
 
 ## [Unreleased]
 
+## [1.9.1] - 2026-12-03
+
+### Fixed
+
+- `adversarial` 1.8.1: the secret scan no longer flags a quoted shell-variable file path, such as `$HOME/.x/token.json`, as a secret, so Gemini and Codex runs stop only on real hits (#441). A `${VAR:-default}` whose default holds a token is now reported.
+- `deep` 1.7.1: `untrusted-input.md` documents the new exemption and its known gaps (#441).
+
 ## [1.9.0] - 2026-11-29
 
 ### Security

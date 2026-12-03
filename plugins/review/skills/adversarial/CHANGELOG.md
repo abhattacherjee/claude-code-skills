@@ -4,6 +4,12 @@ All notable changes to the **adversarial** skill (was `adversarial-review`) are 
 
 ## [Unreleased]
 
+## [1.8.1] - 2026-12-03
+
+### Fixed
+
+- The secret scan no longer stops a review on a quoted value made of shell variables and plain path text, such as a token file path under `$HOME` (#441). New `shell_var_value()` exempts it only when every character fits a small grammar and nothing in it looks like a secret. The old skip for any value containing `${` is gone, so a `${VAR:-default}` whose default holds a token is now reported.
+
 ## [1.8.0] - 2026-11-29
 
 ### Security

@@ -31,8 +31,55 @@ PROVIDER_TOKENS = {
     "sendgrid-key": "SG." + "B" * 22 + "." + "-" * 43,
 }
 PASS_WORD = "pass" + "word"
+D = "$"
+KW_TOKEN = "tok" + "en"
+KW_TOKEN_UP = "TOK" + "EN"
+KW_SECRET = "sec" + "ret"
+KW_API = "api_" + "key"
 PEM_HEAD = "-----BEGIN RSA " + "PRIVATE" + " KEY-----"
 PEM_TAIL = "-----END RSA " + "PRIVATE" + " KEY-----"
+
+# (assignment keyword, raw value, exempt)
+SHELL_VAR_CASES = (
+    (KW_TOKEN_UP, D + "HOME/.strava-sync/token.json", True),
+    (KW_TOKEN, D + "HOME/.x/token.json", True),
+    (KW_TOKEN, D + "{HOME}/.config/app/token.json", True),
+    (KW_TOKEN_UP, D + "{TOKEN_FILE:-" + D + "HOME/.x/token.json}", True),
+    (PASS_WORD, D + "{var.db_" + PASS_WORD + "}", True),
+    (KW_API, D + "{API_KEY}/x/y", True),
+    (KW_SECRET, D + "XDG_CONFIG_HOME/app/secret.txt", True),
+    (KW_TOKEN_UP, "/tmp/.preflight-token-" + D + "hash", True),
+    # A lower-case variable with a path-like tail also fits this password shape.
+    (PASS_WORD, D + "admin-letmein-now", True),
+    (KW_TOKEN, D + "HOME/Tr0ub4dor", True),
+    (KW_TOKEN, D + "HOME/" + "a" * 23, True),
+    (KW_TOKEN, D + "HOME/" + "a" * 10 + "1_" + "b" * 23, True),
+    (KW_TOKEN, D + "HOME/" + "7" * 23, True),
+    (KW_API, D + "{App.dir:+" + D + "{Base}/pre" + D + "MixedCase}", True),
+    (KW_TOKEN, D + "{base}" + D + "leaf." + D + "_1", True),
+    (KW_SECRET, D + "{SECRET:-ghp_" + "realtokenvalue1234}", False),
+    (KW_SECRET, D + "{SECRET:-" + FAKE_GH + "}", False),
+    (PASS_WORD, D + "(pass)abcd" + "1234efgh", False),
+    (KW_TOKEN, D + "HOME/x;sk-live-" + "abc123def456ghi789", False),
+    (KW_TOKEN, D + "HOME/abcd1234" + "efgh5678", False),
+    (KW_TOKEN, D + "HOME/" + "a" * 26, False),
+    (KW_TOKEN, D + "HOME/" + "a" * 11 + "1", False),
+    (KW_TOKEN, D + "HOME/" + "7" * 24, False),
+    # A known token format, even though each alphanumeric run passes the length checks.
+    (KW_TOKEN, D + "HOME/" + PROVIDER_TOKENS["gitlab-token"], False),
+    (PASS_WORD, D + "uperSecret" + "123", False),
+    (PASS_WORD, D + "Welcome" + "2024", False),
+    (PASS_WORD, D + "apr1" + D + "saltsalt" + D + "Xy7" + "Q" * 19, False),
+    (PASS_WORD, D + "argon2id" + D + "v=19" + D + "m=65536,t=3,p=4"
+     + D + "c2FsdA" + D + "aGFzaA" + "1" * 10, False),
+    (PASS_WORD, D + "y" + D + "j9T" + D + "saltsalt" + D + "hash" + "AB12" * 5, False),
+    (PASS_WORD, D + "2b" + D + "12" + D + "R9h/cIPz0gi.URNNX3kh2O"
+     + "PST9/PgBkqquzi.Ss7KIUgO2t0jWMUW", False),
+    (PASS_WORD, D + "6" + D + "saltsalt" + D + "hashhash" + "x1" * 6, False),
+    (PASS_WORD, D + "pbkdf2-sha256" + D + "29000" + D + "salt", False),
+    (PASS_WORD, "Hunter2" + "Hunter2xyz", False),
+    (KW_TOKEN, FAKE_GH, False),
+)
 
 
 def diff(path, *added, start=1):
@@ -120,12 +167,12 @@ class PatternTests(Base):
             for value, code in (("X" + word + "9abcdefgh", 4), (word + "_value_123", 0),
                                 (word + "-token", 0), ("a." + word + "/abcdef", 0)):
                 with self.subTest(value=value):
-                    res = self.run_scan(self.put("config", '%s = "%s"' % (PASS_WORD, value)))
+                    res = self.run_scan(self.put("config", PASS_WORD + ' = "' + value + '"'))
                     self.assertEqual(res.returncode, code, res.stdout)
 
     def test_a_quoted_or_env_style_secret_assignment_is_found(self):
         # Split so this file passes its own scan (test_self_scan.py).
-        for line in ('%s = "Hunter2Hunter2"' % PASS_WORD, '"api_' + 'key": "k9f8a7d6s5a4"',
+        for line in (PASS_WORD + ' = "Hunter2Hunter2"', '"' + KW_API + '": "k9f8a7d6s5a4"',
                      "DB_%s=s3cr3tP4ssw0rd" % PASS_WORD.upper(), "export GITHUB_" + "TOKEN=abcd1234efgh5678"):
             with self.subTest(line=line):
                 res = self.run_scan(self.put("g.diff", diff("conf/app.cfg", line)))
@@ -134,16 +181,16 @@ class PatternTests(Base):
 
     def test_code_and_placeholders_are_not_secret_assignments(self):
         for line in ("tokens = _tokenize(cleaned)", "%s = os.environ['DB_PASS']" % PASS_WORD,
-                     'token = "CANARY-SKILL-"', '"token": "ya29.fake-oauth-token"', 'API_KEY="stub-value"',
-                     "API_KEY=${API_KEY}", '%s = "changeme"' % PASS_WORD, "API_KEY=<your-key>",
-                     'secret = "short"', "_DISTINCTIVE_TOKEN_RE = re.compile("):
+                     KW_TOKEN + ' = "CANARY-SKILL-"', '"' + KW_TOKEN + '": "ya29.fake-oauth-token"',
+                     KW_API.upper() + '="stub-value"', "API_KEY=${API_KEY}", PASS_WORD + ' = "changeme"',
+                     "API_KEY=<your-key>", KW_SECRET + ' = "short"', "_DISTINCTIVE_TOKEN_RE = re.compile("):
             with self.subTest(line=line):
                 res = self.run_scan(self.put("c.diff", diff("conf/app.py", line)))
                 self.assertEqual(res.returncode, 0, res.stdout)
 
     def test_the_assignment_rule_is_scan_only(self):
         import audit_record
-        text = '%s = "Hunter2Hunter2"' % PASS_WORD
+        text = PASS_WORD + ' = "Hunter2Hunter2"'
         self.assertEqual(audit_record.redact(text)[0], text)
 
     def test_a_pem_block_is_reported_at_its_first_line(self):
@@ -161,6 +208,51 @@ class PatternTests(Base):
             with self.subTest(line=line):
                 res = self.run_scan(self.put("e.diff", diff("a.sh", line)))
                 self.assertIn("a.sh:1 openai-key", res.stdout)
+
+
+class ShellVarTests(Base):
+    def test_shell_var_value(self):
+        import secret_scan
+        for _, value, exempt in SHELL_VAR_CASES:
+            with self.subTest(value=value):
+                self.assertEqual(secret_scan.shell_var_value(value), exempt)
+
+    def test_quoted_assignments(self):
+        for keyword, value, exempt in SHELL_VAR_CASES:
+            with self.subTest(keyword=keyword, value=value):
+                line = keyword + '="' + value + '"'
+                res = self.run_scan(self.put("v.diff", diff("conf.sh", line)))
+                self.assertEqual(res.returncode, 0 if exempt else 4, res.stderr)
+                if exempt:
+                    self.assertEqual(res.stdout, "")
+                else:
+                    self.assertIn("conf.sh:1 secret-assignment", res.stdout.splitlines())
+
+    def test_parameter_operators_allow_an_empty_word(self):
+        import secret_scan
+        for op in (":-", "-", ":=", "=", ":?", "?", ":+", "+"):
+            with self.subTest(op=op):
+                self.assertTrue(secret_scan.shell_var_value(D + "{Mixed.name" + op + "}"))
+
+    def test_incomplete_or_unexpected_tokens(self):
+        import secret_scan
+        for value in ("", "/a/path", D, D + "HOME/" + D, D + "{HOME", D + "{HOME:-word",
+                      D + "{1NAME}", D + "{a..b}", D + "{HOME:" + D + "dir}", D + "{HOME:-" + D + "{a.b}}",
+                      D + "{HOME:-" + D + "{a:-b}}", D + "{HOME:-" + D + "(pwd)}", D + "{HOME:-~}",
+                      "prefix" + D + "HOME", "prefix_" + D + "HOME", D + "HOME/" + D + "MiXeD"):
+            with self.subTest(value=value):
+                self.assertFalse(secret_scan.shell_var_value(value))
+
+    def test_only_path_characters_outside_references(self):
+        import secret_scan
+        for char in "{}:=+?;(),@%#!*^&\\|~'\" \né９":
+            with self.subTest(char=char):
+                self.assertFalse(secret_scan.shell_var_value(D + "HOME/" + char + "tail"))
+
+    def test_unquoted_env_variable_path(self):
+        line = KW_TOKEN_UP + "=" + D + "HOME/.x/token.json"
+        res = self.run_scan(self.put("env.diff", diff("conf.sh", line)))
+        self.assertEqual((res.returncode, res.stdout), (0, ""), res.stderr)
 
 
 class LineMappingTests(Base):

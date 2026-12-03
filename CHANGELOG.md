@@ -9,6 +9,7 @@ Format: Monorepo-level events only. For per-skill change details, see `plugins/<
 
 ### Fixed
 
+- **review 1.9.1: the secret scan no longer flags a quoted `$VAR` file path as a secret (#441).** A value made only of shell variables and path text is exempt unless part of it looks like a secret; a `${VAR:-default}` holding a token is now reported.
 - **github-board 1.8.4: promote-shipped's `inventory-board.sh` exits 6 on a short board read (#316).** It checks the items it collected against the board's `totalCount`, so a partial board no longer passes as complete.
 
 ## [4.6.1] - 2026-12-01

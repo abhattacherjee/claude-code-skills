@@ -60,6 +60,7 @@ FIXTURE_EXEMPT_GLOBS = ('*credentials*',)
 # Scan only, never redact: a value assigned to a secret-sounding name. A quoted
 # literal after password/secret/api_key/token, or an upper-case env line such as
 # DB_PASSWORD=... . Values with placeholder words are skipped.
+# Quoted values made of shell references and plain path text can also be exempt.
 # Both rules run in linear time on one long line: the quoted
 # value is capped at 256 characters (a longer quoted value is not matched), and
 # the env rule matches any NAME=value line and checks the name in Python, since a
@@ -70,8 +71,58 @@ ASSIGNMENT_RULES = (
 )
 ENV_SECRET_NAME_RE = re.compile(r"PASSWORD|PASSWD|SECRET|API_?KEY|ACCESS_?KEY|TOKEN")
 # [^\W_] is a Unicode letter or digit. An underscore delimits a placeholder word.
-PLACEHOLDER_RE = re.compile(r"(?i)x{4,}|\*{3,}|\.{3}|changeme|example|placeholder|your[_-]|^<|\$\{|\{\{|"
+PLACEHOLDER_RE = re.compile(r"(?i)x{4,}|\*{3,}|\.{3}|changeme|example|placeholder|your[_-]|^<|\{\{|"
                             r"redacted|canary|(?<![^\W_])(?:test|sample|mock|fake|stub|dummy)(?![^\W_])")
+SHELL_NAME = r"[A-Za-z_][A-Za-z0-9_]*"
+SHELL_PATH = r"[A-Za-z0-9_./-]+"
+# An operator switches the scanner to word tokens until the closing brace.
+SHELL_TOKEN_RE = re.compile(rf"{SHELL_PATH}|\$(?P<bare>{SHELL_NAME})"
+                            rf"|\$\{{{SHELL_NAME}(?:\.{SHELL_NAME})*(?:\}}|(?P<op>:?[-=+?]))")
+SHELL_WORD_TOKEN_RE = re.compile(rf"{SHELL_PATH}|\${SHELL_NAME}|\$\{{{SHELL_NAME}\}}")
+
+
+def shell_var_value(value: str) -> bool:
+    """Recognize a path containing at least one shell variable reference.
+
+    Path text is [A-Za-z0-9_./-]. A name is [A-Za-z_][A-Za-z0-9_]*. A bare
+    $name must be single-case and start the value or follow / . - or }.
+    ${name} also allows dotted names and an optional operator (-, =, ?, or +,
+    each optionally preceded by a colon). Its word can be empty or contain
+    path text, $name, and ${name}, with simple names of either or mixed case.
+
+    Known secret formats, mixed letter/digit runs of 12 or more, and any
+    alphanumeric run of 24 or more rule out the exemption. Short runs can
+    still hide secrets in single-case names and path text ($admin-letmein-now),
+    in a mixed tail under 12 characters ($HOME/Tr0ub4dor), or in a letters-only
+    tail under 24 characters after a variable.
+    """
+    if not re.fullmatch(r"[A-Za-z0-9_./${}:=+?-]+", value) or "$" not in value:
+        return False
+
+    pos = 0
+    while pos < len(value):
+        token = SHELL_TOKEN_RE.match(value, pos)
+        if not token:
+            return False
+        if token["bare"]:
+            if pos and value[pos - 1] not in "/.-}":
+                return False
+            if not re.fullmatch(r"[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_]*", token["bare"]):
+                return False
+        pos = token.end()
+        if token["op"]:
+            while part := SHELL_WORD_TOKEN_RE.match(value, pos):
+                pos = part.end()
+            if not value.startswith("}", pos):
+                return False
+            pos += 1
+
+    for run in re.findall(r"[A-Za-z0-9]{12,}", value):
+        if len(run) >= 24 or (re.search(r"[A-Za-z]", run) and re.search(r"[0-9]", run)):
+            return False
+    return not any(rx.search(value) for _, rx in SECRET_PATTERNS)
+
+
 # What `git diff` writes when the user's config turns color on. Stripped before
 # parsing, so a colored header still names its file.
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -85,7 +136,7 @@ def find_secrets(text):
         found += [(m.start(), name) for m in rx.finditer(text)]
     quoted, env = ASSIGNMENT_RULES
     found += [(m.start(), "secret-assignment") for m in quoted.finditer(text)
-              if not PLACEHOLDER_RE.search(m.group(1))]
+              if not PLACEHOLDER_RE.search(m.group(1)) and not shell_var_value(m.group(1))]
     found += [(m.start(), "secret-assignment") for m in env.finditer(text)
               if ENV_SECRET_NAME_RE.search(m.group(1)) and not PLACEHOLDER_RE.search(m.group(2))]
     return found
