@@ -4,6 +4,13 @@ All notable changes to the **review** plugin are documented here.
 
 ## [Unreleased]
 
+## [1.9.1] - 2026-12-03
+
+### Fixed
+
+- `adversarial` 1.8.1 exempts quoted shell-variable paths such as `$HOME/.x/token.json` when they pass the secret checks (#441). Known token formats inside `${VAR:-word}` are still reported. A nonempty literal default without a slash also triggers the quoted secret-assignment rule unless the value matches a placeholder.
+- `deep` 1.7.1: `untrusted-input.md` documents the new exemption and its known gaps (#441).
+
 ## [1.9.0] - 2026-11-29
 
 ### Security

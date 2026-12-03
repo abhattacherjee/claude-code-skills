@@ -64,14 +64,91 @@ FIXTURE_EXEMPT_GLOBS = ('*credentials*',)
 # value is capped at 256 characters (a longer quoted value is not matched), and
 # the env rule matches any NAME=value line and checks the name in Python, since a
 # regex with [A-Z0-9_]* on both sides of the keyword backtracks quadratically.
+# Only the quoted rule calls shell_var_value to exempt shell references with plain path text.
 ASSIGNMENT_RULES = (
     re.compile(r"""(?i)(?:password|passwd|pwd|secret|api_?key|access_?key|auth_?token|token)["']?[ \t]*[:=][ \t]*["']([^"'\s]{8,256})["']"""),
     re.compile(r"""(?m)^[+ -]?[ \t]*(?:export[ \t]+)?([A-Z0-9_]+)[ \t]*=[ \t]*([A-Za-z0-9_+/=.:@!#%^&*~-]{8,})[ \t]*$"""),
 )
 ENV_SECRET_NAME_RE = re.compile(r"PASSWORD|PASSWD|SECRET|API_?KEY|ACCESS_?KEY|TOKEN")
 # [^\W_] is a Unicode letter or digit. An underscore delimits a placeholder word.
-PLACEHOLDER_RE = re.compile(r"(?i)x{4,}|\*{3,}|\.{3}|changeme|example|placeholder|your[_-]|^<|\$\{|\{\{|"
+PLACEHOLDER_RE = re.compile(r"(?i)x{4,}|\*{3,}|\.{3}|changeme|example|placeholder|your[_-]|^<|\{\{|"
                             r"redacted|canary|(?<![^\W_])(?:test|sample|mock|fake|stub|dummy)(?![^\W_])")
+SHELL_NAME = r"[A-Za-z_][A-Za-z0-9_]*"
+SHELL_BARE_NAME_RE = re.compile(r"[A-Z_][A-Z0-9_]*|[a-z_]+")
+SHELL_PATH_OR_BARE = rf"[A-Za-z0-9_./-]+|\$(?P<bare>{SHELL_NAME})"
+# An operator switches the scanner to word tokens until the closing brace.
+SHELL_TOKEN_RE = re.compile(rf"{SHELL_PATH_OR_BARE}"
+                            rf"|\$\{{{SHELL_NAME}(?:\.{SHELL_NAME})*(?:\}}|(?P<op>:?[-=+?]))")
+SHELL_WORD_TOKEN_RE = re.compile(rf"{SHELL_PATH_OR_BARE}|\$\{{{SHELL_NAME}\}}")
+SHELL_ALNUM_RE = re.compile(r"[A-Za-z0-9]+")
+SHELL_ALPHABET_RE = re.compile(r"[A-Za-z0-9_./${}:=+?-]+")
+
+
+def match_shell_token(pattern, value, pos, start):
+    """Match one token, checking a bare name relative to the start of its value or word."""
+    token = pattern.match(value, pos)
+    if token and token["bare"]:
+        if pos != start and value[pos - 1] not in "/.-}":
+            return None
+        if not SHELL_BARE_NAME_RE.fullmatch(token["bare"]):
+            return None
+    return token
+
+
+def shell_var_value(value):
+    """Exempt a quoted value made of shell references and optional [A-Za-z0-9_./-] path text.
+
+    A bare $name must match [A-Z_][A-Z0-9_]* or [a-z_]+ and start the value
+    or an operator word, or follow / . - or }. A braced name matches
+    [A-Za-z_][A-Za-z0-9_]*. At top level it can have dotted components and
+    an operator (-, =, ?, +, each optionally preceded by a colon). Its word
+    accepts path text, bare $name and simple ${name} references. The word
+    may be empty. Otherwise it must contain a slash or a reference.
+
+    Check the whole value, including names, for known secret formats and
+    maximal ASCII alphanumeric runs. Reject a mixed run of 12+ characters,
+    any run of 24+, or 3+ letter/digit transitions within one run. Also reject
+    4+ such transitions across runs or 64+ alphanumeric characters in total.
+    The nine-character run in $HOME/Tr0ub4dor has four transitions.
+
+    A lower-case name with a short path-like tail ($admin-letmein-now) can
+    conceal a secret, as can a short mixed tail ($HOME/Tr0ubador has a
+    nine-character tail with two transitions). Letters-only or digits-only
+    pieces under 24 characters each can pass with under 64 alphanumerics in total.
+    """
+    # Check the raw alphabet first; the tokenizer below is exact for it.
+    if "$" not in value or not SHELL_ALPHABET_RE.fullmatch(value):
+        return False
+
+    pos = 0
+    while pos < len(value):
+        token = match_shell_token(SHELL_TOKEN_RE, value, pos, 0)
+        if not token:
+            return False
+        pos = token.end()
+        if token["op"]:
+            word_start = pos
+            while part := match_shell_token(SHELL_WORD_TOKEN_RE, value, pos, word_start):
+                pos = part.end()
+            if not value.startswith("}", pos):
+                return False
+            word = value[word_start:pos]
+            if word and "/" not in word and "$" not in word:
+                return False
+            pos += 1
+
+    total_alnum = total_transitions = 0
+    for run in SHELL_ALNUM_RE.findall(value):
+        transitions = sum(a.isdigit() != b.isdigit() for a, b in zip(run, run[1:]))
+        if len(run) >= 24 or (len(run) >= 12 and transitions) or transitions >= 3:
+            return False
+        total_alnum += len(run)
+        total_transitions += transitions
+        if total_alnum >= 64 or total_transitions >= 4:
+            return False
+    return not any(rx.search(value) for _, rx in SECRET_PATTERNS)
+
+
 # What `git diff` writes when the user's config turns color on. Stripped before
 # parsing, so a colored header still names its file.
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -85,7 +162,7 @@ def find_secrets(text):
         found += [(m.start(), name) for m in rx.finditer(text)]
     quoted, env = ASSIGNMENT_RULES
     found += [(m.start(), "secret-assignment") for m in quoted.finditer(text)
-              if not PLACEHOLDER_RE.search(m.group(1))]
+              if not PLACEHOLDER_RE.search(m.group(1)) and not shell_var_value(m.group(1))]
     found += [(m.start(), "secret-assignment") for m in env.finditer(text)
               if ENV_SECRET_NAME_RE.search(m.group(1)) and not PLACEHOLDER_RE.search(m.group(2))]
     return found
