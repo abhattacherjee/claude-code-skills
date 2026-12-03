@@ -150,7 +150,7 @@ re-checks every fix in T5. Verify the fixes in your own context, as Step 2.5 say
 ### T5 Re-check and sign-off
 
 The adversary re-checks the fix range `REVIEWED_SHA..FIX_SHA` with `--prior`, until
-`RECHECK_ROUND` reaches `RECHECK_CAP` (`--recheck-cap N`, 1 to 6, default 3; SKILL.md checks it
+the `next` call prints `stop cap` (cap `RECHECK_CAP`: `--recheck-cap N`, 1 to 6, default 3; SKILL.md checks it
 before Phase 0). Step 2.6's `next` call to recheck_cap.py is the only cap check, with Codex and with
 Gemini. Right after the `phase2-fix` record, set `FIX_K` and `FIX_SHA` as Step 2.6
 says, work out `ID_START` again before each call, and add 1 to `RECHECK_ROUND` on each pass. With

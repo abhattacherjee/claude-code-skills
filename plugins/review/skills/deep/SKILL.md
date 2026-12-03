@@ -56,7 +56,7 @@ Not for: a quick one-shot look (use `/pr-review-toolkit:review-pr` alone) or a t
 /review:deep --lane tiered|legacy      # tiered: two Sonnet reviewers + the adversary, with an adversary sign-off (see Tiered lane); default tiered
 ```
 
-`--recheck-cap N`: before Phase 0, run `python3 "${CLAUDE_PLUGIN_ROOT}/skills/adversarial/scripts/recheck_cap.py" parse <N>` (no `<N>` without the flag) and keep the `RECHECK_CAP=<N>` it prints. Exit 2 is a usage error: print this block, run nothing. Rules: `./references/recheck-cap.md`.
+`--recheck-cap N`: before Phase 0, run `python3 "${CLAUDE_PLUGIN_ROOT}/skills/adversarial/scripts/recheck_cap.py" parse <N>` (no `<N>` only when the flag is absent; a bare `--recheck-cap` is a usage error) and keep the `RECHECK_CAP=<N>` it prints. Exit 2 is a usage error: print this block, run nothing. Rules: `./references/recheck-cap.md`.
 
 ## Prerequisites & composition
 
@@ -447,7 +447,7 @@ an adversary re-check of the fix range is the sign-off.
 
 ## Final report
 
-**Unsigned reason.** After a `Not signed off:` first line, print the output of `python3 "${CLAUDE_PLUGIN_ROOT}/skills/adversarial/scripts/recheck_cap.py" reason < <file holding the first line>` (`Unsigned reason: cap|claude-only|stopped|other`) as the second line, unchanged (`./references/recheck-cap.md`).
+**Unsigned reason.** After a `Not signed off:` first line, print the output of `python3 "${CLAUDE_PLUGIN_ROOT}/skills/adversarial/scripts/recheck_cap.py" reason < "<RUN_DIR>/first-line.txt"` (write that file with the Write tool) (`Unsigned reason: cap|claude-only|stopped|other`) as the second line, unchanged (`./references/recheck-cap.md`).
 
 Summarize for the user:
 - Trust: Phase 0a's `TRUST`, `REASON`, `CHECK` and `RUN_CODE` (report-only: `./references/trust-gate.md`).

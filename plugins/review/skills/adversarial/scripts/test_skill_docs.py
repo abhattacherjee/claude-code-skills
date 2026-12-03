@@ -428,6 +428,9 @@ class DeepReviewDocTests(unittest.TestCase):
         self.assertIn("from 1 to 6", ref)
         self.assertIn("Without the flag the cap is 3", ref)
         self.assertIn("Exit 2 is a usage error", ref)
+        # dogfood: a bare --recheck-cap must not fall through to the default
+        self.assertIn("a bare `--recheck-cap` is a usage error", args)
+        self.assertIn("`--recheck-cap` with no value after it is a usage error, not the default", ref)
         self.assertTrue((HERE / "recheck_cap.py").is_file())
 
     def test_step_2_6_and_t5_use_the_cap_helper_not_a_fixed_3(self):

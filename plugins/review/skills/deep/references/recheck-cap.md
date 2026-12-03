@@ -8,10 +8,12 @@ is not signed off. The script is `<SCRIPTS_DIR>/recheck_cap.py` (#440).
 - `--recheck-cap N` caps the adversary re-check rounds in Step 2.6 and T5. `N` is a whole number
   from 1 to 6, written as one digit: `05`, ` 5`, `+5` and `5.0` are usage errors.
 - Without the flag the cap is 3, as before, so a caller that does not pass it sees no change.
+  `--recheck-cap` with no value after it is a usage error, not the default: do not run `parse`
+  for it; stop as for exit 2 below.
 - Check it before Phase 0, with the `--lane` check:
-  `python3 "<SCRIPTS_DIR>/recheck_cap.py" parse <N>`, with no `<N>` when the flag is absent.
-  Exit 0 prints `RECHECK_CAP=<N>`: keep that value. Exit 2 is a usage error: stop, print the
-  Arguments block, and run nothing.
+  `python3 "<SCRIPTS_DIR>/recheck_cap.py" parse <N>`, with no `<N>` only when the flag is absent.
+  Exit 0 prints `RECHECK_CAP=<N>`: note it once, like `RUN_ID`, and write it as a literal into
+  every `next` call. Exit 2 is a usage error: stop, print the Arguments block, and run nothing.
 - It sets only the re-check cap. Phase 1's `--max-rounds` is separate. With `--phase1-only`, or
   with no adversary re-check (Gemini or Claude-only in the legacy lane), it has no effect.
 
@@ -42,8 +44,9 @@ This is the only cap check. Never compare the numbers by hand. Exit 2 means a ba
 
 ## The unsigned reason
 
-When the report's first line starts with `Not signed off:`, write that line to a file and run
-`python3 "<SCRIPTS_DIR>/recheck_cap.py" reason < <that file>`. Print its output as the second line,
+When the report's first line starts with `Not signed off:`, write that line with the Write tool
+to `<RUN_DIR>/first-line.txt` (never `echo` it: it can hold reviewer text) and run
+`python3 "<SCRIPTS_DIR>/recheck_cap.py" reason < "<RUN_DIR>/first-line.txt"`. Print its output as the second line,
 unchanged. Callers such as `/ship-issue` read it. It prints `Unsigned reason: <token>`:
 
 | Token | First line starts with |
