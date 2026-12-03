@@ -7,6 +7,10 @@ Format: Monorepo-level events only. For per-skill change details, see `plugins/<
 
 ## [Unreleased]
 
+### Added
+
+- **review 1.10.0: `/review:deep --recheck-cap N` and an unsigned-reason line (#440).** Callers set the re-check cap (1 to 6, default 3), and a run that is not signed off prints why: `cap`, `claude-only`, `stopped` or `other`.
+
 ### Fixed
 
 - **review 1.9.1: the secret scan no longer flags a quoted `$VAR` file path as a secret (#441).** A value made only of shell variables and path text is exempt unless part of it looks like a secret; a `${VAR:-default}` holding a token is now reported.

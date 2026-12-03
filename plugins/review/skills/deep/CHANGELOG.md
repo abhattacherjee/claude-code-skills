@@ -4,6 +4,18 @@ All notable changes to the **deep** skill (was `deep-review`) are documented her
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-03
+
+### Added
+
+- `--recheck-cap N` sets the re-check cap for Step 2.6 and T5, from 1 to 6, default 3 (#440). An invalid value is a usage error and nothing runs.
+- Step 2.6 and T5 stop only through `recheck_cap.py next`. The redesign stop is passed to it, so it still ends the loop early under a larger cap.
+- The Final report's second line is `Unsigned reason: <token>` when the run is not signed off: `cap`, `claude-only`, `stopped` or `other`. New first lines for the cap, a refused re-check and a stopped re-check.
+
+### Changed
+
+- The flag rules, loop decision, first lines and reason table live in `references/recheck-cap.md`. Phase 0 step 5 (toolchain coverage gaps) moved unchanged to `references/coverage-gaps.md`, so the SKILL.md body stays under 500 lines.
+
 ## [1.7.1] - 2026-12-03
 
 ### Fixed

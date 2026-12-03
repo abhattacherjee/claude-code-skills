@@ -2,7 +2,7 @@
 name: deep
 description: "Use when the user wants a thorough, high-assurance review of code changes — phrases like \"review this until it's clean\", \"converge to zero issues\", \"adversarial review\", \"have Codex or Gemini and Claude review\", \"deep review this PR\", or \"make this change ironclad\". Runs TWO phases on a PR or working-tree diff: (1) iterative multi-reviewer review that loops fix->re-review until a round finds zero actionable issues, then (2) a multi-round adversarial cross-examination with Codex, else Gemini, as the opposing model (it finds -> Claude judges -> it counters), fixing every confirmed finding. Repeatable across any project/PR. Use when: (1) the user wants a thorough, high-assurance review that converges to zero actionable issues, (2) the user asks for an adversarial or Gemini-and-Claude cross-examination review of a code diff, (3) deep-reviewing a PR or working-tree diff before merge, (4) the user wants to make a change ironclad. Was the deep-review skill, now review:deep."
 metadata:
-  version: 1.7.1
+  version: 1.8.0
 ---
 
 # Deep Review
@@ -50,10 +50,13 @@ Not for: a quick one-shot look (use `/pr-review-toolkit:review-pr` alone) or a t
 /review:deep --phase1-only   # iterative review only (skip adversarial)
 /review:deep --phase2-only   # adversarial only (skip iterative)
 /review:deep --max-rounds N  # cap Phase-1 rounds (default 4)
+/review:deep --recheck-cap N # cap adversary re-check rounds (Step 2.6, T5); 1 to 6, default 3
 /review:deep --no-post       # keep the audit trail local; post nothing to the PR
 /review:deep --adversary codex|gemini  # force the Phase 2 adversary; stops if it is not usable
 /review:deep --lane tiered|legacy      # tiered: two Sonnet reviewers + the adversary, with an adversary sign-off (see Tiered lane); default tiered
 ```
+
+`--recheck-cap N`: before Phase 0, run `python3 "${CLAUDE_PLUGIN_ROOT}/skills/adversarial/scripts/recheck_cap.py" parse <N>` (no `<N>` without the flag) and keep the `RECHECK_CAP=<N>` it prints. Exit 2 is a usage error: print this block, run nothing. Rules: `./references/recheck-cap.md`.
 
 ## Prerequisites & composition
 
@@ -79,13 +82,7 @@ agents. Read `./references/composition.md` for the fallbacks and scripts. Never 
 4. Give every reviewer the **intent context** that isn't obvious from the diff (e.g. "this module
    is deliberately retired", "this file is the live regression guard"). Grounding context prevents
    wasted cycles re-flagging intentional decisions — but never use it to suppress a real defect.
-5. Record any **environment or toolchain coverage gaps** relevant to the diff. If a portability
-   concern depends on a toolchain the review host cannot execute (for example GNU `tar` or `gawk`
-   behaviour from a macOS/BSD environment), label it explicitly as **not executed locally** and
-   **deferred to CI** — after confirming a CI job actually covers that environment
-   (`ls .github/workflows`, check the job's `runs-on`). If none does, label it **UNCOVERED**, not
-   deferred. Recommend a concrete cross-platform check when feasible (`gtar`, `gawk`, or a
-   Linux container), and never treat the local suite as covering the unavailable environment.
+5. Record any **environment or toolchain coverage gaps** relevant to the diff, as `./references/coverage-gaps.md` says.
 6. **Start the audit trail.** Run the setup in `./references/audit-trail.md`. It prints `RUN_ID` and
    `RUN_DIR` once; keep both, and keep the round counter `K` yourself. Every round below ends by writing and posting one record, so the
    PR shows each iteration: findings as threads, verdicts, counters, fixes and re-checks as replies.
@@ -363,7 +360,7 @@ after writing the `phase2-fix` record, note these values and write them into the
 - `FIX_SHA`: that record's `head_sha`, the commit its resolution events point to.
 - `REVIEWED_SHA`: the head the Phase 2 R1 diff was taken from.
 - `BASE_REF`: in PR mode the `BASE_REF=` line from Phase 0a; in local mode the Phase 0 base (for example `origin/develop`).
-- `RECHECK_ROUND`: re-check rounds run so far. It starts at 0 and is capped at 3 (see step 4).
+- `RECHECK_ROUND`: re-check rounds run so far. It starts at 0 and is capped at `RECHECK_CAP` (`--recheck-cap`, default 3; step 4).
 - `ID_START`: the highest finding number used anywhere in this run so far (Codex's, Claude's and
   Gemini's) + 1, worked out again before each `--id-start`, so a new id never reuses a dropped one.
 
@@ -420,12 +417,13 @@ after writing the `phase2-fix` record, note these values and write them into the
    `unconfirmed`). Exit codes as in Step 2.5.
    Unchecked findings with nothing else to fix: do not fix again; repeat from 1 with the same
    `FIX_K`, `FIX_SHA` and `REVIEWED_SHA`, so Codex re-checks the same fix range.
-   Add 1 to `RECHECK_ROUND` each time through — once per full loop back to step 1
-   (whether that loop was triggered by `partly`/`missed`, by unchecked findings or by new
-   findings), right before checking the cap below. Stop when a re-check round has every finding
-   `resolved`, `unchecked=0` and no new survivors, or once `RECHECK_ROUND` reaches 3 — a fixed cap
-   on re-check rounds, separate from Phase 1's `--max-rounds`; surface whatever is left to the
-   user, and name each finding still unchecked as one Codex never re-checked. Before any loop back to step 1, apply `./references/redesign-stop.md`: two re-checks in a row that find a defect caused by the previous fix in the same rule stop the loop for that rule.
+   Add 1 to `RECHECK_ROUND` on each loop back to step 1, whatever caused it. Stop when a re-check
+   round has every finding `resolved`, `unchecked=0` and no new survivors. Otherwise apply
+   `./references/redesign-stop.md`, then run the only cap check (never compare by hand):
+   `python3 "${CLAUDE_PLUGIN_ROOT}/skills/adversarial/scripts/recheck_cap.py" next --round <RECHECK_ROUND> --cap <RECHECK_CAP>`,
+   with `--redesign-tripped` when that rule tripped. `continue`: repeat from 1. `stop redesign` or
+   `stop cap` (separate from Phase 1's `--max-rounds`): surface what is left to the user, naming each
+   finding still unchecked as one Codex never re-checked. First lines: `./references/recheck-cap.md`.
 
 With Gemini or Claude-only there is no re-check round (the tiered lane adds a Gemini one;
 see T5 and T6), and fixed Phase 2 threads stay open for a person to resolve.
@@ -448,6 +446,8 @@ an adversary re-check of the fix range is the sign-off.
 ---
 
 ## Final report
+
+**Unsigned reason.** After a `Not signed off:` first line, print the output of `python3 "${CLAUDE_PLUGIN_ROOT}/skills/adversarial/scripts/recheck_cap.py" reason < <file holding the first line>` (`Unsigned reason: cap|claude-only|stopped|other`) as the second line, unchanged (`./references/recheck-cap.md`).
 
 Summarize for the user:
 - Trust: Phase 0a's `TRUST`, `REASON`, `CHECK` and `RUN_CODE` (report-only: `./references/trust-gate.md`).

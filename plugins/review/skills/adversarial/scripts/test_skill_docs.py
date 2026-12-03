@@ -412,10 +412,83 @@ class DeepReviewDocTests(unittest.TestCase):
         self.assertIn("unchecked=0", step26)
         stop = section(step26, "Stop when", "\n\n")
         self.assertIn("unchecked=0", stop)
-        self.assertIn("unchecked", section(stop, "reaches 3", "\n\n"))
+        self.assertIn("unchecked", section(stop, "`stop cap`", "\n\n"))
         audit = self.read("references/audit-trail.md")
         self.assertIn("unchecked=", audit)
         self.assertIn("carried over", audit)
+
+    def test_recheck_cap_flag_is_documented_with_its_default_and_range(self):
+        # #440: callers set the re-check cap; the default 3 leaves other callers unchanged.
+        args = norm(section(self.read("SKILL.md"), "## Arguments", "## Prerequisites"))
+        self.assertIn("/review:deep --recheck-cap N", args)
+        self.assertIn('recheck_cap.py" parse <N>', args)
+        self.assertIn("Exit 2 is a usage error", args)
+        ref = norm(self.read("references/recheck-cap.md"))
+        self.assertIn('recheck_cap.py" parse <N>', ref)
+        self.assertIn("from 1 to 6", ref)
+        self.assertIn("Without the flag the cap is 3", ref)
+        self.assertIn("Exit 2 is a usage error", ref)
+        self.assertTrue((HERE / "recheck_cap.py").is_file())
+
+    def test_step_2_6_and_t5_use_the_cap_helper_not_a_fixed_3(self):
+        # #440: the loop stops only through recheck_cap.py next, and the redesign stop
+        # is passed to it so a larger cap cannot hide it.
+        step26 = norm(section(self.read("SKILL.md"), "### Step 2.6", "\n---\n"))
+        self.assertIn('recheck_cap.py" next --round <RECHECK_ROUND> --cap <RECHECK_CAP>', step26)
+        self.assertIn("--redesign-tripped", step26)
+        self.assertIn("the only cap check", step26)
+        self.assertNotIn("capped at 3", step26)
+        self.assertNotIn("reaches 3", step26)
+        t5 = norm(section(self.read("references/tiered-lane.md"), "### T5", "### T6"))
+        self.assertNotIn("= 3", t5)
+        self.assertIn("RECHECK_CAP", t5)
+        self.assertIn("Not signed off: re-check cap reached (<RECHECK_CAP> rounds)", t5)
+        stop = norm(self.read("references/redesign-stop.md"))
+        self.assertIn("at any re-check cap", stop)
+        self.assertIn("--redesign-tripped", stop)
+        ref = norm(self.read("references/recheck-cap.md"))
+        self.assertIn("This is the only cap check", ref)
+        self.assertIn("it wins over the cap", ref)
+
+    def test_final_report_prints_an_unsigned_reason_for_every_first_line(self):
+        # #440: every documented "Not signed off:" first line maps to a reason token via
+        # recheck_cap.py reason, and none falls through to nothing.
+        report = norm(section(self.read("SKILL.md"), "## Final report", "Summarize for the user"))
+        self.assertIn('recheck_cap.py" reason <', report)
+        self.assertIn("as the second line, unchanged", report)
+        ref = norm(self.read("references/recheck-cap.md"))
+        for token in ("`cap`", "`claude-only`", "`stopped`", "`other`"):
+            self.assertIn("| " + token + " |", ref)
+        names = ("tiered-lane.md", "redesign-stop.md", "trust-gate.md", "recheck-cap.md")
+        texts = [self.read("SKILL.md")] + [self.read("references/" + n) for n in names]
+        lines = set()
+        for text in texts:
+            lines.update(re.findall(r"`(Not signed off: [^`]*)`", norm(text)))
+        self.assertGreaterEqual(len(lines), 7, sorted(lines))
+        script = str(HERE / "recheck_cap.py")
+        for line in sorted(lines):
+            out = subprocess.run([sys.executable, script, "reason"], input=line + "\n",
+                                 capture_output=True, text=True)
+            self.assertEqual(out.returncode, 0, line)
+            self.assertRegex(out.stdout, r"^Unsigned reason: (cap|claude-only|stopped|other)\n$")
+        expected = {
+            "Not signed off: re-check cap reached (<RECHECK_CAP> rounds)": "cap",
+            "Not signed off: Codex refused the re-check": "stopped",
+            "Not signed off: re-check stopped (<what stopped it>)": "stopped",
+        }
+        for line, token in expected.items():
+            self.assertIn(line, lines)
+            out = subprocess.run([sys.executable, script, "reason"], input=line + "\n",
+                                 capture_output=True, text=True)
+            self.assertEqual(out.stdout, "Unsigned reason: " + token + "\n")
+
+    def test_coverage_gaps_moved_unchanged_to_its_reference(self):
+        # #440 moved Phase 0 step 5 out of SKILL.md to keep the body under 500 lines.
+        step0 = norm(section(self.read("SKILL.md"), "## Phase 0", "### Phase 0a"))
+        self.assertIn("./references/coverage-gaps.md", step0)
+        ref = norm(self.read("references/coverage-gaps.md"))
+        for phrase in ("not executed locally", "deferred to CI", "UNCOVERED"):
+            self.assertIn(phrase, ref)
 
     def test_step_2_2_writes_empty_verdicts_when_the_codex_judge_fails(self):
         # Final review, minor 1: synthesize.py exits 1 on a missing verdicts file.
