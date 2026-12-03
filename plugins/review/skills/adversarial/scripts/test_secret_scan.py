@@ -43,31 +43,55 @@ PEM_TAIL = "-----END RSA " + "PRIVATE" + " KEY-----"
 SHELL_VAR_CASES = (
     (KW_TOKEN_UP, D + "HOME/.strava-sync/token.json", True),
     (KW_TOKEN, D + "HOME/.x/token.json", True),
+    (KW_TOKEN, D + "HOME/.config/app2/v1/data3.json", True),
+    (KW_TOKEN, D + "HOME/.local/lib/python3/x86_64/f.so", True),
     (KW_TOKEN, D + "{HOME}/.config/app/token.json", True),
     (KW_TOKEN_UP, D + "{TOKEN_FILE:-" + D + "HOME/.x/token.json}", True),
+    (KW_TOKEN, D + "{X:-/opt/app/key.txt}", True),
+    (KW_TOKEN, D + "{X:-" + D + "token_file}", True),
+    (KW_TOKEN, D + "{X:-" + D + "{Mixed9}}", True),
     (PASS_WORD, D + "{var.db_" + PASS_WORD + "}", True),
     (KW_API, D + "{API_KEY}/x/y", True),
     (KW_SECRET, D + "XDG_CONFIG_HOME/app/secret.txt", True),
+    (KW_TOKEN, D + "token_file/x", True),
     (KW_TOKEN_UP, "/tmp/.preflight-token-" + D + "hash", True),
-    # A lower-case variable with a path-like tail also fits this password shape.
-    (PASS_WORD, D + "admin-letmein-now", True),
-    (KW_TOKEN, D + "HOME/Tr0ub4dor", True),
-    (KW_TOKEN, D + "HOME/" + "a" * 23, True),
-    (KW_TOKEN, D + "HOME/" + "a" * 10 + "1_" + "b" * 23, True),
-    (KW_TOKEN, D + "HOME/" + "7" * 23, True),
-    (KW_API, D + "{App.dir:+" + D + "{Base}/pre" + D + "MixedCase}", True),
+    (PASS_WORD, D + "admin-letmein-now", True),  # accepted gap: lower-case name and short path pieces
+    (KW_TOKEN, D + "HOME/Tr0ubador", True),  # accepted gap: nine characters, two transitions
+    (KW_TOKEN, D + "HOME/" + "a" * 23, True),  # accepted gap: 23 letters
+    (KW_TOKEN, D + "HOME/" + "a" * 10 + "1_" + "b" * 23, True),  # accepted gap: short separated runs
+    (KW_TOKEN, D + "HOME/" + "7" * 23, True),  # accepted gap: 23 digits
+    (KW_TOKEN, D + "HOME/" + "abcdefgh/" * 7 + "abc", True),  # accepted gap: 63 letters in short pieces
+    (KW_API, D + "{App.dir:+" + D + "{Base}/pre-" + D + "DIR2}", True),
     (KW_TOKEN, D + "{base}" + D + "leaf." + D + "_1", True),
+    # tightening: develop skipped every value containing a dollar-brace
+    (KW_TOKEN, D + "{env:X}/abc", False),
+    (KW_TOKEN, D + "{VAR#prefix}/x", False),
+    (KW_TOKEN, D + "{VAR:0:8}xyz", False),
     (KW_SECRET, D + "{SECRET:-ghp_" + "realtokenvalue1234}", False),
     (KW_SECRET, D + "{SECRET:-" + FAKE_GH + "}", False),
+    (KW_TOKEN, D + "{X:-abc" + D + "HOME}", False),
+    (KW_API, D + "{App.dir:+" + D + "{Base}/pre" + D + "MixedCase}", False),
+    (KW_TOKEN, D + "{X:-" + D + "MixedCase}", False),
+    (KW_TOKEN, D + "{X:-" + D + "hunter22}", False),
+    (PASS_WORD, D + "{PASS" + "WORD:-hunter22}", False),
+    (KW_TOKEN, D + "{X:-literal}/" + D + "HOME", False),
     (PASS_WORD, D + "(pass)abcd" + "1234efgh", False),
     (KW_TOKEN, D + "HOME/x;sk-live-" + "abc123def456ghi789", False),
     (KW_TOKEN, D + "HOME/abcd1234" + "efgh5678", False),
     (KW_TOKEN, D + "HOME/" + "a" * 26, False),
     (KW_TOKEN, D + "HOME/" + "a" * 11 + "1", False),
     (KW_TOKEN, D + "HOME/" + "7" * 24, False),
+    (KW_TOKEN, D + "HOME/Tr0ub4dor", False),
+    (KW_TOKEN, D + "ARCH2X6/file", False),  # three transitions in the variable name alone
+    (KW_TOKEN, "k9f8a7d6s5/a4b3c2d1e0/f9g8h7i6j5/" + D + "X", False),
+    (KW_TOKEN, D + "k9f8_a7d6_s5a4_b3c2_d1e0_f9g8", False),
+    (KW_TOKEN, "ab12/cd34/ef56/gh78/" + D + "X", False),
+    (KW_TOKEN, D + "HOME/" + "/".join(["abcdefgh"] * 8), False),
+    (KW_TOKEN, D + "HOME/" + "abcdefgh/" * 7 + "abcd", False),  # exactly 64 including HOME
     # A known token format, even though each alphanumeric run passes the length checks.
     (KW_TOKEN, D + "HOME/" + PROVIDER_TOKENS["gitlab-token"], False),
     (PASS_WORD, D + "uperSecret" + "123", False),
+    (PASS_WORD, D + "hunter22", False),
     (PASS_WORD, D + "Welcome" + "2024", False),
     (PASS_WORD, D + "apr1" + D + "saltsalt" + D + "Xy7" + "Q" * 19, False),
     (PASS_WORD, D + "argon2id" + D + "v=19" + D + "m=65536,t=3,p=4"
@@ -249,7 +273,8 @@ class ShellVarTests(Base):
             with self.subTest(char=char):
                 self.assertFalse(secret_scan.shell_var_value(D + "HOME/" + char + "tail"))
 
-    def test_unquoted_env_variable_path(self):
+    def test_env_rule_never_matches_a_dollar_value(self):
+        # This pins the env rule's value class (no dollar sign), independently of shell_var_value.
         line = KW_TOKEN_UP + "=" + D + "HOME/.x/token.json"
         res = self.run_scan(self.put("env.diff", diff("conf.sh", line)))
         self.assertEqual((res.returncode, res.stdout), (0, ""), res.stderr)

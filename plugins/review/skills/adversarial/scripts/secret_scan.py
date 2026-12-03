@@ -60,11 +60,11 @@ FIXTURE_EXEMPT_GLOBS = ('*credentials*',)
 # Scan only, never redact: a value assigned to a secret-sounding name. A quoted
 # literal after password/secret/api_key/token, or an upper-case env line such as
 # DB_PASSWORD=... . Values with placeholder words are skipped.
-# Quoted values made of shell references and plain path text can also be exempt.
 # Both rules run in linear time on one long line: the quoted
 # value is capped at 256 characters (a longer quoted value is not matched), and
 # the env rule matches any NAME=value line and checks the name in Python, since a
 # regex with [A-Z0-9_]* on both sides of the keyword backtracks quadratically.
+# Only the quoted rule calls shell_var_value to exempt shell references with plain path text.
 ASSIGNMENT_RULES = (
     re.compile(r"""(?i)(?:password|passwd|pwd|secret|api_?key|access_?key|auth_?token|token)["']?[ \t]*[:=][ \t]*["']([^"'\s]{8,256})["']"""),
     re.compile(r"""(?m)^[+ -]?[ \t]*(?:export[ \t]+)?([A-Z0-9_]+)[ \t]*=[ \t]*([A-Za-z0-9_+/=.:@!#%^&*~-]{8,})[ \t]*$"""),
@@ -74,51 +74,77 @@ ENV_SECRET_NAME_RE = re.compile(r"PASSWORD|PASSWD|SECRET|API_?KEY|ACCESS_?KEY|TO
 PLACEHOLDER_RE = re.compile(r"(?i)x{4,}|\*{3,}|\.{3}|changeme|example|placeholder|your[_-]|^<|\{\{|"
                             r"redacted|canary|(?<![^\W_])(?:test|sample|mock|fake|stub|dummy)(?![^\W_])")
 SHELL_NAME = r"[A-Za-z_][A-Za-z0-9_]*"
-SHELL_PATH = r"[A-Za-z0-9_./-]+"
+SHELL_BARE_NAME_RE = re.compile(r"[A-Z_][A-Z0-9_]*|[a-z_]+")
+SHELL_PATH_OR_BARE = rf"[A-Za-z0-9_./-]+|\$(?P<bare>{SHELL_NAME})"
 # An operator switches the scanner to word tokens until the closing brace.
-SHELL_TOKEN_RE = re.compile(rf"{SHELL_PATH}|\$(?P<bare>{SHELL_NAME})"
+SHELL_TOKEN_RE = re.compile(rf"{SHELL_PATH_OR_BARE}"
                             rf"|\$\{{{SHELL_NAME}(?:\.{SHELL_NAME})*(?:\}}|(?P<op>:?[-=+?]))")
-SHELL_WORD_TOKEN_RE = re.compile(rf"{SHELL_PATH}|\${SHELL_NAME}|\$\{{{SHELL_NAME}\}}")
+SHELL_WORD_TOKEN_RE = re.compile(rf"{SHELL_PATH_OR_BARE}|\$\{{{SHELL_NAME}\}}")
+SHELL_ALNUM_RE = re.compile(r"[A-Za-z0-9]+")
+SHELL_ALPHABET_RE = re.compile(r"[A-Za-z0-9_./${}:=+?-]+")
 
 
-def shell_var_value(value: str) -> bool:
-    """Recognize a path containing at least one shell variable reference.
+def match_shell_token(pattern, value, pos, start):
+    """Match one token, checking a bare name relative to the start of its value or word."""
+    token = pattern.match(value, pos)
+    if token and token["bare"]:
+        if pos != start and value[pos - 1] not in "/.-}":
+            return None
+        if not SHELL_BARE_NAME_RE.fullmatch(token["bare"]):
+            return None
+    return token
 
-    Path text is [A-Za-z0-9_./-]. A name is [A-Za-z_][A-Za-z0-9_]*. A bare
-    $name must be single-case and start the value or follow / . - or }.
-    ${name} also allows dotted names and an optional operator (-, =, ?, or +,
-    each optionally preceded by a colon). Its word can be empty or contain
-    path text, $name, and ${name}, with simple names of either or mixed case.
 
-    Known secret formats, mixed letter/digit runs of 12 or more, and any
-    alphanumeric run of 24 or more rule out the exemption. Short runs can
-    still hide secrets in single-case names and path text ($admin-letmein-now),
-    in a mixed tail under 12 characters ($HOME/Tr0ub4dor), or in a letters-only
-    tail under 24 characters after a variable.
+def shell_var_value(value):
+    """Exempt a quoted value made of shell references and optional [A-Za-z0-9_./-] path text.
+
+    A bare $name must match [A-Z_][A-Z0-9_]* or [a-z_]+ and start the value
+    or an operator word, or follow / . - or }. A braced name matches
+    [A-Za-z_][A-Za-z0-9_]*. At top level it can have dotted components and
+    an operator (-, =, ?, +, each optionally preceded by a colon). Its word
+    accepts path text, bare $name and simple ${name} references. The word
+    may be empty. Otherwise it must contain a slash or a reference.
+
+    Check the whole value, including names, for known secret formats and
+    maximal ASCII alphanumeric runs. Reject a mixed run of 12+ characters,
+    any run of 24+, or 3+ letter/digit transitions within one run. Also reject
+    4+ such transitions across runs or 64+ alphanumeric characters in total.
+    The nine-character run in $HOME/Tr0ub4dor has four transitions.
+
+    A lower-case name with a short path-like tail ($admin-letmein-now) can
+    conceal a secret, as can a short mixed tail ($HOME/Tr0ubador has a
+    nine-character tail with two transitions). Letters-only or digits-only
+    pieces under 24 characters each can pass with under 64 alphanumerics in total.
     """
-    if not re.fullmatch(r"[A-Za-z0-9_./${}:=+?-]+", value) or "$" not in value:
+    # Check the raw alphabet first; the tokenizer below is exact for it.
+    if "$" not in value or not SHELL_ALPHABET_RE.fullmatch(value):
         return False
 
     pos = 0
     while pos < len(value):
-        token = SHELL_TOKEN_RE.match(value, pos)
+        token = match_shell_token(SHELL_TOKEN_RE, value, pos, 0)
         if not token:
             return False
-        if token["bare"]:
-            if pos and value[pos - 1] not in "/.-}":
-                return False
-            if not re.fullmatch(r"[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_]*", token["bare"]):
-                return False
         pos = token.end()
         if token["op"]:
-            while part := SHELL_WORD_TOKEN_RE.match(value, pos):
+            word_start = pos
+            while part := match_shell_token(SHELL_WORD_TOKEN_RE, value, pos, word_start):
                 pos = part.end()
             if not value.startswith("}", pos):
                 return False
+            word = value[word_start:pos]
+            if word and "/" not in word and "$" not in word:
+                return False
             pos += 1
 
-    for run in re.findall(r"[A-Za-z0-9]{12,}", value):
-        if len(run) >= 24 or (re.search(r"[A-Za-z]", run) and re.search(r"[0-9]", run)):
+    total_alnum = total_transitions = 0
+    for run in SHELL_ALNUM_RE.findall(value):
+        transitions = sum(a.isdigit() != b.isdigit() for a, b in zip(run, run[1:]))
+        if len(run) >= 24 or (len(run) >= 12 and transitions) or transitions >= 3:
+            return False
+        total_alnum += len(run)
+        total_transitions += transitions
+        if total_alnum >= 64 or total_transitions >= 4:
             return False
     return not any(rx.search(value) for _, rx in SECRET_PATTERNS)
 

@@ -8,7 +8,7 @@ All notable changes to the **adversarial** skill (was `adversarial-review`) are 
 
 ### Fixed
 
-- The secret scan no longer stops a review on a quoted value made of shell variables and plain path text, such as a token file path under `$HOME` (#441). New `shell_var_value()` exempts it only when every character fits a small grammar and nothing in it looks like a secret. The old skip for any value containing `${` is gone, so a `${VAR:-default}` whose default holds a token is now reported.
+- The quoted secret-assignment rule exempts shell-variable paths such as `$HOME/.x/token.json` when they fit the grammar and pass the whole-value secret checks in `shell_var_value()` (#441). The scanner now parses braced references before granting an exemption. Known token formats inside `${VAR:-word}` are still reported. A nonempty literal default without a slash also triggers the assignment rule unless the value matches a placeholder.
 
 ## [1.8.0] - 2026-11-29
 
