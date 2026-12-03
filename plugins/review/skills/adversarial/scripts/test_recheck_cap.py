@@ -59,6 +59,13 @@ class RecheckCapTests(unittest.TestCase):
                     self.run_script("next", "--round", round_number, "--cap", "5"), decision
                 )
 
+    def test_next_round_past_cap_stops(self):
+        for round_number, cap in (("4", "3"), ("6", "5")):
+            with self.subTest(round_number=round_number, cap=cap):
+                self.assert_success(
+                    self.run_script("next", "--round", round_number, "--cap", cap), "stop cap"
+                )
+
     def test_next_redesign_wins(self):
         for round_number in ("2", "5"):
             with self.subTest(round_number=round_number):
@@ -75,6 +82,13 @@ class RecheckCapTests(unittest.TestCase):
                 self.assertTrue(result.stderr.startswith("recheck_cap:"), result.stderr)
         self.assert_invalid(self.run_script("next", "--round", "1"))
         self.assert_invalid(self.run_script("next", "--cap", "3"))
+
+    def test_next_multi_digit_round_stops(self):
+        for round_number, cap in (("10", "6"), ("12", "3")):
+            with self.subTest(round_number=round_number, cap=cap):
+                self.assert_success(
+                    self.run_script("next", "--round", round_number, "--cap", cap), "stop cap"
+                )
 
     def test_next_with_large_round(self):
         result = self.run_script("next", "--round", "9" * 5000, "--cap", "6")

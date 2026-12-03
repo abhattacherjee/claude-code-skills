@@ -417,9 +417,9 @@ after writing the `phase2-fix` record, note these values and write them into the
    `unconfirmed`). Exit codes as in Step 2.5.
    Unchecked findings with nothing else to fix: do not fix again; repeat from 1 with the same
    `FIX_K`, `FIX_SHA` and `REVIEWED_SHA`, so Codex re-checks the same fix range.
-   Add 1 to `RECHECK_ROUND` on each loop back to step 1, whatever caused it. Stop when a re-check
-   round has every finding `resolved`, `unchecked=0` and no new survivors. Otherwise apply
-   `./references/redesign-stop.md`, then run the only cap check (never compare by hand):
+   Stop when the re-check round is clean (every finding `resolved`, `unchecked=0` and no new
+   survivors). Otherwise, first add 1 to `RECHECK_ROUND` so the first call passes round 1. Then
+   apply `./references/redesign-stop.md`, then run the only cap check (never compare by hand) using
    `python3 "${CLAUDE_PLUGIN_ROOT}/skills/adversarial/scripts/recheck_cap.py" next --round <RECHECK_ROUND> --cap <RECHECK_CAP>`,
    with `--redesign-tripped` when that rule tripped. `continue`: repeat from 1. `stop redesign` or
    `stop cap` (separate from Phase 1's `--max-rounds`): surface what is left to the user, naming each

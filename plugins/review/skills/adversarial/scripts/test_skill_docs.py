@@ -453,9 +453,18 @@ class DeepReviewDocTests(unittest.TestCase):
         self.assertIn("This is the only cap check", ref)
         self.assertIn("it wins over the cap", ref)
 
+    def test_step_2_6_adds_1_before_the_cap_check(self):
+        step26 = section(self.read("SKILL.md"), "### Step 2.6", "\n---\n")
+        command = 'recheck_cap.py" next --round'
+        paragraphs = (norm(paragraph) for paragraph in step26.split("\n\n"))
+        paragraph = next((paragraph for paragraph in paragraphs if command in paragraph), "")
+        increment = "add 1 to `RECHECK_ROUND`"
+        self.assertIn(command, paragraph)
+        self.assertIn(increment, paragraph)
+        self.assertLess(paragraph.index(increment), paragraph.index(command))
+        self.assertIn("round 1", paragraph)
+
     def test_final_report_prints_an_unsigned_reason_for_every_first_line(self):
-        # #440: every documented "Not signed off:" first line maps to a reason token via
-        # recheck_cap.py reason, and none falls through to nothing.
         report = norm(section(self.read("SKILL.md"), "## Final report", "Summarize for the user"))
         self.assertIn('recheck_cap.py" reason <', report)
         self.assertIn("as the second line, unchanged", report)
@@ -468,22 +477,28 @@ class DeepReviewDocTests(unittest.TestCase):
         for text in texts:
             lines.update(re.findall(r"`(Not signed off: [^`]*)`", norm(text)))
         self.assertGreaterEqual(len(lines), 7, sorted(lines))
+        expected_tokens = {
+            "re-check cap reached": "cap",
+            "no cross-model pass": "claude-only",
+            "redesign needed": "stopped",
+            "Codex unavailable during the re-check": "stopped",
+            "Codex refused the re-check": "stopped",
+            "re-check stopped": "stopped",
+            "report only": "other",
+            "re-check gave no reasons": "other",
+        }
+        seen_prefixes = set()
         script = str(HERE / "recheck_cap.py")
         for line in sorted(lines):
+            reason = line.removeprefix("Not signed off: ")
+            prefix = next((prefix for prefix in expected_tokens if reason.startswith(prefix)), None)
+            self.assertIsNotNone(prefix, f"Unclassified first line: {line}")
+            seen_prefixes.add(prefix)
             out = subprocess.run([sys.executable, script, "reason"], input=line + "\n",
                                  capture_output=True, text=True)
             self.assertEqual(out.returncode, 0, line)
-            self.assertRegex(out.stdout, r"^Unsigned reason: (cap|claude-only|stopped|other)\n$")
-        expected = {
-            "Not signed off: re-check cap reached (<RECHECK_CAP> rounds)": "cap",
-            "Not signed off: Codex refused the re-check": "stopped",
-            "Not signed off: re-check stopped (<what stopped it>)": "stopped",
-        }
-        for line, token in expected.items():
-            self.assertIn(line, lines)
-            out = subprocess.run([sys.executable, script, "reason"], input=line + "\n",
-                                 capture_output=True, text=True)
-            self.assertEqual(out.stdout, "Unsigned reason: " + token + "\n")
+            self.assertEqual(out.stdout, f"Unsigned reason: {expected_tokens[prefix]}\n", line)
+        self.assertEqual(seen_prefixes, set(expected_tokens))
 
     def test_coverage_gaps_moved_unchanged_to_its_reference(self):
         # #440 moved Phase 0 step 5 out of SKILL.md to keep the body under 500 lines.

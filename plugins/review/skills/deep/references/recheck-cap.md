@@ -19,7 +19,8 @@ is not signed off. The script is `<SCRIPTS_DIR>/recheck_cap.py` (#440).
 
 ## The loop decision
 
-After adding 1 to `RECHECK_ROUND`, and only when the round was not clean, run
+`RECHECK_ROUND` starts at 0. After a non-clean round, add 1 before running the cap check, so the
+first `next` call passes 1. Run
 `python3 "<SCRIPTS_DIR>/recheck_cap.py" next --round <RECHECK_ROUND> --cap <RECHECK_CAP>`. Add
 `--redesign-tripped` when `./redesign-stop.md` tripped this round. It prints one word pair:
 
