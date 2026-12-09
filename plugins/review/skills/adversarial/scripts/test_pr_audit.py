@@ -1,6 +1,7 @@
 """CLI tests for pr-audit.py against a stateful `gh` stub."""
 import fcntl
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -9,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 from pathlib import Path
 
@@ -55,9 +57,8 @@ class Harness:
         test.addCleanup(shutil.rmtree, self.dir, True)
         bindir = self.dir / "bin"
         bindir.mkdir()
-        gh = bindir / "gh"
-        gh.write_text(f'#!/usr/bin/env bash\nexec "{sys.executable}" "{STUB}" "$@"\n')
-        gh.chmod(0o755)
+        (bindir / "python3").symlink_to(sys.executable)
+        (bindir / "gh").symlink_to(STUB)
         self.state_path = self.dir / "state.json"
         self.log_path = self.dir / "log.jsonl"
         self.state_path.write_text(json.dumps(state))
@@ -84,8 +85,8 @@ class Harness:
         subprocess.run(["git", "init", "-q", repo], check=True, env=self.env)
         return repo
 
-    def post(self, rec, name="round.json", **kw):
-        return self.run("post", "--pr", "7", "--repo", "octo/demo",
+    def post(self, rec, name="round.json", style="threads", **kw):
+        return self.run("post", "--pr", "7", "--repo", "octo/demo", "--style", style,
                         "--record", self.write(rec, name), "--fallback-out", self.fallback, **kw)
 
     def calls(self):
@@ -470,7 +471,7 @@ class PostingTrustTests(unittest.TestCase):
 
     def test_trust_checked_once_before_writes_with_discovered_repo(self):
         h = Harness(self, repo="Org/Project")
-        res = h.run("post", "--pr", 23, "--record", h.write(record([finding()])))
+        res = h.run("post", "--style", "threads", "--pr", 23, "--record", h.write(record([finding()])))
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("pr-audit: trust=self", res.stdout.splitlines())
         reads = [c["argv"] for c in h.calls() if c["t"] < h.writes()[0]["t"]]
@@ -800,6 +801,112 @@ class PostTests(unittest.TestCase):
         self.assertIn("resolved 3,", res.stdout)
 
 
+class SummaryPostTests(unittest.TestCase):
+    def test_default_creates_skips_and_updates_one_review(self):
+        h = Harness(self)
+        f = finding(status="rejected", events=[ev("verdict", verdict="refute")])
+        rec = record([f])
+        first = h.run("post", "--pr", 7, "--record", h.write(rec))
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertIn("posted 1, updated 0, skipped 0", first.stdout)
+        self.assertIn("style summary", first.stdout)
+        review, = h.posted("review")
+        self.assertEqual(h.writes(), [review])
+        self.assertIn("POST", review["argv"])
+        self.assertEqual(review["input"]["commit_id"], SHA1)
+        self.assertIn("1 findings: 1 new", review["input"]["body"])
+        self.assertIn("**[Claude] verdict: refute**", review["input"]["body"])
+
+        original, = h.state()["reviews"]
+        h.set_state(reviews=[dict(original, body=original["body"] + "\n")])
+        again = h.post(rec, style="summary")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn("posted 0, updated 0, skipped 1", again.stdout)
+        self.assertEqual(h.writes(), [review])
+
+        f["rationale"] = "Updated explanation"
+        changed = h.post(rec, style="summary")
+        self.assertEqual(changed.returncode, 0, changed.stderr)
+        self.assertIn("posted 0, updated 1, skipped 0", changed.stdout)
+        _, update = h.writes()
+        self.assertIn("PUT", update["argv"])
+        self.assertIn(f"repos/octo/demo/pulls/7/reviews/{original['id']}", update["argv"])
+        stored, = h.state()["reviews"]
+        self.assertEqual(stored["id"], original["id"])
+        self.assertIn(f["rationale"], stored["body"])
+        self.assertTrue(stored["body"].endswith(ar.summary_marker(rec["run_id"], 1, 1)))
+        for call in h.calls():
+            self.assertNotIn("graphql", call["argv"])
+            self.assertFalse(any("/comments" in arg for arg in call["argv"]), call)
+
+    def test_only_own_earlier_summaries_for_this_run_supply_listed_ids(self):
+        run = "ar-test-1"
+
+        def review(key, rnd, fid, user="audit-bot", listed_run=run, marker_run=run):
+            return {"id": key, "user": user, "body": ar.listed_marker(listed_run, [fid]) + "\n"
+                    + ar.summary_marker(marker_run, rnd, 1)}
+
+        h = Harness(self, reviews=[review(1, 1, "X-001"), review(2, 2, "X-002"),
+                                   review(3, 1, "X-003", user="other"),
+                                   review(4, 4, "X-004"), review(5, 3, "X-005"),
+                                   review(6, 1, "X-006", marker_run="other"),
+                                   review(7, 1, "X-007", listed_run="other")])
+        findings = [finding(f"X-{n:03}", rationale=f"reason number {n}") for n in range(1, 8)]
+        res = h.post(record(findings, rnd=3), style="summary")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        update, = h.writes()
+        self.assertIn("PUT", update["argv"])
+        self.assertIn("repos/octo/demo/pulls/7/reviews/5", update["argv"])
+        body = update["input"]["body"]
+        self.assertIn("7 findings: 5 new", body)
+        self.assertEqual(body.count("rationale: see an earlier round"), 2)
+        for f in findings[:2]:
+            self.assertNotIn(f["rationale"], body)
+        for f in findings[2:]:
+            self.assertIn(f["rationale"], body)
+
+    def test_only_public_fields_reach_the_review(self):
+        h = Harness(self, pr_author="other")
+        withheld = finding(title="private title", rationale="private rationale", path="private/path",
+                           category="private category", events=[ev("counter", text="private event")])
+        public = finding("C-001", origin="claude", rationale=FAKE_GH,
+                         events=[ev("counter", by="codex", text="private adversary text")])
+        res = h.post(record([withheld, public], phase=FAKE_GH), style="summary")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        review, = h.writes()
+        body = review["input"]["body"]
+        self.assertNotIn("private", json.dumps(review))
+        self.assertNotIn(FAKE_GH, body)
+        self.assertIn("Redacted: 2", body)
+        self.assertIn("| X-001 | important | codex | withheld: not confirmed by Claude |", body)
+        self.assertIn("(adversary text not posted on a PR you did not write)", body)
+        self.assertEqual(ar.parse_listed(body), ("ar-test-1", {"C-001"}))
+
+    def test_unreadable_reviews_write_only_the_local_fallback(self):
+        h = Harness(self, fail=["read"])
+        res = h.post(record([finding()]), style="summary")
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("could not read PR #7", res.stderr)
+        self.assertIn(finding()["rationale"], h.fallback.read_text())
+        self.assertIn("repos/octo/demo/pulls/7/reviews?per_page=100", h.calls()[-1]["argv"])
+        self.assertEqual(h.writes(), [])
+
+    def test_cut_ids_reported_and_table_overflow_fails_without_posting(self):
+        h = Harness(self)
+        res = h.post(record([finding(rationale="word " * 14000)]), style="summary")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("pr-audit: cut to fit: X-001", res.stdout.splitlines())
+        review, = h.writes()
+        self.assertEqual(ar.parse_listed(review["input"]["body"]), ("ar-test-1", set()))
+
+        oversized = record([], rnd=2, phase="phase " * 11000)
+        res = h.post(oversized, style="summary")
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("FAILED summary part 1: round summary table and footer exceed the body limit", res.stderr)
+        self.assertIn("failed 1", res.stdout)
+        self.assertEqual(h.writes(), [review])
+
+
 class RateLimitTests(unittest.TestCase):
     def limit(self, form="secondary", kind="comment", times=1, retry_after=None):
         return {"kind": kind, "times": times, "form": form, "retry_after": retry_after}
@@ -814,7 +921,7 @@ class RateLimitTests(unittest.TestCase):
         h = Harness(self, reviews=[{"id": 7, "body": ar.summary_marker("ar-test-1", 1, 1)}])
         h.env.update(PR_AUDIT_WRITE_GAP="0.3", PR_AUDIT_RETRY_BUDGET="0")
         rec = record([finding(status="rejected", events=[ev("verdict", verdict="refute")])])
-        res = h.run("post", "--pr", "7", "--record", h.write(rec))
+        res = h.run("post", "--style", "threads", "--pr", "7", "--record", h.write(rec))
         self.assertEqual(res.returncode, 0, res.stderr)
         writes = h.writes()
         self.assertEqual(len(writes), 4)  # opener, reply, resolve, summary update
@@ -972,7 +1079,7 @@ class RateLimitTests(unittest.TestCase):
         processes = []
         for h in (first, second):
             h.env.update(PR_AUDIT_STATE_DIR=first.env["PR_AUDIT_STATE_DIR"], PR_AUDIT_WRITE_GAP="0.3")
-            proc = subprocess.Popen([sys.executable, str(PR_AUDIT), "post", "--pr", "7",
+            proc = subprocess.Popen([sys.executable, str(PR_AUDIT), "post", "--style", "threads", "--pr", "7",
                                      "--repo", "octo/demo", "--record", h.write(record([finding()]))],
                                     env=h.env, cwd=h.dir, stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE, text=True)
@@ -1024,6 +1131,57 @@ class RateLimitTests(unittest.TestCase):
         self.assertTrue(all(c["input"].get("subject_type") != "file" for c in attempts))
         self.assertEqual([c["subject_type"] for c in h.state()["comments"]], ["line"])
 
+    def test_secondary_limit_retries_one_summary_once_then_reports(self):
+        mod = load_pr_audit()
+        message = "You have exceeded a secondary rate limit. Content was submitted too quickly."
+        self.assertTrue(mod.is_rate_limited(403, {}, json.dumps({"message": message})))
+        for form in ("secondary", "too_quickly"):
+            with self.subTest(form=form):
+                h = Harness(self, rate_limit=[self.limit(form, "review", times=2)])
+                del h.env["PR_AUDIT_BACKOFF_BASE"]
+                rec = h.write(record([finding()]))
+                err = io.StringIO()
+                with mock.patch.dict(os.environ, h.env, clear=True), mock.patch.object(mod, "time") as clock:
+                    clock.time.return_value = clock.monotonic.return_value = 1000
+
+                    def advance(seconds):
+                        clock.time.return_value += seconds
+                        clock.monotonic.return_value += seconds
+
+                    clock.sleep.side_effect = advance
+                    with redirect_stderr(err), redirect_stdout(io.StringIO()):
+                        rc = mod.run(["post", "--pr", "7", "--record", str(rec)])
+                    clock.sleep.assert_called_once_with(300)
+                self.assertEqual(rc, 1, err.getvalue())
+                self.assertIn("rerun the same command later", err.getvalue())
+                first, retry = h.posted("review")
+                self.assertEqual(first["input"], retry["input"])
+                self.assertEqual(h.writes(), [first, retry])
+                self.assertEqual(h.state()["reviews"], [])
+
+    def test_retry_is_spent_across_writes_even_with_budget_remaining(self):
+        h = Harness(self, rate_limit=[self.limit(kind="comment"), self.limit(kind="reply")])
+        res = h.post(record([finding(events=[ev("verdict", verdict="confirm")])]))
+        self.assertEqual(res.returncode, 1, res.stderr)
+        first, retry = h.posted("thread")
+        reply, = h.posted("reply")
+        self.assertEqual(h.writes(), [first, retry, reply])
+        self.assertEqual(first["input"], retry["input"])
+        self.assertIn("FAILED X-001 reply 1.1: gh: You have exceeded", res.stderr)
+        self.assertIn("FAILED summary part 1: not attempted", res.stderr)
+        self.assertIn("rerun the same command later", res.stderr)
+
+    def test_retry_defaults_and_usage_error(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            pacer = load_pr_audit().WritePacer()
+        self.assertEqual((pacer.retries, pacer.base, pacer.budget), (1, 300, 360))
+        h = Harness(self)
+        h.env["PR_AUDIT_RETRIES"] = "2"
+        res = h.post(record([finding()]), style="summary")
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertIn("PR_AUDIT_RETRIES must be 0 or 1", res.stderr)
+        self.assertEqual(h.calls(), [])
+
     def test_exhausted_retries_block_later_writes(self):
         h = Harness(self, rate_limit=[self.limit(times=10)])
         h.env["PR_AUDIT_RETRIES"] = "1"
@@ -1067,9 +1225,14 @@ class RateLimitTests(unittest.TestCase):
     def gaps(self, attempts):
         return [b["t"] - a["t"] for a, b in zip(attempts, attempts[1:])]
 
-    def test_backoff_doubles_each_retry(self):
+    def test_exhausted_retry_leaves_doubled_backoff_for_the_next_run(self):
         h = Harness(self, rate_limit=[self.limit(times=3)])
         h.env.update(PR_AUDIT_BACKOFF_BASE="0.2", PR_AUDIT_BACKOFF_CAP="10", PR_AUDIT_RETRY_BUDGET="5")
+        stopped = h.post(record([finding()]))
+        self.assertEqual(stopped.returncode, 1, stopped.stderr)
+        self.assertEqual(len(h.writes()), 2)
+        # The next run inherits the doubled cooldown, then uses its own configured base.
+        h.env["PR_AUDIT_BACKOFF_BASE"] = "0.8"
         res = h.post(record([finding()]))
         self.assertEqual(res.returncode, 0, res.stderr)
         attempts = h.posted("thread")
@@ -1078,13 +1241,18 @@ class RateLimitTests(unittest.TestCase):
         self.assertGreaterEqual(first, 0.2)
         self.assertGreaterEqual(second, 0.4)
         self.assertGreaterEqual(third, 0.8)
-        # A growth factor of 3 would wait 0.6 s and 1.8 s.
+        # The shared cooldown is 0.4 s and the fresh retry waits 0.8 s.
         self.assertLess(second, 0.58)
         self.assertLess(third, 1.5)
 
     def test_backoff_is_capped_by_backoff_cap(self):
         h = Harness(self, rate_limit=[self.limit(times=3)])
         h.env.update(PR_AUDIT_BACKOFF_BASE="0.15", PR_AUDIT_BACKOFF_CAP="0.25", PR_AUDIT_RETRY_BUDGET="1")
+        stopped = h.post(record([finding()]))
+        self.assertEqual(stopped.returncode, 1, stopped.stderr)
+        self.assertEqual(len(h.writes()), 2)
+        # The cap applies to both the shared cooldown and the next run's first retry.
+        h.env["PR_AUDIT_BACKOFF_BASE"] = "0.6"
         res = h.post(record([finding()]))
         self.assertEqual(res.returncode, 0, res.stderr)
         attempts = h.posted("thread")
@@ -1391,7 +1559,7 @@ class RecordTests(unittest.TestCase):
         h = Harness(self, pr_author="someone-else")
         res, prior = self.run_record(h, {"findings": [finding(claude_verdict="confirm")]}, adversary="codex")
         self.assertEqual(res.returncode, 0, res.stderr)
-        post = h.run("post", "--record", prior, "--pr", 7)
+        post = h.run("post", "--style", "threads", "--record", prior, "--pr", 7)
         self.assertEqual(post.returncode, 0, post.stderr)
         self.assertIn("pr-audit: trust=other (author-differs)", post.stdout)
         rechecks = h.write({"adversary": "codex", "rechecks": [
@@ -1400,7 +1568,7 @@ class RecordTests(unittest.TestCase):
         res = h.run("recheck", "--prior", prior, "--round", 2, "--head-sha", SHA2,
                     "--rechecks", rechecks, "--out", out)
         self.assertEqual(res.returncode, 0, res.stderr)
-        post = h.run("post", "--record", out, "--pr", 7)
+        post = h.run("post", "--style", "threads", "--record", out, "--pr", 7)
         self.assertEqual(post.returncode, 0, post.stderr)
         self.assertIn("pr-audit: trust=other (author-differs)", post.stdout)
         self.assertEqual(len(h.posted("thread")), 1)
@@ -1503,7 +1671,7 @@ class RecordTests(unittest.TestCase):
         # file-level thread. G-001 has no path, so it appears in the summary only.
         h = Harness(self)
         _, out = self.build(h)
-        res = h.run("post", "--pr", "7", "--repo", "octo/demo", "--record", out)
+        res = h.run("post", "--style", "threads", "--pr", "7", "--repo", "octo/demo", "--record", out)
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(len(h.posted("thread")), 2)
         self.assertEqual(len(h.posted("review")), 1)

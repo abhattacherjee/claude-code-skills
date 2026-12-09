@@ -4,6 +4,12 @@ All notable changes to the **deep** skill (was `deep-review`) are documented her
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-09
+
+### Changed
+
+- The audit trail is one PR comment per round, plus inline threads at the end only for findings still open (#341). `references/audit-trail.md` says why (GitHub's per-account secondary rate limit) and states the budget. The Final report step runs `open-threads`.
+
 ## [1.8.0] - 2026-12-03
 
 ### Added

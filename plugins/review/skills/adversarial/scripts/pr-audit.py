@@ -2,7 +2,8 @@
 """pr-audit.py — save one review round's model exchange on a PR as an audit trail.
 
 Usage:
-  pr-audit.py post   --pr N --record ROUND.json [--repo OWNER/NAME] [--fallback-out FILE]
+  pr-audit.py post   --pr N --record ROUND.json [--style summary|threads] [--repo OWNER/NAME] [--fallback-out FILE]
+  pr-audit.py open-threads --pr N --record R1.json [--record R2.json ...] [--repo OWNER/NAME] [--max N]
   pr-audit.py local  --record ROUND.json --out FILE
   pr-audit.py record --report-json REPORT.json --run-id ID --skill SKILL --phase PHASE
                      --round K --adversary ADV --head-sha SHA [--prev-head-sha SHA]
@@ -11,8 +12,18 @@ Usage:
                       [--adversary codex|gemini]
                       --head-sha SHA [--phase PHASE] [--gemini-sweep] --out ROUND.json
 
-Each postable finding with a path gets one thread. It is inline when GitHub accepts the
-line, file-level when GitHub rejects the line (HTTP 422) or there is no line,
+By default, `post --style summary` uses one COMMENT review per round for the
+finding table, public rationales and events. An earlier round's listed marker
+identifies rationales already posted in full. A rerun skips an identical
+review or edits the same review in place.
+
+`open-threads` reads one run's records in round order and opens threads for
+findings still open at the end. It applies the same posting trust and pacing as
+`post`, uses the last round's head, and caps the list at --max (default 10),
+with the most severe findings first. A rerun skips threads already on the PR.
+
+With `--style threads`, each postable finding with a path gets one thread. It
+is inline when GitHub accepts the line, file-level when GitHub rejects it (HTTP 422) or there is no line,
 and none when GitHub rejects both. Findings with no thread appear only in the
 summary. Each later event is a reply in the finding's thread. Each round gets
 one COMMENT review with a summary table; a long table is split over several
@@ -21,11 +32,12 @@ A rerun updates its own summary in place.
 
 `post` spaces writes by PR_AUDIT_WRITE_GAP seconds (default 1, 0 disables the
 gap). Processes share pacing and rate-limit deadlines through PR_AUDIT_STATE_DIR
-(default ~/.cache/pr-audit). A rate-limited write gets up to PR_AUDIT_RETRIES
-retries (4), using GitHub's wait time or exponential back-off starting at
-PR_AUDIT_BACKOFF_BASE seconds (60). PR_AUDIT_BACKOFF_CAP (600 seconds) caps
+(default ~/.cache/pr-audit). PR_AUDIT_RETRIES permits one spaced retry per run
+(default 1, 0 disables it). The next rate limit stops writes and is reported.
+GitHub's wait time takes precedence over back-off starting at
+PR_AUDIT_BACKOFF_BASE seconds (300). PR_AUDIT_BACKOFF_CAP (600 seconds) caps
 each computed back-off; a wait GitHub names (Retry-After or x-ratelimit-reset)
-is used in full. PR_AUDIT_RETRY_BUDGET (300 seconds) limits their sum per run.
+is used in full. PR_AUDIT_RETRY_BUDGET (360 seconds) limits total rate-limit waits per run.
 PR_AUDIT_RUN_LIMIT (540 seconds, 0 for no limit) stops a run from starting or
 waiting for a write that would pass it, so `post` reports before the Bash tool's
 600 s cap. After any of these limits is reached, rerun later to post missing items.
@@ -35,8 +47,8 @@ finding the adversary re-checked gets one recheck event by the adversary, and
 its new findings are added unconfirmed. An earlier finding the adversary did
 not re-check is carried over unchanged with no events (its thread stays open),
 and stderr reports `unchecked=<N> (<ids>)`; the exit is still 0, since the
-record is valid, so the caller must read that count. A "resolved" re-check by the adversary
-closes the thread when the record is posted if it has a nonblank reason. A "resolved"
+record is valid, so the caller must read that count. With `--style threads`, a "resolved"
+re-check by the adversary closes the thread if it has a nonblank reason. A "resolved"
 re-check with an empty reason closes nothing and counts as unchecked. Stderr also
 reports `no_reason=<N> (<ids>)`, the resolved re-checks with no reason.
 By default `recheck` is Codex-only: only
@@ -63,8 +75,8 @@ If a `local` or `post` output is a symlink or non-regular file, the command
 tries to save the trail under the same basename next to --record and exits 1.
 
 Exit codes:
-  0  everything was posted (or `local`/`record`/`recheck` succeeded)
-  1  the trail is incomplete: some posts failed, `post` could not reach the PR,
+  0  the command succeeded
+  1  the trail is incomplete: some posts failed, the command could not reach the PR,
      or the requested local path was refused
   2  usage error (including a bad PR_AUDIT_* setting), invalid record, or invalid report, or `record`/`recheck` could
      not write --out
@@ -79,6 +91,7 @@ import re
 import subprocess
 import sys
 import time
+from collections import Counter
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
@@ -226,7 +239,7 @@ def load_record(path):
         with open(path, encoding="utf-8") as fh:
             rec = json.load(fh)
         ar.validate(rec)
-    except (OSError, json.JSONDecodeError, ar.RecordError) as exc:
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
         print(f"pr-audit: invalid record {path}: {exc}", file=sys.stderr)
         sys.exit(2)
     return rec
@@ -361,10 +374,12 @@ def pacing_number(name, default):
 class WritePacer:
     def __init__(self):
         self.gap = pacing_number("WRITE_GAP", 1.0)
-        self.retries = pacing_number("RETRIES", 4)
-        self.base = pacing_number("BACKOFF_BASE", 60.0)
+        self.retries = pacing_number("RETRIES", 1)
+        if self.retries > 1:
+            raise ValueError("PR_AUDIT_RETRIES must be 0 or 1")
+        self.base = pacing_number("BACKOFF_BASE", 300.0)
         self.cap = pacing_number("BACKOFF_CAP", 600.0)
-        self.budget = pacing_number("RETRY_BUDGET", 300.0)
+        self.budget = pacing_number("RETRY_BUDGET", 360.0)
         self.run_limit = pacing_number("RUN_LIMIT", 540.0)
         self.started = time.monotonic()
         directory = os.environ.get("PR_AUDIT_STATE_DIR", "~/.cache/pr-audit")
@@ -477,7 +492,7 @@ class WritePacer:
     def write(self, args, payload=None):
         backoff = min(self.base, self.cap)
         last_error = None
-        for attempt in range(self.retries + 1):
+        while True:
             with self._write_turn(last_error):
                 wait = None
                 try:
@@ -486,9 +501,10 @@ class WritePacer:
                     if not exc.rate_limited:
                         raise
                     wait = exc.retry_after if exc.retry_after is not None else backoff
-                    if attempt == self.retries or wait > self.budget:
+                    if self.retries == 0 or wait > self.budget:
                         self.blocked = True
                         raise
+                    self.retries -= 1
                     last_error = exc
                     backoff = min(self.cap, 2 * backoff)
                 finally:
@@ -528,7 +544,7 @@ mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isRe
 
 
 def json_lines(text):
-    return [json.loads(line) for line in text.splitlines() if line.strip()]
+    return [json_object(line) for line in text.splitlines() if line.strip()]
 
 
 def json_object(text):
@@ -634,11 +650,11 @@ def anchor_note(f, opener):
     return "file-level (no line)"
 
 
-def error_text(exc):
-    """GhError already carries gh's message; name the type for a bad response."""
+def gh_failure(exc):
+    """Keep rate-limit metadata and distinguish malformed gh output from rendering errors."""
     if isinstance(exc, GhError):
-        return str(exc)
-    return f"bad response from gh: {type(exc).__name__}: {exc}"
+        return exc
+    return GhError(f"bad response from gh: {type(exc).__name__}: {exc}")
 
 
 def post_trust(repo, pr):
@@ -658,33 +674,16 @@ def post_trust(repo, pr):
     return False
 
 
-def post_round(rec, args, pacer):
-    try:
-        repo = args.repo or gh(["repo", "view", "--json", "nameWithOwner",
-                                "-q", ".nameWithOwner"]).strip()
-        self_authored = post_trust(repo, args.pr)
-        hub = GitHub(repo, args.pr, pacer)
-        me = hub.login()
-        existing = hub.comments()
-        reviews = hub.reviews()
-    except POST_ERRORS as exc:
-        local_fallback_or_note(rec, f"could not read PR #{args.pr}: {exc}", args)
-        return 1
-
+def post_threads(hub, rec, self_authored, own_comments, counts, redacted, failures):
     posted_markers, openers = set(), {}
-    for c in existing:
-        if c.get("user") != me:
-            continue
+    for c in own_comments:
         m = ar.parse_marker(ar.trailing_line(c.get("body")))
         if m:
             posted_markers.add(m["marker"])
             if m["run"] == rec["run_id"] and m["index"] == 0:
                 openers.setdefault(m["finding"], c)
 
-    n_posted = n_skipped = n_resolved = n_updated = 0
-    failures, rows, no_thread, to_resolve = [], [], [], []
-    phase, redacted = ar.redact(rec["phase"])
-    rec = dict(rec, phase=phase)
+    rows, no_thread, to_resolve = [], [], []
     for finding in rec["findings"]:
         fid = finding["id"]
         f = ar.postable_finding(finding, self_authored)
@@ -704,13 +703,13 @@ def post_round(rec, args, pacer):
             redacted += red
             try:
                 opener, note = open_thread(hub, rec, f, body)
-                n_posted += opener is not None
+                counts["posted"] += opener is not None
             except POST_ERRORS as exc:
-                failures.append((fid, "open thread", exc))
+                failures.append((fid, "open thread", gh_failure(exc)))
                 note = "posting failed"
         else:
             if is_new:
-                n_skipped += 1
+                counts["skipped"] += 1
             note = anchor_note(f, opener)
 
         if opener is None:
@@ -720,15 +719,15 @@ def post_round(rec, args, pacer):
                 mark = ar.marker(rec["run_id"], fid, rec["round"], idx)
                 # A posted placeholder keeps its marker, even if a later run trusts this PR.
                 if mark in posted_markers:
-                    n_skipped += 1
+                    counts["skipped"] += 1
                     continue
                 body, red = ar.finalize(ar.event_content(rec, event), mark)
                 redacted += red
                 try:
                     hub.reply(opener["id"], body)
-                    n_posted += 1
+                    counts["posted"] += 1
                 except POST_ERRORS as exc:
-                    failures.append((fid, f"reply {rec['round']}.{idx}", exc))
+                    failures.append((fid, f"reply {rec['round']}.{idx}", gh_failure(exc)))
             if ar.should_resolve(f, rec):
                 to_resolve.append((fid, opener))
         rows.append({"id": fid, "severity": f["severity"], "origin": f["origin"],
@@ -738,7 +737,7 @@ def post_round(rec, args, pacer):
     # Resolve in a second pass, after every thread this round has been opened (and
     # every reply posted), so a thread opened later in this same loop is not missed
     # by a threads() snapshot taken before it existed.
-    if to_resolve and pacer.out_of_time():
+    if to_resolve and hub.pacer.out_of_time():
         # Out of time: every resolve would be refused anyway, so skip the thread lookup.
         for fid, _ in to_resolve:
             failures.append((fid, "resolve thread", GhError(RUN_LIMIT_MESSAGE, rate_limited=True)))
@@ -747,7 +746,7 @@ def post_round(rec, args, pacer):
             threads = hub.threads()
         except POST_ERRORS as exc:
             for fid, _ in to_resolve:
-                failures.append((fid, "resolve thread", exc))
+                failures.append((fid, "resolve thread", gh_failure(exc)))
         else:
             for fid, opener in to_resolve:
                 entry = threads.get(opener["id"])
@@ -759,40 +758,108 @@ def post_round(rec, args, pacer):
                     continue
                 try:
                     hub.resolve(thread_id)
-                    n_resolved += 1
+                    counts["resolved"] += 1
                 except POST_ERRORS as exc:
-                    failures.append((fid, "resolve thread", exc))
+                    failures.append((fid, "resolve thread", gh_failure(exc)))
 
     details, red = ar.no_thread_details(rec, no_thread)
     redacted += red
-    total_redacted = sum(redacted.values())
+    return ar.summary_bodies(rec, rows, sum(redacted.values()), len(failures), details)
+
+
+def build_round_summary(rec, self_authored, own_reviews, redacted):
+    run_id = str(rec["run_id"])
+    marker = re.compile(rf"<!-- audit:v1 run={re.escape(run_id)} summary round=(\d+) part=\d+ -->")
+    listed_before = set()
+    for review in own_reviews:
+        body = review.get("body")
+        match = marker.fullmatch(ar.trailing_line(body))
+        if match and int(match[1]) < rec["round"]:
+            listed = ar.parse_listed(body)
+            if listed and listed[0] == run_id:
+                listed_before.update(listed[1])
+
+    rows, findings = [], []
+    for f in rec["findings"]:
+        public = ar.postable_finding(f, self_authored)
+        is_new = f["id"] not in listed_before
+        findings.append(public if public is not None else f)
+        rows.append({"id": f["id"], "severity": f["severity"], "origin": f["origin"],
+                     "outcome": "withheld" if public is None else ar.outcome(public),
+                     "new": is_new, "thread": None, "note": None})
+        if public is not None:
+            # round_summary masks each field it renders. Count those same fields for its footer.
+            texts = [public["title"], public["category"]]
+            if is_new:
+                texts.append(public["rationale"])
+            texts.extend(event["text"] for event in public["events"])
+            for text in texts:
+                _, field_counts = ar.redact(text)
+                redacted.update(field_counts)
+    return ar.round_summary(dict(rec, findings=findings), rows, listed_before, sum(redacted.values()), 0)
+
+
+def post_round(rec, args, pacer):
+    try:
+        repo = args.repo or gh(["repo", "view", "--json", "nameWithOwner",
+                                "-q", ".nameWithOwner"]).strip()
+        self_authored = post_trust(repo, args.pr)
+        hub = GitHub(repo, args.pr, pacer)
+        me = hub.login()
+        if args.style == "threads":
+            own_comments = [c for c in hub.comments() if c.get("user") == me]
+        own_reviews = [r for r in hub.reviews() if r.get("user") == me]
+    except POST_ERRORS as exc:
+        local_fallback_or_note(rec, f"could not read PR #{args.pr}: {exc}", args)
+        return 1
+
+    counts, failures = Counter(), []
+    phase, redacted = ar.redact(rec["phase"])
+    rec = dict(rec, phase=phase)
+    if args.style == "threads":
+        bodies = post_threads(hub, rec, self_authored, own_comments, counts, redacted, failures)
+    else:
+        try:
+            body, cuts, _ = build_round_summary(rec, self_authored, own_reviews, redacted)
+        except ValueError as exc:
+            failures.append(("summary", "part 1", exc))
+            bodies = []
+        else:
+            bodies = [body]
+            if cuts:
+                print(f"pr-audit: cut to fit: {', '.join(sorted(cuts))}")
+
     # Our own earlier summary parts, by marker. A rerun rewrites a part in place
     # when its body changed (for example, a failure count that is now 0). If the
     # rerun needs fewer parts, the extra old parts are left as they are.
     own_summaries = {}
-    for r in reviews:
-        if r.get("user") == me:
-            own_summaries.setdefault(ar.trailing_line(r.get("body")), r)
-    for i, body in enumerate(ar.summary_bodies(rec, rows, total_redacted, len(failures), details), 1):
+    for r in own_reviews:
+        own_summaries.setdefault(ar.trailing_line(r.get("body")), r)
+    for i, body in enumerate(bodies, 1):
         old = own_summaries.get(ar.summary_marker(rec["run_id"], rec["round"], i))
         try:
             if old is None:
                 hub.review(rec["head_sha"], body)
-                n_posted += 1
+                counts["posted"] += 1
             elif (old.get("body") or "").strip() == body.strip():
-                n_skipped += 1
+                counts["skipped"] += 1
             else:
                 hub.update_review(old["id"], body)
-                n_updated += 1
+                counts["updated"] += 1
         except POST_ERRORS as exc:
-            failures.append(("summary", f"part {i}", exc))
+            failures.append(("summary", f"part {i}", gh_failure(exc)))
 
-    print(f"pr-audit: PR #{args.pr}: posted {n_posted}, updated {n_updated}, "
-          f"skipped {n_skipped} already on the PR, "
-          f"resolved {n_resolved}, failed {len(failures)}, redacted {total_redacted}")
+    style_note = ", style summary" if args.style == "summary" else ""
+    print(f"pr-audit: PR #{args.pr}: posted {counts['posted']}, updated {counts['updated']}, "
+          f"skipped {counts['skipped']} already on the PR, "
+          f"resolved {counts['resolved']}, failed {len(failures)}, redacted {sum(redacted.values())}{style_note}")
+    return report_post_failures(failures)
+
+
+def report_post_failures(failures):
     rate_limited = out_of_time = 0
     for fid, what, exc in failures:
-        print(f"pr-audit: FAILED {fid} {what}: {error_text(exc)}", file=sys.stderr)
+        print(f"pr-audit: FAILED {fid} {what}: {exc}", file=sys.stderr)
         if isinstance(exc, GhError) and exc.rate_limited:
             if str(exc) == RUN_LIMIT_MESSAGE:
                 out_of_time += 1
@@ -806,6 +873,107 @@ def post_round(rec, args, pacer):
               "the run reached PR_AUDIT_RUN_LIMIT; rerun the same command and it posts only what is "
               "missing", file=sys.stderr)
     return 1 if failures else 0
+
+
+def findings_still_open(records):
+    """Yield the latest copy of each finding left open by the ordered records."""
+    latest, is_open = {}, {}
+    for rec in records:
+        for f in rec["findings"]:
+            fid = f["id"]
+            latest[fid] = f
+            is_open.setdefault(fid, True)
+            if f["status"] == "rejected":
+                is_open[fid] = False
+            for event in f["events"]:
+                if event["kind"] == "resolution":
+                    is_open[fid] = event["resolution"] != "fixed"
+                elif event["kind"] == "recheck":
+                    if event["result"] != "resolved":
+                        is_open[fid] = True
+                    # Rejection was applied at the start of the record. Check
+                    # whether this recheck can close the finding on its own.
+                    elif ar.should_resolve(dict(f, status="survivor", events=[event]), rec):
+                        is_open[fid] = False
+    return (f for fid, f in latest.items() if is_open[fid])
+
+
+def cmd_open_threads(args):
+    if args.max < 0:
+        print("pr-audit: --max must be a non-negative integer", file=sys.stderr)
+        return 2
+    records = [load_record(path) for path in args.record]
+    run_id = records[0]["run_id"]
+    if any(rec["run_id"] != run_id for rec in records):
+        print("pr-audit: records come from different runs", file=sys.stderr)
+        return 2
+    rounds = {rec["round"] for rec in records}
+    if len(rounds) != len(records):
+        print("pr-audit: records contain duplicate rounds", file=sys.stderr)
+        return 2
+    records.sort(key=lambda rec: rec["round"])
+    rec = records[-1]
+    last_round = rec["round"]
+
+    try:
+        pacer = WritePacer()
+    except ValueError as exc:
+        print(f"pr-audit: {exc}", file=sys.stderr)
+        return 2
+    ready, reason = gh_ready()
+    if not ready:
+        print(f"pr-audit: {reason}", file=sys.stderr)
+        return 1
+    try:
+        repo = args.repo or gh(["repo", "view", "--json", "nameWithOwner",
+                                "-q", ".nameWithOwner"]).strip()
+        self_authored = post_trust(repo, args.pr)
+        hub = GitHub(repo, args.pr, pacer)
+        me = hub.login()
+        openers = set()
+        for comment in hub.comments():
+            if comment.get("user") == me:
+                mark = ar.parse_marker(ar.trailing_line(comment.get("body")))
+                if mark and mark["run"] == str(run_id) and mark["index"] == 0:
+                    openers.add(mark["finding"])
+    except POST_ERRORS as exc:
+        print(f"pr-audit: could not read PR #{args.pr}: {exc}", file=sys.stderr)
+        return 1
+
+    findings = []
+    for f in findings_still_open(records):
+        public = ar.postable_finding(f, self_authored)
+        if public is not None:
+            findings.append(public)
+    severity_order = {"critical": 0, "important": 1, "minor": 2}
+    findings.sort(key=lambda f: (severity_order[f["severity"]], f["id"]))
+    if len(findings) > args.max:
+        omitted = ", ".join(f["id"] for f in findings[args.max:])
+        print(f"pr-audit: not opened (over --max {args.max}): {omitted}")
+    print(f"pr-audit: open findings: {len(findings)}")
+
+    opened = skipped = 0
+    failures = []
+    for f in findings[:args.max]:
+        fid = f["id"]
+        if fid in openers:
+            skipped += 1
+            continue
+        content = ar.opener_content(rec, f) + (
+            f"\n\nState: open at the end of the run (round {last_round}, {ar.outcome(f)})")
+        body, _ = ar.finalize(content, ar.marker(run_id, fid, last_round, 0))
+        try:
+            opener, note = open_thread(hub, rec, f, body)
+        except POST_ERRORS as exc:
+            failures.append((fid, "open thread", gh_failure(exc)))
+        else:
+            if opener is None:
+                print(f"pr-audit: not opened {fid}: {note}")
+            else:
+                opened += 1
+    print(f"pr-audit: PR #{args.pr}: opened {opened}, skipped {skipped} already on the PR, "
+          f"failed {len(failures)}")
+    return report_post_failures(failures)
 
 
 def _as_line(value):
@@ -1091,8 +1259,15 @@ def build_parser():
     post = sub.add_parser("post")
     post.add_argument("--pr", type=int, required=True)
     post.add_argument("--record", required=True)
+    post.add_argument("--style", choices=("summary", "threads"), default="summary",
+                      help="post one review per round (default) or one thread per finding")
     post.add_argument("--repo")
     post.add_argument("--fallback-out")
+    threads = sub.add_parser("open-threads", help="open threads for findings still open at the end of a run")
+    threads.add_argument("--pr", type=int, required=True)
+    threads.add_argument("--record", action="append", required=True)
+    threads.add_argument("--repo")
+    threads.add_argument("--max", type=int, default=10)
     local = sub.add_parser("local")
     local.add_argument("--record", required=True)
     local.add_argument("--out", required=True)
@@ -1118,6 +1293,8 @@ def main(argv=None):
         return cmd_record(args)
     if args.cmd == "post":
         return cmd_post(args)
+    if args.cmd == "open-threads":
+        return cmd_open_threads(args)
     if args.cmd == "recheck":
         return cmd_recheck(args)
     return cmd_local(args)

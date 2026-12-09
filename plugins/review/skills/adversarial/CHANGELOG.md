@@ -4,6 +4,17 @@ All notable changes to the **adversarial** skill (was `adversarial-review`) are 
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-09
+
+### Changed
+
+- `pr-audit.py post` posts one summary review per round by default and edits it in place on a rerun (#341). `--style threads` keeps the old trail for one release.
+- Rate limits get one spaced retry per run: `PR_AUDIT_RETRIES` defaults to 1 and a value above 1 is an error (exit 2), `PR_AUDIT_BACKOFF_BASE` is 300 and `PR_AUDIT_RETRY_BUDGET` is 360.
+
+### Added
+
+- `pr-audit.py open-threads` opens inline threads at the end of a run only for findings still open, at most `--max` (default 10).
+
 ## [1.9.0] - 2026-12-03
 
 ### Added

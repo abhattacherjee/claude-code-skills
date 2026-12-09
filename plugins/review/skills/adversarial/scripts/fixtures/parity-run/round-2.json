@@ -1,0 +1,221 @@
+{
+ "schema": "audit-round/v1",
+ "run_id": "dr-20261209-093519-65726",
+ "skill": "deep",
+ "phase": "phase2-r2",
+ "round": 2,
+ "adversary": "gemini",
+ "head_sha": "81ebfd6ff2b7c1719bafc924270139d61ae5d69f",
+ "prev_head_sha": "81ebfd6ff2b7c1719bafc924270139d61ae5d69f",
+ "findings": [
+  {
+   "id": "C-001",
+   "origin": "claude",
+   "path": "plugins/github-board/skills/plan-week/scripts/weekly-focus.py",
+   "line": 1324,
+   "severity": "important",
+   "category": "silent-failure",
+   "title": "sync Week step catches only BoardSetupError/GhError, so other failures lose the report",
+   "rationale": "Lines 1320-1328 wrap ensure_week_field/week_due/stamp_weeks and catch only (BoardSetupError, GhError). week_field (419-444) indexes body['data']['user']['projectV2']['fields']['nodes'], field['dataType'], config['duration'] and it['startDate'] directly, so a null project or odd payload raises KeyError/TypeError. gh() also does not convert subprocess.TimeoutExpired (205-206) and json.loads can raise ValueError. None of these are caught here, so they escape sync() before the report is printed (1340-1377) and before _finish_sync. This breaks the stated intent that a Week error still prints the report and then exits 1: all the earlier work in the run (added, drained and so on) goes unreported. TimeoutExpired is not caught by the top-level handler either (SubprocessError is, so it exits 1 with no report).\nFix: Catch (BoardSetupError, GhError, subprocess.SubprocessError, OSError, ValueError, KeyError, TypeError) in the Week step, or wrap the Week payload checks in week_field so they raise BoardSetupError.",
+   "status": "unconfirmed",
+   "events": [
+    {
+     "by": "gemini",
+     "kind": "verdict",
+     "verdict": "refute",
+     "text": "Catches domain-specific exceptions (BoardSetupError, GhError) as explicitly planned in the design specification. Speculating about unhandled KeyError/TypeError from GraphQL payloads or subprocess timeouts is ungrounded speculation about runtime failures."
+    }
+   ]
+  },
+  {
+   "id": "C-002",
+   "origin": "claude",
+   "path": "plugins/github-board/skills/plan-week/scripts/weekly-focus.py",
+   "line": 472,
+   "severity": "minor",
+   "category": "bug",
+   "title": "Unbounded iteration count for an old --since, and an empty create for a far-future --since",
+   "rationale": "ensure_week_field loops range(0,(end-start).days+1,7) with no cap. `backfill-week --since 2010-01-01` or `ensure-week-field --since` with an old date builds hundreds of iterations (about 800 or more) in one mutation string, and one updateProjectV2Field call resends them all; the request may be rejected or become huge, and it permanently adds them to the board. Separately, with no existing field and since beyond this_week+8 weeks (line 467 only handles field is not None), weeks is empty and createProjectV2Field is sent with iterations:[], which the API will likely reject or create an unusable field.\nFix: Reject --since earlier than a sane bound (for example more than 2 years back) or in the future with exit 2, and guard the empty-weeks create.",
+   "status": "unconfirmed",
+   "events": [
+    {
+     "by": "gemini",
+     "kind": "verdict",
+     "verdict": "refute",
+     "text": "Rests on speculation regarding API behavior for extreme or future dates and requests arbitrary boundary validations not defined in requirements."
+    }
+   ]
+  },
+  {
+   "id": "C-003",
+   "origin": "claude",
+   "path": "plugins/github-board/skills/plan-week/scripts/weekly-focus.py",
+   "line": 1321,
+   "severity": "minor",
+   "category": "bug",
+   "title": "Week field mutation in sync is not covered by the budget cap",
+   "rationale": "stamp_weeks is capped by _within_write_budget, but ensure_week_field (1321) can send a create/update mutation plus two reads after the drain has spent budget, with no remaining-MIN_BUDGET check. Only the preflight check at sync start protects it. Cost is small but it contradicts 'stamps capped by budget' only for stamps, and a failure turns into a Week error exit 1 rather than a skip.\nFix: Call _read_budget before the Week step and skip it with a warning when remaining is under MIN_BUDGET.",
+   "status": "unconfirmed",
+   "events": [
+    {
+     "by": "gemini",
+     "kind": "verdict",
+     "verdict": "refute",
+     "text": "The budget cap was explicitly designed and scoped for per-item card updates (stamps and drain), not for the one-off schema ensure_week_field call. This is a design preference and severity inflation."
+    }
+   ]
+  },
+  {
+   "id": "C-004",
+   "origin": "claude",
+   "path": "plugins/github-board/skills/plan-week/scripts/weekly-focus.py",
+   "line": 1572,
+   "severity": "important",
+   "category": "maintainability",
+   "title": "--dry-run is stripped from args for every command, so commands that ignore it now run for real",
+   "rationale": "main() now drops --dry-run from args for all commands, but only ensure-week-field and backfill-week read it (lines 1601, 1603). Before, `set FOCUS repo#N --dry-run` failed the KEY_RE check; now the flag disappears and the write happens. `sync --dry-run` also silently writes. The docstring and READMEs list --dry-run only for the two new commands, and --json / --no-cache are documented per command, so a user can reasonably expect a flag that parses to be honoured.\nFix: Strip --dry-run only when cmd is ensure-week-field or backfill-week; for other commands leave it in args so it fails as an unknown argument (exit 2).",
+   "status": "unconfirmed",
+   "events": [
+    {
+     "by": "gemini",
+     "kind": "verdict",
+     "verdict": "refute",
+     "text": "Stripping recognized CLI flags globally in main() matches the established pattern in the script for --json and --no-cache. The complaint about user expectations is speculative and stylistic."
+    }
+   ]
+  },
+  {
+   "id": "C-005",
+   "origin": "claude",
+   "path": "plugins/github-board/skills/plan-week/scripts/weekly-focus.py",
+   "line": 1544,
+   "severity": "minor",
+   "category": "comment",
+   "title": "week_skipped is a count in sync JSON but a list in backfill-week JSON, and neither the docstring nor SKILL.md/README says so",
+   "rationale": "sync --json emits \"week_skipped\": len(week_skipped) (line 1348) while backfill-week --json emits \"skipped\": skipped, a list of keys (line 1546), and the human output of both prints a count. README.md says cards are 'counted in week_skipped' but the module docstring and SKILL.md step 1 never list week_skipped or the backfill-week JSON keys (due, stamped, left, skipped, since, action), unlike the existing drained/drain_left keys that SKILL.md documents.\nFix: Add one line in the docstring and README naming the JSON keys for both commands and noting the count vs list difference, or return a list in both.",
+   "status": "unconfirmed",
+   "events": [
+    {
+     "by": "gemini",
+     "kind": "verdict",
+     "verdict": "refute",
+     "text": "Differences in JSON reporting granularity between commands and minor documentation phrasing details are stylistic preferences rather than correctness defects."
+    }
+   ]
+  },
+  {
+   "id": "C-006",
+   "origin": "claude",
+   "path": "plugins/github-board/tests/test_weekly_focus_week.py",
+   "line": 336,
+   "severity": "important",
+   "category": "test-gap",
+   "title": "Acceptance 'sync stamps Sunday 23:30 / Monday 00:10 by local date' is tested only through backfill-week",
+   "rationale": "The los_angeles TZ fixture (line 253) is used only by backfill tests (276, 288, 310). Every sync test (336-407) uses noon-UTC closedAt values, which fall on the same date in any timezone. sync reaches week_due through its own path (weekly-focus.py sync: ensure_week_field -> week_due(have, field) -> stamp_weeks), with closed_at carried via closed_since / the backfilled-card setdefault('content').update(...) line. A regression there would pass every test: a UTC-date comparison, a dropped closed_at on backfilled cards, or the content dict losing closed_at.\nFix: Add a sync test under los_angeles with items app#1 closedAt 2026-10-04T06:30:00Z (Sat 23:30 PDT, Oct 3) and app#2 2026-10-04T07:10:00Z (Mon 00:10 PDT, wait: use 2026-10-05T06:30Z / 2026-10-05T07:10Z, Sun 23:30 / Mon 00:10 PDT) and assert board.weeks stamps w1005-boundary correctly (w1005 for the second, w0928 for the first). Add a second one where a backfilled closed issue (closed={...closed_at}) lands on the same boundary.",
+   "status": "unconfirmed",
+   "events": [
+    {
+     "by": "gemini",
+     "kind": "verdict",
+     "verdict": "refute",
+     "text": "Identifies a test coverage gap and requests additional test cases rather than demonstrating an existing test that cannot fail."
+    }
+   ]
+  },
+  {
+   "id": "C-007",
+   "origin": "claude",
+   "path": "plugins/github-board/tests/test_weekly_focus_week.py",
+   "line": 336,
+   "severity": "important",
+   "category": "test-gap",
+   "title": "'Reclosed card is restamped' is not tested through sync",
+   "rationale": "No sync test starts with a CLOSED card whose week is a stale iteration id. All sync _card calls use week=None (_card default). Restamping is only asserted in test_backfill_filters_from_monday_and_repairs_stale_stamps (line 288, app#2). A sync-side regression would pass: week_due skipping cards that already have any week, or sync seeding have[key]['week'] from the wrong value. The README (skills/plan-week/README.md 'restamps a card that was reopened and closed again') makes this claim about sync.\nFix: Add a sync test with _card('i1','2026-10-08T12:00:00Z', week='w0921') and assert board.weeks == [('PID','i1','W','w1005')] and report['week_stamped']==['app#1']; also a card already stamped correctly (week='w0928') must produce no set_iteration call.",
+   "status": "unconfirmed",
+   "events": [
+    {
+     "by": "gemini",
+     "kind": "verdict",
+     "verdict": "refute",
+     "text": "Requests an additional test scenario for sync rather than pointing out an existing test assertion that cannot fail."
+    }
+   ]
+  },
+  {
+   "id": "C-008",
+   "origin": "claude",
+   "path": "plugins/github-board/tests/test_weekly_focus.py",
+   "line": 483,
+   "severity": "minor",
+   "category": "test-gap",
+   "title": "Board fixture stubs ensure_week_field with a lambda that accepts anything, so sync's call arguments are almost unchecked",
+   "rationale": "The lambda (num, pid, since, today=None, dry_run=False) returns a fixed 4-week field (Sep 21..Oct 12) for every sync test. Only test_sync_reports_week_setup_failure (line 366) asserts 'since'; num and pid are never checked, and the real ensure_week_field is never run from sync against the fake gh. Swapping num/pid or passing the wrong 'since' in the success path would pass all sync tests. The fixed field also means 'sync creates/extends the field and keeps weeks from last Monday to 8 weeks ahead' (README) is not exercised end-to-end.\nFix: Make the stub record its call (self.week_calls.append((num, pid, since))) and assert == [(36, 'PID', date(2026,9,21))] in a success-path sync test; or add one sync test that leaves the real ensure_week_field in place and drives it with WeekAPI.",
+   "status": "unconfirmed",
+   "events": [
+    {
+     "by": "gemini",
+     "kind": "verdict",
+     "verdict": "refute",
+     "text": "Critiques a test fixture stub in unit tests and requests broader assertion coverage, which is a wish for more coverage rather than a defective test."
+    }
+   ]
+  },
+  {
+   "id": "C-009",
+   "origin": "claude",
+   "path": "plugins/github-board/tests/test_weekly_focus_week.py",
+   "line": 288,
+   "severity": "minor",
+   "category": "test-gap",
+   "title": "--since filter is never checked against a UTC-vs-local boundary",
+   "rationale": "In test_backfill_filters_from_monday_and_repairs_stale_stamps the excluded card app#3 is 2026-11-29T12:00Z, which is Nov 29 in both UTC and LA, and the included ones are noon UTC. A week_due that filtered on the UTC date (instead of local_date) would still pass. The local-midnight check (line 276) only exercises iteration_for, not the 'day < since' filter.\nFix: Add a card closed 2026-11-30T05:00:00Z (Nov 29 21:00 PST) with --since 2026-11-30: it must land in 'skipped'/not due (excluded). Also one at 2026-11-30T08:30Z (Nov 30 00:30 PST) must be due.",
+   "status": "unconfirmed",
+   "events": [
+    {
+     "by": "gemini",
+     "kind": "verdict",
+     "verdict": "refute",
+     "text": "Requests additional boundary test fixtures rather than identifying an existing test that cannot fail."
+    }
+   ]
+  },
+  {
+   "id": "C-010",
+   "origin": "claude",
+   "path": "plugins/github-board/tests/test_weekly_focus_week.py",
+   "line": 132,
+   "severity": "minor",
+   "category": "test-gap",
+   "title": "Untested guard branches in ensure_week_field/week_field",
+   "rationale": "(a) 'field missing after writing it' (weekly-focus.py refreshed is None branch) is never reached: no test makes api.after lack the Week field after a create or extend. (b) week_field's 'invalid Week start' branch (unparsable startDate) is not in test_invalid_week_field_requires_board_repair's parametrize list (163); only a Tuesday date is. (c) backfill-week with a partial budget (stamp_weeks left > 0, 'left' in JSON) is untested; only the exit-3 preflight is (329). Sync's cap is tested (350) so the shared helper is covered, but backfill's reporting of 'left' is not.\nFix: (a) api.after = fields without Week, call ensure_week_field on a missing field, expect BoardSetupError match 'missing after writing'. (b) Add invalid='unparsable' setting config['iterations'][0]['startDate']='soon' and expect BoardSetupError. (c) backfill with rate_limit returning MIN_BUDGET+1 and 3 due cards: expect stamped 1, left 2.",
+   "status": "unconfirmed",
+   "events": [
+    {
+     "by": "gemini",
+     "kind": "verdict",
+     "verdict": "refute",
+     "text": "Explicitly reports untested guard branches; a wish for increased branch coverage is not a correctness defect."
+    }
+   ]
+  },
+  {
+   "id": "C-011",
+   "origin": "claude",
+   "path": "plugins/github-board/tests/test_weekly_focus_week.py",
+   "line": 112,
+   "severity": "minor",
+   "category": "test-gap",
+   "title": "Id-resend test: positive control is fine, but the fake never ties the post-mutation read to what was sent",
+   "rationale": "WeekAPI.__call__ (line 63-67) sets self.fields = self.after, a value each test hand-builds, whatever the mutation contained. So the read-back guard and the 'old ids lost' tests exercise only the read side; the send side (every id resent, completed iterations included) is guarded only by the _inputs equality assertions at 105, 129 and 159-160. Those do catch a dropped completed iteration or dropped id in the extend tests (existing is built from iterations + completedIterations, and dict equality includes id). Gap: test_existing_empty_field (199) and the create test never send ids, so no test covers a mutation sent from a field whose existing list is empty but whose server list is non-empty (stale read). Also _inputs rewrites keys with a regex over the whole array, so a title containing ', id:' would be silently rewritten (the quoted-title case at line 115 does not cover it).\nFix: Optional hardening: have the fake derive self.fields from the parsed mutation inputs (assign new ids only to inputs without id) so a dropped id shows up as a changed id on read-back; add a title like 'a, id: b' to the preserved-title case.",
+   "status": "unconfirmed",
+   "events": [
+    {
+     "by": "gemini",
+     "kind": "verdict",
+     "verdict": "refute",
+     "text": "Proposes optional hardening and test mock redesign rather than identifying an assertion in the existing tests that cannot fail."
+    }
+   ]
+  }
+ ]
+}

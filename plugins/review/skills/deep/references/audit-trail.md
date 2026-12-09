@@ -2,13 +2,22 @@
 
 Every round of Phase 1 and Phase 2 is saved on the PR (or, with no PR, in the local report file) by
 the `adversarial` skill's `scripts/pr-audit.py`. You write one JSON record per round; the
-script posts it. Never post comments by hand.
+script posts it as one summary comment. Never post comments by hand.
 
 ## Contents
 
+- Why one comment per round
 - Setup (Phase 0)
 - After each round
 - What goes in each record
+
+## Why one comment per round
+
+GitHub's secondary rate limit on content creation is per account, not per session. A thread per finding plus a reply per verdict, fix and re-check made 50 to 115 writes per PR. With several reviews running at once, the account hit HTTP 403 "submitted too quickly", and every comment, issue and PR create from every session on it failed for 20 to 50 minutes (#341).
+
+**Comment budget.** Each round posts **one** PR comment: a COMMENT review with the findings table and each finding's text, verdicts, fixes and re-checks. A rerun of the same round edits that review in place and posts nothing new. At the end of the run, `open-threads` opens at most 10 inline threads, and only for findings still open. A 9-round run is at most 9 reviews plus 10 threads, where it used to be about 190 writes.
+
+In this file and in SKILL.md, a finding's "thread" means its entry in the round summaries. It stays "open" until a re-check resolves it, a fix closes it, or it is refuted. Inline threads exist only for the findings `open-threads` opens. `post --style threads` keeps the old thread-per-finding trail for one release.
 
 ## Setup (Phase 0)
 
@@ -91,9 +100,9 @@ b=$(git branch --show-current | tr / -); [ -n "$b" ] || { echo "detached HEAD: p
    the same account every round.
 
    `post` waits at least 1 s between writes, and the gap holds across every `pr-audit.py` on the
-   machine, so parallel review runs on one account do not burst. On GitHub's secondary rate limit
-   it waits (`Retry-After`, else a back-off from 60 s) and retries; after 5 minutes of waiting in
-   one run it stops writing for that run. A round takes about one second per comment, so run
+   machine, so parallel review runs on one account do not burst. By default, a run retries once
+   after GitHub's requested wait or a 300 s back-off, and stops writing if it hits another rate
+   limit or the wait would exceed its 360 s budget. A round is one write, so run
    `post` in the foreground with the Bash tool's `timeout` set to 600000 ms. The default 120 s
    can kill it during a back-off. `post` also stops writing 540 s after it starts, so it reports
    before the Bash tool's 600 s cap; a rerun later posts only what is missing. The 1 s gap spaces
@@ -127,15 +136,32 @@ Write pacing settings (environment variables, read by `post`):
 | Variable | Default | Meaning |
 |---|---|---|
 | `PR_AUDIT_WRITE_GAP` | `1.0` | Minimum seconds between writes; `0` turns the gap off |
-| `PR_AUDIT_RETRIES` | `4` | Retries per write after a rate limit |
-| `PR_AUDIT_BACKOFF_BASE` | `60` | First back-off in seconds when GitHub sends no `Retry-After` |
+| `PR_AUDIT_RETRIES` | `1` | Rate-limit retries per run (0 or 1) |
+| `PR_AUDIT_BACKOFF_BASE` | `300` | First back-off in seconds when GitHub gives no wait time |
 | `PR_AUDIT_BACKOFF_CAP` | `600` | Longest computed back-off; a wait GitHub names (`Retry-After`) is used in full |
-| `PR_AUDIT_RETRY_BUDGET` | `300` | Total seconds one run may wait on rate limits; waiting on another run's shared cooldown counts too |
+| `PR_AUDIT_RETRY_BUDGET` | `360` | Total seconds one run may wait on rate limits; waiting on another run's shared cooldown counts too |
 | `PR_AUDIT_RUN_LIMIT` | `540` | Seconds after which one run starts no more writes and does not wait for one; `0` turns the limit off |
 | `PR_AUDIT_STATE_DIR` | `~/.cache/pr-audit` | Shared pacing state; a different dir opts out of sharing |
 
 The gap is shared per machine. Sessions on two machines posting as one account are not paced
 against each other.
+
+## Open threads at the end of the run
+
+In PR mode, unless `NO_POST` is true, run this once, after the last round is posted and before
+the final report. Pass every round record of the run:
+
+```bash
+python3 "<SCRIPTS_DIR>/pr-audit.py" open-threads --pr "<PR>" --record "<RUN_DIR>/round-1.json" --record "<RUN_DIR>/round-2.json"
+```
+
+List every `round-<K>.json` the run wrote, one `--record` each. The script orders them by round. A
+finding is open unless it was refuted, fixed, or resolved by a re-check from the round's adversary;
+a later `partly` or `missed` re-check, `pushback` or `deferred` opens it again. Findings withheld on a
+PR you did not write never get a thread. It opens the most severe 10 (`--max`) and prints
+`pr-audit: not opened (over --max 10): <ids>` for the rest; name those in the final report. A rerun
+opens only the threads still missing. Exit codes as for `post`, plus 2 when the records come from
+different runs or repeat a round.
 
 ## What goes in each record
 
@@ -146,7 +172,7 @@ against each other.
 | Phase 2 R2 | every judged finding; confirmed findings get `status: survivor`, refuted ones keep `status: unconfirmed` — a refute's final status is decided in R3, not here | `verdict` by the judging model |
 | Phase 2 R3 | every R2-refuted finding | For contested findings, record `counter` then `verdict`: `survivor` if the refuter backed down, `rejected` if the origin gave up. Every other R2-refuted finding gets `rejected`. |
 | Phase 2 fix | survivors | `resolution` with the Phase 2 commit `sha` |
-| Phase 2 re-check (Codex; Gemini in the tiered lane) | every finding from the last `phase2-fix` record, plus the re-checking model's new findings | Built by the `recheck` mode of `pr-audit.py`, never by hand: one `recheck` event by the re-checking model (`codex`, or `gemini` with `--adversary gemini`) on each re-checked finding; a finding the re-checking model did not re-check is carried over unchanged with no events (its thread stays open); new findings get `status: unconfirmed` and no events |
+| Phase 2 re-check (Codex; Gemini in the tiered lane) | every finding from the last `phase2-fix` record, plus the re-checking model's new findings | Built by the `recheck` mode of `pr-audit.py`, never by hand: one `recheck` event by the re-checking model (`codex`, or `gemini` with `--adversary gemini`) on each re-checked finding; a finding the re-checking model did not re-check is carried over unchanged with no events (it stays open); new findings get `status: unconfirmed` and no events |
 
 A `rejected` finding's thread is resolved at once. So a finding refuted in R2 keeps
 `status: unconfirmed` in the phase2-r2 record, even though its refute `verdict` is recorded there.
@@ -182,5 +208,4 @@ step itself. When Codex refused the re-check (`ADVERSARY_REFUSED:`) and Gemini s
 findings are added with `origin` `gemini` and `status` `unconfirmed` (a severity outside
 critical/important/minor is mapped as in `record`). In the legacy lane, with Gemini or Claude-only there is no re-check round, so fixed Phase 2 threads stay
 open. The tiered lane adds a Gemini re-check (the `recheck` mode of `pr-audit.py` with `--adversary gemini`): it closes
-resolved Gemini and Claude findings, never Codex's, so a Codex thread stays open. On repos that require conversation resolution before merge, resolve those threads by hand
-after checking the fix.
+resolved Gemini and Claude findings, never Codex's, so a Codex finding stays open. `open-threads` opens threads only for open findings, so a fixed finding gets none. Check Codex-only fixes yourself.

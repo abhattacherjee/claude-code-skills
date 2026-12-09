@@ -2458,8 +2458,8 @@ sink_run() {
 
 sink_run S_OUT S_EXIT '{}' --mode pr --pr 7 --branch feature/x --record "$SINK_RECORD"
 assert_exit_code "sink pr mode posts and exits 0" "0" "$S_EXIT"
-assert_contains "sink pr mode prints pr-audit counts" "pr-audit: PR #7: posted 3" "$S_OUT"
-assert_contains "sink pr mode posted a summary review" "/reviews" "$(cat "$SINK_LOG" 2>/dev/null)"
+assert_contains "sink pr mode prints pr-audit counts" "pr-audit: PR #7: posted 1, updated 0" "$S_OUT"
+assert_contains "sink pr mode posted a summary review" '"POST", "repos/octo/demo/pulls/7/reviews"' "$(cat "$SINK_LOG" 2>/dev/null)"
 assert_eq "sink pr mode adds the pattern to the repo .gitignore" "yes" \
   "$(grep -qxF '*.adversarial-review.md' "$SINK_REPO/.gitignore" 2>/dev/null && echo yes || echo no)"
 
@@ -2514,7 +2514,7 @@ assert_contains "sink says the round record was rejected" \
   "the round record was rejected, no audit trail was saved" "$S_OUT"
 
 # A bad gh response is a failed post (exit 1 from pr-audit), not a crash.
-sink_run S_OUT S_EXIT '{"garbage":["reply"]}' --mode pr --pr 7 --branch feature/x \
+sink_run S_OUT S_EXIT '{"garbage":["review"]}' --mode pr --pr 7 --branch feature/x \
   --record "$SINK_RECORD"
 assert_exit_code "sink pr mode with a bad gh response exits 4" "4" "$S_EXIT"
 assert_contains "sink says a bad gh response left the trail incomplete" "incomplete" "$S_OUT"
