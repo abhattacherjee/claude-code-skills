@@ -183,6 +183,23 @@ class DeepSplitTest(unittest.TestCase):
                 body = (DEEP / rel).read_text(encoding="utf-8")
                 self.assertIn(norm(phrase), norm(body))
 
+    def test_step_2_5_states_the_fix_discipline_itself(self):
+        body = norm(read_deep_step(5))
+        for phrase in ("fails first", "run the tests", "Opus"):
+            self.assertIn(phrase, body)
+        self.assertNotIn("Phase 1 step 3", body)
+
+    def test_tiered_path_never_defers_to_phase1_text(self):
+        names = ("tiered-lane.md",) + DEEP_STEPS
+        checked = 0
+        for name in names:
+            with self.subTest(reference=name):
+                body = norm(read_deep_ref(name))
+                checked += 1
+                if "phase1-legacy.md" not in body:
+                    self.assertNotIn("Phase 1 step", body)
+        self.assertGreaterEqual(checked, 8)
+
     def test_tiered_lane_reads_each_step_where_it_is_first_used(self):
         lane = read_deep_ref("tiered-lane.md")
         read_points = (
