@@ -200,6 +200,16 @@ class DeepSplitTest(unittest.TestCase):
                     self.assertNotIn("Phase 1 step", body)
         self.assertGreaterEqual(checked, 8)
 
+    def test_no_reference_places_a_moved_step_in_skill_md(self):
+        # Review C-002: untrusted-input.md still said "Step 2.6 in SKILL.md" after the move.
+        moved = re.compile(r"Step 2\.[0-6][^.\n]{0,20}\bin SKILL\.md|SKILL\.md(?:'s)? Step 2\.[0-6]"
+                           r"|SKILL\.md Phase 1 step")
+        refs = sorted((DEEP / "references").glob("*.md"))
+        self.assertGreaterEqual(len(refs), 19)
+        for path in refs:
+            with self.subTest(reference=path.name):
+                self.assertIsNone(moved.search(norm(path.read_text(encoding="utf-8"))))
+
     def test_tiered_lane_reads_each_step_where_it_is_first_used(self):
         lane = read_deep_ref("tiered-lane.md")
         read_points = (
