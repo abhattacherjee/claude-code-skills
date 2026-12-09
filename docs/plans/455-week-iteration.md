@@ -18,6 +18,11 @@ Issue: https://github.com/abhattacherjee/claude-code-skills/issues/455 (7 criter
 - PRs: out of scope. Board #36 holds 0 PRs (1,510 items, all issues, checked 2026-12-09) and plan-week adds only issues. `BOARD_ITEMS_Q` stays Issue-only.
 - Installer: no `ensure-week-field` call in `install-launchd.sh` (deviation from the issue's proposal). `sync` creates the field when missing, and the installer tests run with the real PATH, where a new gh call could reach live GitHub.
 - Budget: stamps are capped at `remaining - MIN_BUDGET`, like the drain. A capped run reports what is left; the next run picks it up (the stamp rule is idempotent).
+- Dry run on a board with no Week field: virtual iterations get placeholder ids `new:YYYY-MM-DD`, so every closed card counts as due.
+- In `sync`, the Week step runs after the drain. A Week error (BoardSetupError, GhError) is caught, the report still prints, then sync exits 1.
+- Cards the closed-issue backfill adds carry `closed_at` from `CLOSED_Q` (`closed_since()` keeps `closedAt`), so they are stamped in the same run.
+- `--since` is floored to Monday once; that Monday is both the field start and the stamp filter.
+- New Week queries call `gh()` without `--jq` and parse the whole response body, so tests serve the recorded responses unchanged.
 
 ## Task 1: Week field read, create, extend + `ensure-week-field`
 
@@ -38,7 +43,7 @@ Delegate: codex — same two files plus the sync test fixture in test_weekly_foc
 
 - `BOARD_ITEMS_Q` gains `week:fieldValueByName(name:"Week"){... on ProjectV2ItemFieldIterationValue{iterationId}}`; `board_items` stores `"week"`.
 - `iteration_for(field, day)`, `week_due(have, field, since=None)` → `(due, skipped)`, `set_iteration(pid, item_id, field_id, iteration_id)` (`gh project item-edit ... --iteration-id`), `stamp_weeks(pid, field, due)` with the budget cap → `(stamped, left)`.
-- `sync`: after the backfill block, before the drain: ensure (since = this Monday − 1 week), stamp. JSON keys `week_field`, `week_stamped`, `week_left`, `week_skipped`; human line `week stamped N: ...`.
+- `sync`: after the drain: ensure (since = this Monday − 1 week), stamp. A Week error is caught, reported (`week_error`), and makes sync exit 1 after the report. JSON keys `week_field`, `week_stamped`, `week_left`, `week_skipped`; human line `week stamped N: ...`.
 - CLI: `backfill-week --since YYYY-MM-DD [--dry-run] [--json]`: low budget → exit 3 (as sync); ensure from since; stamp every closed item with local close date ≥ since.
 - Existing `Board` test fixture stubs `ensure_week_field` and `set_iteration`.
 

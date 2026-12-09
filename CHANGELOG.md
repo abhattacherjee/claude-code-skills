@@ -9,6 +9,7 @@ Format: Monorepo-level events only. For per-skill change details, see `plugins/<
 
 ### Added
 
+- **github-board 1.9.0: a `Week` iteration field on Weekly Focus, stamped on every closed card (#455).** `sync` stamps each closed issue's card with the week it closed in, so `status:Done week:@current` shows this week's finished work. `backfill-week --since` stamps older weeks.
 - **review 1.10.0: `/review:deep --recheck-cap N` and an unsigned-reason line (#440).** Callers set the re-check cap (1 to 6, default 3), and a run that is not signed off prints why: `cap`, `claude-only`, `stopped` or `other`.
 
 ### Fixed

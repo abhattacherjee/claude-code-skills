@@ -2,13 +2,24 @@
 
 A skill and script that keep a cross-repo "Weekly Focus" GitHub Project current, and answer "what do I work on next". Settings come from the github-board config (`plan-week init` writes it).
 
-- `scripts/weekly-focus.py`: `sync`, `set <Focus> repo#N...` (`pick` = `set "This week"`), `start repo#N...` (This week plus Status In Progress; `/ship` runs it when a run starts), `show`, `init`, `config`. `sync` and `show` take `--json`; every command takes `--no-cache`.
+- `scripts/weekly-focus.py`: `sync`, `set <Focus> repo#N...` (`pick` = `set "This week"`), `start repo#N...` (This week plus Status In Progress; `/ship` runs it when a run starts), `show`, `ensure-week-field`, `backfill-week`, `init`, `config`. `sync`, `show`, `ensure-week-field` and `backfill-week` take `--json`; every command takes `--no-cache`.
 - `SKILL.md`: `/github-board:plan-week` and questions like "what should I work on".
 - `launchd/`: templates for two agents, labelled `<plan_week.launchd.label_prefix>-sync` (runs `scripts/run-sync.sh` at `plan_week.launchd.times`) and `<prefix>-watchdog` (runs `scripts/watchdog.sh` hourly and at load). No KeepAlive.
 
 Next holds Security lane issues and P1/P2 issues in their repo's current milestone. Later holds everything else. `sync` files new cards and fills empty Focus fields by this rule. It never moves a card that already has a Focus, except to pull work in progress, or a completed issue closed this week, into This week. It clears the Focus of a Done card whose issue closed more than 7 days ago, at most 100 per run, so the card leaves every view. Set the Focus again to bring one back.
 
 The watchdog reinstalls a missing plist, reloads an unloaded sync job, and sends a macOS notification if the last successful sync is more than 26 hours old (each alert, and each label's reinstall failure, at most once per 6 hours). Each sync run also reloads the watchdog if it is not loaded. With `plan_week.launchd.enabled` false, neither job reinstalls anything. If the config is missing or invalid, both jobs record it in `last-error` and notify ("config error", at most once per 6 hours) instead of failing silently.
+
+## The Week field
+
+`sync` keeps a 1-week Iteration field named `Week` on the board and stamps every closed issue's card with the week its issue closed in (the local date of `closedAt`, Monday to Sunday). It stamps any closed card, whoever closed it, and restamps a card that was reopened and closed again in another week. It never touches an open card. So the board view `status:Done week:@current` lists this week's finished work with no date to edit each Monday.
+
+- `sync` creates the field when it is missing and keeps weeks from last Monday to 8 weeks ahead. Cards closed before the field's first week are left blank and counted in `week_skipped`.
+- `weekly-focus.py backfill-week --since YYYY-MM-DD [--dry-run]` adds the older weeks and stamps closed cards from that Monday on. `--dry-run` writes nothing and prints the count.
+- `weekly-focus.py ensure-week-field [--since YYYY-MM-DD] [--dry-run]` only creates or extends the field.
+- Stamps are capped by the GraphQL budget like the drain; a capped run says how many are left, and the next run carries on.
+
+GitHub's API replaces the whole iteration list on every edit. An iteration sent back without its id gets a new one, and every card stamped with it goes blank. plan-week always sends each existing id and checks them afterwards (exit 1 if one is lost). If you edit the field's iterations by hand, keep the existing weeks. A `Week` field that is not a 1-week Iteration field stops the Week step with exit 1 (the rest of `sync` still runs). Delete or rename it and `sync` makes a new one.
 
 ## Board setup
 
