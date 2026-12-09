@@ -24,8 +24,8 @@ Usage: $SCRIPT_NAME --report-md <md> --report-json <json> --mode <pr|local>
          [--pr <n>] [--branch <name>] [--record <round.json>] [--no-post] [--help]
 
 Deliver the synthesized adversarial review report. In pr mode, also save every
-model exchange on the PR through pr-audit.py: one inline thread per finding,
-verdicts as replies, and one summary review.
+model exchange on the PR through pr-audit.py: one summary review per round
+with every finding and its verdict.
 
 Options:
   --report-md <file>    Path to the markdown report (required)

@@ -83,9 +83,7 @@ agents. Read `./references/composition.md` for the fallbacks and scripts. Never 
    is deliberately retired", "this file is the live regression guard"). Grounding context prevents
    wasted cycles re-flagging intentional decisions — but never use it to suppress a real defect.
 5. Record any **environment or toolchain coverage gaps** relevant to the diff, as `./references/coverage-gaps.md` says.
-6. **Start the audit trail.** Run the setup in `./references/audit-trail.md`. It prints `RUN_ID` and
-   `RUN_DIR` once; keep both, and keep the round counter `K` yourself. Every round below ends by writing and posting one record, so the
-   PR shows each iteration: findings as threads, verdicts, counters, fixes and re-checks as replies.
+6. **Start the audit trail.** Run the setup in `./references/audit-trail.md`; keep `RUN_ID`, `RUN_DIR` and the round counter `K`. Each round ends by posting one record: one PR summary comment per round, edited in place on a rerun, and inline threads at the end only for findings still open (`./references/audit-trail.md` says why: GitHub's per-account rate limit).
 
 ### Phase 0a — Trust check (before any reviewer, test or build)
 
@@ -425,8 +423,7 @@ after writing the `phase2-fix` record, note these values and write them into the
    `stop cap` (separate from Phase 1's `--max-rounds`): surface what is left to the user, naming each
    finding still unchecked as one Codex never re-checked. First lines: `./references/recheck-cap.md`.
 
-With Gemini or Claude-only there is no re-check round (the tiered lane adds a Gemini one;
-see T5 and T6), and fixed Phase 2 threads stay open for a person to resolve.
+With Gemini or Claude-only there is no re-check round (the tiered lane adds a Gemini one; see T5 and T6): check fixed Phase 2 findings yourself.
 
 ---
 
@@ -446,6 +443,8 @@ an adversary re-check of the fix range is the sign-off.
 ---
 
 ## Final report
+
+**Open threads.** In PR mode, unless `--no-post`, run `open-threads` once with every round record (`./references/audit-trail.md`, "Open threads at the end of the run"), then list any `not opened` ids in the report.
 
 **Unsigned reason.** After a `Not signed off:` first line, print the output of `python3 "${CLAUDE_PLUGIN_ROOT}/skills/adversarial/scripts/recheck_cap.py" reason < "<RUN_DIR>/first-line.txt"` (write that file with the Write tool) (`Unsigned reason: cap|claude-only|stopped|other`) as the second line, unchanged (`./references/recheck-cap.md`).
 

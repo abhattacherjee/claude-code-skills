@@ -447,7 +447,7 @@ Both Claude agents (R1) and the adversary (R1 find + R2 judge) receive the **byt
 
 | Mode | Output |
 |---|---|
-| `pr` | Terminal report; one PR thread per finding with the verdict as a reply, and one summary review, via `pr-audit.py` (falls back to the local file when `gh` is unavailable) |
+| `pr` | Terminal report; one summary review per round with every finding, its verdict and the exchange (`--style threads` for the old trail), via `pr-audit.py` (falls back to the local file when `gh` is unavailable) |
 | `local` | Terminal report + `<branch>.adversarial-review.md` (gitignored) in repo root. If that file is a symlink (only the final path component is checked, not parent folders), nothing is written there: the report stays in the run dir and `sink.sh` exits 4 |
 
 ## See Also
@@ -465,4 +465,4 @@ Both Claude agents (R1) and the adversary (R1 find + R2 judge) receive the **byt
 - `scripts/check-cites.py` — checks each finding's `file:line` against the diff and the repo before `review:deep` hands it to an implementer
 - `scripts/synthesize.py` — survivor rule application (4-file symmetric input)
 - `scripts/sink.sh` — output routing: terminal + local file, and the PR audit trail via `pr-audit.py`
-- `scripts/pr-audit.py` — posts a round record to the PR (`post`), writes it locally (`local`), builds it from `report.json` (`record`), or builds a re-check round from Codex's re-checks (`recheck`)
+- `scripts/pr-audit.py` — posts a round record to the PR (`post`), writes it locally (`local`), builds it from `report.json` (`record`), or builds a re-check round from Codex's re-checks (`recheck`), or opens inline threads for still-open findings at the end of a run (`open-threads`)
