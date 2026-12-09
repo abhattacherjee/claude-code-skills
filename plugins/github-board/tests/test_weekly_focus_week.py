@@ -3,11 +3,12 @@ import copy
 import datetime
 import json
 import re
+import time
 from pathlib import Path
 
 import pytest
 
-from test_weekly_focus import _load
+from test_weekly_focus import Board, _iss, _load
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "week_field_wire.json"
@@ -44,8 +45,13 @@ class WeekAPI:
         self.fields = self.wire["fields"]
         self.after = None
         self.calls = []
+        self.edits = []
 
-    def __call__(self, *args):
+    def __call__(self, *args, parse=True):
+        if args[:2] == ("project", "item-edit"):
+            assert parse is False
+            self.edits.append(args)
+            return ""
         self.calls.append(args)
         assert args[:2] == ("api", "graphql")
         query = _query(args)
@@ -236,3 +242,166 @@ def test_cli_previews_default_range_even_without_a_board(wf, monkeypatch, gb_con
         "action": "would-create", "id": None, "first": "2026-11-30", "last": "2027-02-01", "weeks": 10}
     wf.main(["ensure-week-field", "--since", "2026-12-09", "--dry-run"])
     assert capsys.readouterr().out == "week field: would-create (2026-12-07 .. 2027-02-01, 9 weeks)\n"
+
+
+def _card(item_id, closed_at, state="CLOSED", week=None):
+    return {"id": item_id, "week": week, "status": "Done",
+            "content": {"closed_at": closed_at, "state": state}}
+
+
+@pytest.fixture
+def los_angeles(monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setenv("TZ", "America/Los_Angeles")
+        time.tzset()
+        yield
+    time.tzset()
+
+
+@pytest.fixture
+def backfill_items(wf, monkeypatch, gb_config):
+    class FixedDate(datetime.date):
+        @classmethod
+        def today(cls):
+            return NOV_30
+
+    items = {}
+    monkeypatch.setattr(wf.datetime, "date", FixedDate)
+    monkeypatch.setattr(wf, "rate_limit", lambda: {"remaining": 5000})
+    monkeypatch.setattr(wf, "list_projects", lambda: [{"number": 36, "id": "PID", "title": wf.TITLE}])
+    monkeypatch.setattr(wf, "board_items", lambda num: items)
+    return items
+
+
+def test_backfill_stamps_each_side_of_local_midnight(wf, api, backfill_items, los_angeles, capsys):
+    backfill_items["app#1"] = _card("i1", "2026-12-07T07:30:00Z")
+    backfill_items["app#2"] = _card("i2", "2026-12-07T08:10:00Z")
+    wf.main(["backfill-week", "--since", "2026-11-30"])
+    assert capsys.readouterr().out.splitlines() == ["week field: unchanged", "due 2", "stamped 2",
+                                                   "left 0", "skipped 0"]
+    field_id = _week_node(api.fields)["id"]
+    assert api.edits == [
+        ("project", "item-edit", "--project-id", "PID", "--id", item_id, "--field-id", field_id,
+         "--iteration-id", iteration_id) for item_id, iteration_id in [("i1", "7f6300da"), ("i2", "6e7e2c7a")]]
+
+
+def test_backfill_filters_from_monday_and_repairs_stale_stamps(wf, api, backfill_items, los_angeles, capsys):
+    backfill_items.update({
+        "app#2": _card("i2", "2026-12-09T12:00:00Z", week="7f6300da"),
+        "app#1": _card("i1", "2026-11-30T12:00:00Z"),
+        "app#3": _card("i3", "2026-11-29T12:00:00Z"),
+        "app#4": _card("i4", "2026-11-30T12:00:00Z", week="7f6300da"),
+        "app#5": _card("i5", "2026-12-09T12:00:00Z", state="OPEN", week="7f6300da"),
+        "app#6": _card("i6", "2026-12-21T12:00:00Z"),
+        "app#7": _card("i7", None),
+        "app#8": _card("i8", "invalid"),
+        "app#9": _card("i9", 123),
+    })
+    wf.main(["backfill-week", "--since", "2026-12-03", "--json"])
+    assert json.loads(capsys.readouterr().out) == {
+        "action": "unchanged", "since": "2026-11-30", "due": ["app#1", "app#2"],
+        "stamped": ["app#1", "app#2"], "left": 0, "skipped": ["app#6"]}
+    assert [(edit[5], edit[-1]) for edit in api.edits] == [("i1", "7f6300da"), ("i2", "6e7e2c7a")]
+    assert backfill_items["app#2"]["week"] == "6e7e2c7a" and backfill_items["app#5"]["week"] == "7f6300da"
+    wf.main(["backfill-week", "--since", "2026-11-30", "--json"])
+    assert json.loads(capsys.readouterr().out)["due"] == [] and len(api.edits) == 2
+
+
+def test_backfill_dry_run_with_no_week_field(wf, api, backfill_items, los_angeles, capsys):
+    _nodes(api.fields).remove(_week_node(api.fields))
+    backfill_items.update({"app#1": _card("i1", "2026-11-30T12:00:00Z"),
+                           "app#2": _card("i2", "2026-12-07T12:00:00Z")})
+    wf.main(["backfill-week", "--since", "2026-12-03", "--dry-run", "--json"])
+    assert json.loads(capsys.readouterr().out) == {
+        "action": "would-create", "since": "2026-11-30", "due": ["app#1", "app#2"],
+        "stamped": [], "left": 2, "skipped": []}
+    assert not api.mutations and not api.edits
+    assert all(item["week"] is None for item in backfill_items.values())
+
+
+@pytest.mark.parametrize("args", [[], ["--since"], ["--since", "2026-02-30"], ["--since", "20261130"]])
+def test_backfill_requires_iso_date(wf, args, capsys):
+    with pytest.raises(SystemExit) as exc:
+        wf.main(["backfill-week"] + args)
+    assert exc.value.code == 2 and "--since YYYY-MM-DD" in capsys.readouterr().err
+
+
+def test_backfill_low_budget_skips_before_reading_board(wf, gb_config, monkeypatch, capsys):
+    monkeypatch.setattr(wf, "rate_limit", lambda: {"remaining": wf.MIN_BUDGET - 1})
+    with pytest.raises(SystemExit) as exc:
+        wf.main(["backfill-week", "--since", "2026-11-30"])
+    assert exc.value.code == 3 and "budget low" in capsys.readouterr().err
+
+
+def test_sync_stamps_closed_card_independently_of_other_board_updates(wf, monkeypatch, capsys):
+    items = {"app#1": _card("i1", "2026-10-01T12:00:00Z"),
+             "app#2": _card("i2", "2026-10-02T12:00:00Z"),   # reopened since the board read
+             "app#3": _card("i3", "2026-09-01T12:00:00Z")}   # before the first iteration
+    board = Board(wf, monkeypatch, items=items, issues={"app#2": _iss("app", None)},
+                  current={}, in_progress=set())
+    wf.sync(as_json=True)
+    report = json.loads(capsys.readouterr().out)
+    assert board.sets == [] and board.adds == []
+    assert board.weeks == [("PID", "i1", "W", "w0928")]
+    assert report["week_field"] == "unchanged" and report["week_stamped"] == ["app#1"]
+    assert report["week_left"] == 0 and report["week_skipped"] == 1 and report["week_error"] is None
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_sync_limits_stamps_to_remaining_budget(wf, monkeypatch, capsys, as_json):
+    items = {f"app#{n}": _card(f"i{n}", "2026-09-30T12:00:00Z") for n in (3, 2, 1)}
+    board = Board(wf, monkeypatch, items=items, issues={}, current={}, in_progress=set(),
+                  rate=({"remaining": 5000}, {"remaining": wf.MIN_BUDGET + 1}))
+    wf.sync(as_json=as_json)
+    out, err = capsys.readouterr()
+    assert board.weeks == [("PID", "i1", "W", "w0928")]
+    assert "GraphQL budget low (301 left)" in err
+    if as_json:
+        report = json.loads(out)
+        assert report["week_stamped"] == ["app#1"] and report["week_left"] == 2
+    else:
+        assert "week stamped 1: app#1 (2 left for the next run)" in out
+
+
+def test_sync_reports_week_setup_failure(wf, monkeypatch, capsys):
+    Board(wf, monkeypatch, items={}, issues={}, current={}, in_progress=set())
+
+    def fail(num, pid, since):
+        assert since == datetime.date(2026, 9, 21)
+        raise wf.BoardSetupError("Week must be an iteration field")
+
+    monkeypatch.setattr(wf, "ensure_week_field", fail)
+    with pytest.raises(SystemExit) as exc:
+        wf.sync(as_json=True)
+    out, err = capsys.readouterr()
+    report = json.loads(out)
+    assert exc.value.code == 1 and report["url"] == "URL36"
+    assert report["week_error"] == "Week must be an iteration field" and report["week_field"] is None
+    assert "weekly-focus: error: week field: Week must be an iteration field" in err
+
+
+def test_sync_reports_stamps_written_before_a_gh_error(wf, monkeypatch, capsys):
+    items = {f"app#{n}": _card(f"i{n}", "2026-10-01T12:00:00Z") for n in (1, 2, 3)}
+    Board(wf, monkeypatch, items=items, issues={}, current={}, in_progress=set())
+
+    def fail_second(pid, item_id, field_id, iteration_id):
+        if item_id == "i2":
+            raise wf.GhError("item edit failed")
+
+    monkeypatch.setattr(wf, "set_iteration", fail_second)
+    with pytest.raises(SystemExit) as exc:
+        wf.sync(as_json=True)
+    report = json.loads(capsys.readouterr().out)
+    assert exc.value.code == 1 and report["week_error"] == "item edit failed"
+    assert report["week_stamped"] == ["app#1"] and report["week_left"] == 2
+
+
+def test_sync_stamps_both_new_and_updated_closed_issue_backfills(wf, monkeypatch, capsys):
+    closed = {"reason": "COMPLETED", "labels": [], "closed_at": "2026-09-30T12:00:00Z"}
+    board = Board(wf, monkeypatch, items={"app#2": _card("i2", None, state="OPEN")},
+                  issues={}, current={}, in_progress=set(), closed={"app#1": closed, "app#2": closed})
+    wf.sync(as_json=True)
+    report = json.loads(capsys.readouterr().out)
+    assert board.adds == [("app#1", "This week")]
+    assert report["backfilled"] == report["week_stamped"] == ["app#1", "app#2"]
+    assert board.weeks == [("PID", "id-app#1", "W", "w0928"), ("PID", "i2", "W", "w0928")]

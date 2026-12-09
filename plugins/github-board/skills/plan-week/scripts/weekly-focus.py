@@ -22,6 +22,7 @@ like "what do I work on next") is the normal way to use this.
                                   Completed issues closed this week are backfilled into This week.
                                   Focus of other existing items is never changed, except by that
                                   backfill.
+                                  Stamps closed cards with the Week in which they closed.
                                   Exits 3 without writing anything when the GitHub GraphQL
                                   budget is under MIN_BUDGET (skipped, not a failure).
   weekly-focus.py set FOCUS REPO#N...
@@ -38,6 +39,9 @@ like "what do I work on next") is the normal way to use this.
   weekly-focus.py ensure-week-field [--since YYYY-MM-DD] [--dry-run] [--json]
                                   create or extend the board's Week iterations, starting
                                   with last week's Monday by default
+  weekly-focus.py backfill-week --since YYYY-MM-DD [--dry-run] [--json]
+                                  stamp cards closed from that week's Monday onward.
+                                  Use --dry-run to count the cards due.
   weekly-focus.py init [--force] [--from FILE]
                                   write the config from a JSON payload ({"owner", "plan_week",
                                   optional "create_board"}) on stdin, or from FILE. Refuses
@@ -51,7 +55,7 @@ like "what do I work on next") is the normal way to use this.
   open issue (a renamed or deleted repo, or a closed issue).
 
 Exit codes: 0 ok; 1 error (including a board without a Lane or Focus option the config names);
-2 usage or invalid config (names the key); 3 sync skipped (GraphQL budget low) or init refused;
+2 usage or invalid config (names the key); 3 sync or backfill-week skipped (low budget) or init refused;
 4 no config yet, or a config without a plan_week section (run `plan-week init`).
 
 "Current milestone" = the lowest-versioned open milestone that still has open issues
@@ -335,6 +339,7 @@ _BOARD_ITEMS_Q = (
     'focus:fieldValueByName(name:"Focus"){... on ProjectV2ItemFieldSingleSelectValue{name}} '
     'lane:fieldValueByName(name:"Lane"){... on ProjectV2ItemFieldSingleSelectValue{name}} '
     'status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}} '
+    'week:fieldValueByName(name:"Week"){... on ProjectV2ItemFieldIterationValue{iterationId}} '
     "content{... on Issue{number title state closedAt repository{name owner{login}}}}}}}}}")
 PROJECTS_Q = FIELDS_Q = WEEK_FIELDS_Q = BOARD_ITEMS_Q = PR_LINKED_Q = ""   # set by apply_config()
 
@@ -554,7 +559,7 @@ def ensure_fields(num):
 
 
 def board_items(num):
-    """{repo#N: {id, focus, lane, status, title, content}} for the board's issues (lean query)."""
+    """{repo#N: {id, focus, lane, status, week, title, content}} for the board's issues."""
     def read():
         nodes = gql(BOARD_ITEMS_Q % int(num), ".data.user.projectV2.items.nodes[]")
         out = {}
@@ -574,6 +579,7 @@ def board_items(num):
                 "focus": (n.get("focus") or {}).get("name"),
                 "lane": (n.get("lane") or {}).get("name"),
                 "status": (n.get("status") or {}).get("name"),
+                "week": (n.get("week") or {}).get("iterationId"),
                 "title": c.get("title") or "",
                 "content": {"number": c["number"], "state": c.get("state"), "repository": repo,
                             "closed_at": c.get("closedAt")},
@@ -590,6 +596,11 @@ def set_opt(pid, item_id, field, opt):
 def clear_opt(pid, item_id, field):
     gh("project", "item-edit", "--project-id", pid, "--id", item_id, "--field-id", field["id"],
        "--clear", parse=False)
+
+
+def set_iteration(pid, item_id, field_id, iteration_id):
+    gh("project", "item-edit", "--project-id", pid, "--id", item_id, "--field-id", field_id,
+       "--iteration-id", iteration_id, parse=False)
 
 
 def label_lane(labels):
@@ -862,8 +873,10 @@ def _now():
 
 def _parse_ts(ts):
     """UTC ISO timestamp -> aware datetime, or None."""
+    if not isinstance(ts, str):
+        return None
     try:
-        return datetime.datetime.fromisoformat((ts or "").replace("Z", "+00:00"))
+        return datetime.datetime.fromisoformat(ts.replace("Z", "+00:00"))
     except ValueError:
         return None
 
@@ -991,6 +1004,7 @@ def closed_since(start):
         if day is None or day >= start:
             out[f'{n["repository"]["name"]}#{n["number"]}'] = {
                 "reason": n.get("stateReason"),
+                "closed_at": n.get("closedAt"),
                 "labels": [l["name"] for l in (n.get("labels") or {}).get("nodes", [])],
             }
     return out
@@ -1109,6 +1123,54 @@ def _graphql_cost(before):
     return cost if cost >= 0 else None
 
 
+def _within_write_budget(cards, total, verb):
+    if not cards:
+        return cards
+    try:
+        remaining = (_read_budget() or {}).get("remaining")
+    except (subprocess.SubprocessError, OSError, ValueError):
+        remaining = None
+    if isinstance(remaining, int) and remaining - MIN_BUDGET < len(cards):
+        cards = cards[:max(0, remaining - MIN_BUDGET)]
+        print(f"weekly-focus: warning: {verb} {len(cards)} of {total} card(s): "
+              f"GraphQL budget low ({remaining} left)", file=sys.stderr)
+    return cards
+
+
+def iteration_for(field, day):
+    for iteration in field["iterations"]:
+        start = datetime.date.fromisoformat(iteration["start"])
+        if 0 <= (day - start).days < iteration["duration"]:
+            return iteration
+    return None
+
+
+def week_due(have, field, since=None):
+    due, skipped = [], []
+    for key, item in sorted(have.items()):
+        content = item.get("content") or {}
+        if content.get("state") != "CLOSED":
+            continue
+        day = local_date(content.get("closed_at"))
+        if day is None or (since is not None and day < since):
+            continue
+        target = iteration_for(field, day)
+        if target is None:
+            skipped.append(key)
+        elif target["id"] != item.get("week"):
+            due.append((key, target))
+    return due, skipped
+
+
+def stamp_weeks(pid, field, have, due):
+    stamped = []
+    for key, target in _within_write_budget(due, len(due), "week stamped"):
+        set_iteration(pid, have[key]["id"], field["id"], target["id"])
+        have[key]["week"] = target["id"]
+        stamped.append(key)
+    return stamped, len(due) - len(stamped)
+
+
 def sync(as_json=False):
     before = _skip_low_budget()
     p = find_or_create_project()
@@ -1176,8 +1238,13 @@ def sync(as_json=False):
     # later workflow run (#264). A key in the open-issue list was reopened after the board read.
     marked_done = []
     for key, it in sorted(have.items()):
-        state = (it.get("content") or {}).get("state")
-        if state != "CLOSED" or key in issues or it.get("status") == "Done":
+        content = it.get("content") or {}
+        if content.get("state") != "CLOSED":
+            continue
+        if key in issues:
+            content["state"] = "OPEN"
+            continue
+        if it.get("status") == "Done":
             continue
         if "Done" in fields.get("Status", {}).get("opts", {}):
             set_opt(pid, it["id"], fields["Status"], "Done")
@@ -1213,8 +1280,7 @@ def sync(as_json=False):
                 set_opt(pid, item_id, fields["Status"], "Done")
             else:
                 print(f"warning: board has no Status option 'Done' ({key})", file=sys.stderr)
-            have[key] = {"id": item_id, "focus": "This week", "status": "Done",
-                         "title": "", "content": {"state": "CLOSED"}}
+            have[key] = {"id": item_id, "focus": "This week", "status": "Done", "title": ""}
         else:
             set_opt(pid, have[key]["id"], fields["Focus"], "This week")
             have[key]["focus"] = "This week"
@@ -1225,6 +1291,7 @@ def sync(as_json=False):
                     have[key]["status"] = "Done"
                 else:
                     print(f"warning: board has no Status option 'Done' ({key})", file=sys.stderr)
+        have[key].setdefault("content", {}).update(state="CLOSED", closed_at=closed[key].get("closed_at"))
         backfilled.append(key)
 
     cutoff = _now() - datetime.timedelta(days=DRAIN_DAYS)
@@ -1239,16 +1306,7 @@ def sync(as_json=False):
         if closed_at and closed_at.tzinfo and closed_at < cutoff:
             due.append((closed_at, key))
     due.sort()
-    drain = due[:DRAIN_MAX]
-    if drain:
-        try:
-            remaining = (_read_budget() or {}).get("remaining")
-        except (subprocess.SubprocessError, OSError, ValueError):
-            remaining = None
-        if isinstance(remaining, int) and remaining - MIN_BUDGET < len(drain):
-            drain = drain[:max(0, remaining - MIN_BUDGET)]
-            print(f"weekly-focus: warning: drained {len(drain)} of {len(due)} card(s): "
-                  f"GraphQL budget low ({remaining} left)", file=sys.stderr)
+    drain = _within_write_budget(due[:DRAIN_MAX], len(due), "drained")
     drained = []
     for _, key in drain:
         it = have[key]
@@ -1256,6 +1314,18 @@ def sync(as_json=False):
         it["focus"] = None
         drained.append(key)
     drain_left = len(due) - len(drained)
+
+    week_action = week_error = None
+    week_pending, week_skipped = [], []
+    try:
+        field, week_action = ensure_week_field(num, pid, start - datetime.timedelta(weeks=1))
+        week_pending, week_skipped = week_due(have, field)
+        week_stamped, week_left = stamp_weeks(pid, field, have, week_pending)
+    except (BoardSetupError, GhError) as exc:
+        week_error = str(exc)
+        # A write can fail after earlier cards have already been stamped.
+        week_stamped = [key for key, target in week_pending if have[key].get("week") == target["id"]]
+        week_left = len(week_pending) - len(week_stamped)
 
     unplanned = [k for k in started
                  if out_of_plan(k.split("#")[0], issues.get(k, {}).get("milestone"), current)]
@@ -1275,9 +1345,11 @@ def sync(as_json=False):
                           "closed_since_monday": closed_since_monday, "done_this_week": done_this_week,
                           "marked_done": marked_done, "backfilled": backfilled,
                           "drained": drained, "drain_left": drain_left,
+                          "week_field": week_action, "week_stamped": week_stamped, "week_left": week_left,
+                          "week_skipped": len(week_skipped), "week_error": week_error,
                           "graphql_cost": cost, "config_warnings": warnings},
                          indent=2))
-        return _finish_sync(failed_boards)
+        return _finish_sync(failed_boards, week_error)
     for repo, title in current.items():
         print(f"current  {repo:26} {title}")
     print(f"{p['url']}\nadded {len(added)}: {' '.join(added) or '-'}")
@@ -1297,16 +1369,21 @@ def sync(as_json=False):
     print(f"backfilled {len(backfilled)}: {' '.join(backfilled) or '-'}")
     left = f" ({drain_left} left for the next run)" if drain_left else ""
     print(f"drained {len(drained)}: {' '.join(drained) or '-'}{left}")
+    left = f" ({week_left} left for the next run)" if week_left else ""
+    print(f"week stamped {len(week_stamped)}: {' '.join(week_stamped) or '-'}{left}")
     print("graphql cost: " + (f"{cost} points" if cost is not None else "unknown"))
     for w in warnings:
         print(f"warning: {w}", file=sys.stderr)
-    _finish_sync(failed_boards)
+    _finish_sync(failed_boards, week_error)
 
 
-def _finish_sync(failed_boards):
+def _finish_sync(failed_boards, week_error):
     if failed_boards:
         print("weekly-focus: error: sync finished but could not read: "
               + ", ".join(failed_boards), file=sys.stderr)
+    if week_error is not None:
+        print(f"weekly-focus: error: week field: {week_error}", file=sys.stderr)
+    if failed_boards or week_error is not None:
         sys.exit(1)
 
 
@@ -1419,14 +1496,15 @@ def show(as_json=False):
         print(f"warning: {w}", file=sys.stderr)
 
 
-COMMANDS = ("sync", "set", "pick", "start", "show", "init", "config", "ensure-week-field")
+COMMANDS = ("sync", "set", "pick", "start", "show", "init", "config", "ensure-week-field", "backfill-week")
 
 
-def _week_since(args, today):
-    if not args:
+def _week_since(cmd, args, today):
+    if cmd == "ensure-week-field" and not args:
         return monday(today) - datetime.timedelta(weeks=1)
     if len(args) != 2 or args[0] != "--since":
-        print("usage: ensure-week-field [--since YYYY-MM-DD] [--dry-run] [--json]", file=sys.stderr)
+        option = "[--since YYYY-MM-DD]" if cmd == "ensure-week-field" else "--since YYYY-MM-DD"
+        print(f"usage: {cmd} {option} [--dry-run] [--json]", file=sys.stderr)
         sys.exit(2)
     try:
         since = datetime.date.fromisoformat(args[1])
@@ -1449,6 +1527,26 @@ def ensure_week_field_cmd(since, today, dry_run, as_json):
                           "weeks": len(weeks)}))
     else:
         print(f"week field: {action} ({first or '-'} .. {last or '-'}, {len(weeks)} weeks)")
+
+
+def backfill_week(since, dry_run=False, as_json=False):
+    _skip_low_budget()
+    since = monday(since)
+    project = find_or_create_project(dry_run=dry_run) or {}
+    num, pid = project.get("number"), project.get("id")
+    field, action = ensure_week_field(num, pid, since, dry_run=dry_run)
+    have = board_items(num) if num is not None else {}
+    due, skipped = week_due(have, field, since)
+    if dry_run:
+        stamped, left = [], len(due)
+    else:
+        stamped, left = stamp_weeks(pid, field, have, due)
+    if as_json:
+        print(json.dumps({"action": action, "since": since.isoformat(), "due": [key for key, _ in due],
+                          "stamped": stamped, "left": left, "skipped": skipped}))
+    else:
+        print(f"week field: {action}")
+        print(f"due {len(due)}\nstamped {len(stamped)}\nleft {left}\nskipped {len(skipped)}")
 
 
 def init_cmd(args):
@@ -1482,9 +1580,9 @@ def main(argv):
     if cmd == "init":
         init_cmd(args[1:])
         return
-    if cmd == "ensure-week-field":
+    if cmd in ("ensure-week-field", "backfill-week"):
         today = datetime.date.today()
-        since = _week_since(args[1:], today)
+        since = _week_since(cmd, args[1:], today)
     apply_config(gbconfig.load(require=("plan_week",)))
     if cmd == "config":
         print(json.dumps(CONFIG, indent=2))
@@ -1501,6 +1599,8 @@ def main(argv):
             start(args[1:])
         elif cmd == "ensure-week-field":
             ensure_week_field_cmd(since, today, "--dry-run" in argv, as_json)
+        elif cmd == "backfill-week":
+            backfill_week(since, "--dry-run" in argv, as_json)
         else:
             show(as_json)
     _run_with_refetch(run)
