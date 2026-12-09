@@ -91,9 +91,9 @@ b=$(git branch --show-current | tr / -); [ -n "$b" ] || { echo "detached HEAD: p
    the same account every round.
 
    `post` waits at least 1 s between writes, and the gap holds across every `pr-audit.py` on the
-   machine, so parallel review runs on one account do not burst. On GitHub's secondary rate limit
-   it waits (`Retry-After`, else a back-off from 60 s) and retries; after 5 minutes of waiting in
-   one run it stops writing for that run. A round takes about one second per comment, so run
+   machine, so parallel review runs on one account do not burst. By default, a run retries once
+   after GitHub's requested wait or a 300 s back-off, and stops writing if it hits another rate
+   limit or the wait would exceed its 360 s budget. A round takes about one second per comment, so run
    `post` in the foreground with the Bash tool's `timeout` set to 600000 ms. The default 120 s
    can kill it during a back-off. `post` also stops writing 540 s after it starts, so it reports
    before the Bash tool's 600 s cap; a rerun later posts only what is missing. The 1 s gap spaces
@@ -127,10 +127,10 @@ Write pacing settings (environment variables, read by `post`):
 | Variable | Default | Meaning |
 |---|---|---|
 | `PR_AUDIT_WRITE_GAP` | `1.0` | Minimum seconds between writes; `0` turns the gap off |
-| `PR_AUDIT_RETRIES` | `4` | Retries per write after a rate limit |
-| `PR_AUDIT_BACKOFF_BASE` | `60` | First back-off in seconds when GitHub sends no `Retry-After` |
+| `PR_AUDIT_RETRIES` | `1` | Rate-limit retries per run (0 or 1) |
+| `PR_AUDIT_BACKOFF_BASE` | `300` | First back-off in seconds when GitHub gives no wait time |
 | `PR_AUDIT_BACKOFF_CAP` | `600` | Longest computed back-off; a wait GitHub names (`Retry-After`) is used in full |
-| `PR_AUDIT_RETRY_BUDGET` | `300` | Total seconds one run may wait on rate limits; waiting on another run's shared cooldown counts too |
+| `PR_AUDIT_RETRY_BUDGET` | `360` | Total seconds one run may wait on rate limits; waiting on another run's shared cooldown counts too |
 | `PR_AUDIT_RUN_LIMIT` | `540` | Seconds after which one run starts no more writes and does not wait for one; `0` turns the limit off |
 | `PR_AUDIT_STATE_DIR` | `~/.cache/pr-audit` | Shared pacing state; a different dir opts out of sharing |
 
