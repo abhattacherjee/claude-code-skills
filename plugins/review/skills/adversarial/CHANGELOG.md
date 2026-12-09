@@ -4,6 +4,8 @@ All notable changes to the **adversarial** skill (was `adversarial-review`) are 
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-09
+
 ### Changed
 
 - `pr-audit.py post` posts one summary review per round by default and edits it in place on a rerun (#341). `--style threads` keeps the old trail for one release.

@@ -122,6 +122,18 @@ class OpenThreadsTests(unittest.TestCase):
         ids = [ar.parse_marker(c["input"]["body"])["finding"] for c in h.posted("thread")]
         self.assertEqual(ids, ["X-002", "X-003", "X-004", "X-005"])
 
+    def test_default_max_opens_ten_threads_and_names_the_omitted_finding(self):
+        h = Harness(self)
+        ids = [f"X-{i:03}" for i in range(1, 12)]
+        path = h.write(record([finding(fid) for fid in ids]))
+
+        res = open_threads(h, path)
+
+        self.assertEqual(res.returncode, 0, res.stderr)
+        opened = [ar.parse_marker(c["body"])["finding"] for c in h.state()["comments"]]
+        self.assertEqual(opened, ids[:10])
+        self.assertIn("pr-audit: not opened (over --max 10): X-011", res.stdout.splitlines())
+
     def test_max_applies_in_severity_and_id_order_on_each_run(self):
         h = Harness(self)
         path = h.write(record([finding("X-001", severity="minor"),

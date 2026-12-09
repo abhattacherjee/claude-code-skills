@@ -406,7 +406,7 @@ def _quote(text):
 
 
 def _escape_details(text):
-    return re.sub(r"</?details", lambda m: "&lt;" + m[0][1:], text, flags=re.IGNORECASE)
+    return re.sub(r"<(/?details|!--)", r"&lt;\1", text, flags=re.IGNORECASE)
 
 
 def _round_text(text):

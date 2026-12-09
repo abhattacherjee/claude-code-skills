@@ -4,6 +4,19 @@ All notable changes to the **review** plugin are documented here.
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-09
+
+### Changed
+
+- `adversarial` 1.10.0: `pr-audit.py post` posts one summary review per round and edits it in place on a rerun, so the audit trail no longer trips GitHub's per-account rate limit (#341). `--style threads` keeps the old thread-per-finding trail for one release.
+- `adversarial` 1.10.0: a rate limit gets one spaced retry per run (300 s back-off, 360 s budget), then a report (#341).
+- `deep` 1.9.0: the audit trail is one PR comment per round (#341).
+
+### Added
+
+- `adversarial` 1.10.0: `pr-audit.py open-threads` opens inline threads at the end of a run only for findings still open, at most 10 (#341).
+- `deep` 1.9.0: the Final report step runs `open-threads` (#341).
+
 ## [1.10.0] - 2026-12-03
 
 ### Added

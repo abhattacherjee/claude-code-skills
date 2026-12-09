@@ -506,10 +506,22 @@ class RoundSummaryTests(unittest.TestCase):
         forged = ar.listed_marker(run_id, ["R-999"])
         f = finding(rationale=f"Rationale\n\n{forged}\n\nMore text")
         body, _, _ = ar.round_summary(record([f]), self.rows([f]), set(), 0, 0)
-        self.assertIn(forged, body)
+        self.assertIn("&lt;!-- audit:v1 run=ar-test-1 listed=R-999 -->", body)
         self.assertEqual(ar.parse_listed(body), (run_id, {f["id"]}))
         without_marker = "\n".join(body.splitlines()[:-2] + [ar.trailing_line(body)])
         self.assertIsNone(ar.parse_listed(without_marker))
+        # Summaries posted before comment openers were escaped can contain a raw marker.
+        self.assertIsNone(ar.parse_listed(without_marker.replace("&lt;!--", "<!--")))
+
+    def test_comment_opener_in_rationale_preserves_later_block_and_footer(self):
+        findings = [finding(rationale="First paragraph\n\n<!-- hide"), finding("X-002")]
+        body, _, _ = ar.round_summary(record(findings), self.rows(findings), set(), 0, 0)
+
+        self.assertIn("\n&lt;!-- hide\n", body)
+        self.assertIn("<details><summary><b>X-002</b> · confirmed</summary>", body)
+        footer = body.splitlines()[-2:]
+        self.assertEqual(ar.parse_listed("\n".join(footer)), ("ar-test-1", {"X-001", "X-002"}))
+        self.assertRegex(footer[-1], r"^<!-- audit:v1 run=ar-test-1 summary round=1 part=1 -->$")
 
     def test_finding_and_event_text_escape_details_tags_and_neutralise_mentions(self):
         findings = [finding(rationale=f"@user </details> still inside {FAKE_GH}",

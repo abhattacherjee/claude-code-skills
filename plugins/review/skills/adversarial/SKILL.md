@@ -1,8 +1,8 @@
 ---
 name: adversarial
-description: "Runs an adversarial code review of a PR diff or working-tree diff between Claude and an opposing model (Codex when installed and logged in, else Gemini), surfacing only findings both models independently confirm (high-precision, both-confirm rule). Use when: (1) reviewing a PR or working-tree diff with adversarial rigor and you want fewer false positives, (2) you want only findings two independent AI models agree on rather than a single-model opinion, (3) replacing a lost external PR reviewer (e.g. Copilot) with a second independent model cross-examining Claude's analysis, (4) running a high-precision pre-merge review before shipping to production. Supports automatic PR mode (saves the exchange as PR threads) and local mode (terminal report + gitignored markdown file). Degrades loudly to Claude-only review when no adversary is available. Was the adversarial-review skill, now review:adversarial."
+description: "Runs an adversarial code review of a PR diff or working-tree diff between Claude and an opposing model (Codex when installed and logged in, else Gemini), surfacing only findings both models independently confirm (high-precision, both-confirm rule). Use when: (1) reviewing a PR or working-tree diff with adversarial rigor and you want fewer false positives, (2) you want only findings two independent AI models agree on rather than a single-model opinion, (3) replacing a lost external PR reviewer (e.g. Copilot) with a second independent model cross-examining Claude's analysis, (4) running a high-precision pre-merge review before shipping to production. Supports automatic PR mode (saves the exchange as one PR review per round) and local mode (terminal report + gitignored markdown file). Degrades loudly to Claude-only review when no adversary is available. Was the adversarial-review skill, now review:adversarial."
 metadata:
-  version: 1.9.0
+  version: 1.10.0
 ---
 
 # Adversarial Review
@@ -368,9 +368,9 @@ Exit 2 means `report.json` could not be read, did not make a valid record, or `-
 
 Add `--pr "<PR>"` in PR mode. Add `--no-post` when the user asked for it. Relay `sink.sh`'s `pr-audit:` line to the user.
 
-On a PR you did not write, Claude's findings are posted. Adversary findings get details only if they survived review and Claude confirmed them. Other adversary findings get a summary row saying their text was withheld. Replies show the adversary's verdict or recheck result and withhold its text. The same rules apply to fork PRs and when authorship cannot be verified. Posted @mentions notify nobody. Long encoded runs are masked.
+On a PR you did not write, Claude's findings are posted. Adversary findings get details only if they survived review and Claude confirmed them. Other adversary findings get a summary row saying their text was withheld. For posted findings, the summary shows the adversary's verdict or re-check result but withholds its explanation. The same rules apply to fork PRs and when authorship cannot be verified. Posted @mentions notify nobody. Long encoded runs are masked.
 
-- Exit 0: posted. In pr mode, each eligible finding with a path gets a thread if GitHub accepts the anchor. The opposing model's verdict is a reply in it. Refuted findings' threads are resolved. One summary review lists every finding and is split into numbered parts if very long. Findings without a path, or that GitHub rejected twice, appear only in the summary.
+- Exit 0: posted. In PR mode, each round gets one summary review. A table lists every finding. Below it, the review shows the text, verdicts, fixes and re-checks that can be shared for each finding. Rerunning the round edits the review in place. At the end of the run, `open-threads` opens inline threads only for findings still open. `--style threads` keeps the old thread-per-finding trail for one release.
 - Exit 4: the report was delivered, but the audit trail is incomplete or went to the local file. See the `pr-audit:` lines and tell the user. Rerunning Step 5 with the same record posts only what is missing and updates the summary. When a line says `hit GitHub's rate limit`, rerun later, not at once.
 
 - Exit 1 or 2: `sink.sh` itself failed. Show the error.
@@ -465,4 +465,4 @@ Both Claude agents (R1) and the adversary (R1 find + R2 judge) receive the **byt
 - `scripts/check-cites.py` — checks each finding's `file:line` against the diff and the repo before `review:deep` hands it to an implementer
 - `scripts/synthesize.py` — survivor rule application (4-file symmetric input)
 - `scripts/sink.sh` — output routing: terminal + local file, and the PR audit trail via `pr-audit.py`
-- `scripts/pr-audit.py` — posts a round record to the PR (`post`), writes it locally (`local`), builds it from `report.json` (`record`), or builds a re-check round from Codex's re-checks (`recheck`), or opens inline threads for still-open findings at the end of a run (`open-threads`)
+- `scripts/pr-audit.py` — posts a round record to the PR (`post`), writes it locally (`local`), builds it from `report.json` (`record`), builds a re-check round from Codex's re-checks (`recheck`), or opens inline threads for still-open findings at the end of a run (`open-threads`)
