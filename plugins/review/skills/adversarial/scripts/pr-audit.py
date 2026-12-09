@@ -3,6 +3,7 @@
 
 Usage:
   pr-audit.py post   --pr N --record ROUND.json [--style summary|threads] [--repo OWNER/NAME] [--fallback-out FILE]
+  pr-audit.py open-threads --pr N --record R1.json [--record R2.json ...] [--repo OWNER/NAME] [--max N]
   pr-audit.py local  --record ROUND.json --out FILE
   pr-audit.py record --report-json REPORT.json --run-id ID --skill SKILL --phase PHASE
                      --round K --adversary ADV --head-sha SHA [--prev-head-sha SHA]
@@ -15,6 +16,11 @@ By default, `post --style summary` uses one COMMENT review per round for the
 finding table, public rationales and events. An earlier round's listed marker
 identifies rationales already posted in full. A rerun skips an identical
 review or edits the same review in place.
+
+`open-threads` reads one run's records in round order and opens threads for
+findings still open at the end. It applies the same posting trust and pacing as
+`post`, uses the last round's head, and caps the list at --max (default 10),
+with the most severe findings first. A rerun skips threads already on the PR.
 
 With `--style threads`, each postable finding with a path gets one thread. It
 is inline when GitHub accepts the line, file-level when GitHub rejects it (HTTP 422) or there is no line,
@@ -69,8 +75,8 @@ If a `local` or `post` output is a symlink or non-regular file, the command
 tries to save the trail under the same basename next to --record and exits 1.
 
 Exit codes:
-  0  everything was posted (or `local`/`record`/`recheck` succeeded)
-  1  the trail is incomplete: some posts failed, `post` could not reach the PR,
+  0  the command succeeded
+  1  the trail is incomplete: some posts failed, the command could not reach the PR,
      or the requested local path was refused
   2  usage error (including a bad PR_AUDIT_* setting), invalid record, or invalid report, or `record`/`recheck` could
      not write --out
@@ -233,7 +239,7 @@ def load_record(path):
         with open(path, encoding="utf-8") as fh:
             rec = json.load(fh)
         ar.validate(rec)
-    except (OSError, json.JSONDecodeError, ar.RecordError) as exc:
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
         print(f"pr-audit: invalid record {path}: {exc}", file=sys.stderr)
         sys.exit(2)
     return rec
@@ -847,6 +853,10 @@ def post_round(rec, args, pacer):
     print(f"pr-audit: PR #{args.pr}: posted {counts['posted']}, updated {counts['updated']}, "
           f"skipped {counts['skipped']} already on the PR, "
           f"resolved {counts['resolved']}, failed {len(failures)}, redacted {sum(redacted.values())}{style_note}")
+    return report_post_failures(failures)
+
+
+def report_post_failures(failures):
     rate_limited = out_of_time = 0
     for fid, what, exc in failures:
         print(f"pr-audit: FAILED {fid} {what}: {exc}", file=sys.stderr)
@@ -863,6 +873,107 @@ def post_round(rec, args, pacer):
               "the run reached PR_AUDIT_RUN_LIMIT; rerun the same command and it posts only what is "
               "missing", file=sys.stderr)
     return 1 if failures else 0
+
+
+def findings_still_open(records):
+    """Yield the latest copy of each finding left open by the ordered records."""
+    latest, is_open = {}, {}
+    for rec in records:
+        for f in rec["findings"]:
+            fid = f["id"]
+            latest[fid] = f
+            is_open.setdefault(fid, True)
+            if f["status"] == "rejected":
+                is_open[fid] = False
+            for event in f["events"]:
+                if event["kind"] == "resolution":
+                    is_open[fid] = event["resolution"] != "fixed"
+                elif event["kind"] == "recheck":
+                    if event["result"] != "resolved":
+                        is_open[fid] = True
+                    # Rejection was applied at the start of the record. Check
+                    # whether this recheck can close the finding on its own.
+                    elif ar.should_resolve(dict(f, status="survivor", events=[event]), rec):
+                        is_open[fid] = False
+    return (f for fid, f in latest.items() if is_open[fid])
+
+
+def cmd_open_threads(args):
+    if args.max < 0:
+        print("pr-audit: --max must be a non-negative integer", file=sys.stderr)
+        return 2
+    records = [load_record(path) for path in args.record]
+    run_id = records[0]["run_id"]
+    if any(rec["run_id"] != run_id for rec in records):
+        print("pr-audit: records come from different runs", file=sys.stderr)
+        return 2
+    rounds = {rec["round"] for rec in records}
+    if len(rounds) != len(records):
+        print("pr-audit: records contain duplicate rounds", file=sys.stderr)
+        return 2
+    records.sort(key=lambda rec: rec["round"])
+    rec = records[-1]
+    last_round = rec["round"]
+
+    try:
+        pacer = WritePacer()
+    except ValueError as exc:
+        print(f"pr-audit: {exc}", file=sys.stderr)
+        return 2
+    ready, reason = gh_ready()
+    if not ready:
+        print(f"pr-audit: {reason}", file=sys.stderr)
+        return 1
+    try:
+        repo = args.repo or gh(["repo", "view", "--json", "nameWithOwner",
+                                "-q", ".nameWithOwner"]).strip()
+        self_authored = post_trust(repo, args.pr)
+        hub = GitHub(repo, args.pr, pacer)
+        me = hub.login()
+        openers = set()
+        for comment in hub.comments():
+            if comment.get("user") == me:
+                mark = ar.parse_marker(ar.trailing_line(comment.get("body")))
+                if mark and mark["run"] == str(run_id) and mark["index"] == 0:
+                    openers.add(mark["finding"])
+    except POST_ERRORS as exc:
+        print(f"pr-audit: could not read PR #{args.pr}: {exc}", file=sys.stderr)
+        return 1
+
+    findings = []
+    for f in findings_still_open(records):
+        public = ar.postable_finding(f, self_authored)
+        if public is not None:
+            findings.append(public)
+    severity_order = {"critical": 0, "important": 1, "minor": 2}
+    findings.sort(key=lambda f: (severity_order[f["severity"]], f["id"]))
+    if len(findings) > args.max:
+        omitted = ", ".join(f["id"] for f in findings[args.max:])
+        print(f"pr-audit: not opened (over --max {args.max}): {omitted}")
+    print(f"pr-audit: open findings: {len(findings)}")
+
+    opened = skipped = 0
+    failures = []
+    for f in findings[:args.max]:
+        fid = f["id"]
+        if fid in openers:
+            skipped += 1
+            continue
+        content = ar.opener_content(rec, f) + (
+            f"\n\nState: open at the end of the run (round {last_round}, {ar.outcome(f)})")
+        body, _ = ar.finalize(content, ar.marker(run_id, fid, last_round, 0))
+        try:
+            opener, note = open_thread(hub, rec, f, body)
+        except POST_ERRORS as exc:
+            failures.append((fid, "open thread", gh_failure(exc)))
+        else:
+            if opener is None:
+                print(f"pr-audit: not opened {fid}: {note}")
+            else:
+                opened += 1
+    print(f"pr-audit: PR #{args.pr}: opened {opened}, skipped {skipped} already on the PR, "
+          f"failed {len(failures)}")
+    return report_post_failures(failures)
 
 
 def _as_line(value):
@@ -1152,6 +1263,11 @@ def build_parser():
                       help="post one review per round (default) or one thread per finding")
     post.add_argument("--repo")
     post.add_argument("--fallback-out")
+    threads = sub.add_parser("open-threads", help="open threads for findings still open at the end of a run")
+    threads.add_argument("--pr", type=int, required=True)
+    threads.add_argument("--record", action="append", required=True)
+    threads.add_argument("--repo")
+    threads.add_argument("--max", type=int, default=10)
     local = sub.add_parser("local")
     local.add_argument("--record", required=True)
     local.add_argument("--out", required=True)
@@ -1177,6 +1293,8 @@ def main(argv=None):
         return cmd_record(args)
     if args.cmd == "post":
         return cmd_post(args)
+    if args.cmd == "open-threads":
+        return cmd_open_threads(args)
     if args.cmd == "recheck":
         return cmd_recheck(args)
     return cmd_local(args)
