@@ -1566,14 +1566,19 @@ def init_cmd(args):
 
 def main(argv):
     global CACHE_MODE
+    args = [a for a in argv if a not in ("--json", "--no-cache", "--dry-run")]
+    cmd = args[0] if args else "show"
+    dry_run = "--dry-run" in argv
+    if dry_run and cmd not in ("ensure-week-field", "backfill-week"):
+        print("weekly-focus: --dry-run works only with ensure-week-field and backfill-week",
+              file=sys.stderr)
+        sys.exit(2)
     if argv[:1] and argv[0] in ("-h", "--help", "help"):
         print(__doc__)
         return
-    args = [a for a in argv if a not in ("--json", "--no-cache", "--dry-run")]
     as_json = "--json" in argv
     if "--no-cache" in argv:
         CACHE_MODE = "off"
-    cmd = args[0] if args else "show"
     if cmd not in COMMANDS:
         print(__doc__, file=sys.stderr)
         sys.exit(2)
@@ -1598,9 +1603,9 @@ def main(argv):
         elif cmd == "start":
             start(args[1:])
         elif cmd == "ensure-week-field":
-            ensure_week_field_cmd(since, today, "--dry-run" in argv, as_json)
+            ensure_week_field_cmd(since, today, dry_run, as_json)
         elif cmd == "backfill-week":
-            backfill_week(since, "--dry-run" in argv, as_json)
+            backfill_week(since, dry_run, as_json)
         else:
             show(as_json)
     _run_with_refetch(run)

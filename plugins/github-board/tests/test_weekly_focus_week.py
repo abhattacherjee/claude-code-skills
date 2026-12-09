@@ -229,6 +229,22 @@ def test_cli_bad_since_exits_two(wf, value, capsys):
     assert "--since YYYY-MM-DD" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("argv", [
+    ["sync", "--dry-run"],
+    ["set", "This week", "app#1", "--dry-run"],
+    ["pick", "app#1", "--dry-run"],
+    ["start", "app#1", "--dry-run"],
+    ["show", "--dry-run"],
+])
+def test_cli_rejects_dry_run_for_other_commands(wf, gb_config, argv, capsys):
+    with pytest.raises(SystemExit) as exc:
+        wf.main(argv)
+    assert exc.value.code == 2
+    assert capsys.readouterr().err == (
+        "weekly-focus: --dry-run works only with ensure-week-field and backfill-week\n"
+    )
+
+
 def test_cli_previews_default_range_even_without_a_board(wf, monkeypatch, gb_config, capsys):
     class FixedDate(datetime.date):
         @classmethod
