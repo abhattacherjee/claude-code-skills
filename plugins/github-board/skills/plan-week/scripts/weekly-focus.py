@@ -35,6 +35,9 @@ like "what do I work on next") is the normal way to use this.
   weekly-focus.py show [--json]   print open items by Focus and Lane, with milestone;
                                   flags This week items outside their repo's current milestone
                                   and in-progress items outside the plan (unplanned)
+  weekly-focus.py ensure-week-field [--since YYYY-MM-DD] [--dry-run] [--json]
+                                  create or extend the board's Week iterations, starting
+                                  with last week's Monday by default
   weekly-focus.py init [--force] [--from FILE]
                                   write the config from a JSON payload ({"owner", "plan_week",
                                   optional "create_board"}) on stdin, or from FILE. Refuses
@@ -103,6 +106,9 @@ GH_RETRY_DELAY = 3
 STALE_DAYS = 21          # a board card counts as in progress only if its issue moved this recently
 DRAIN_DAYS = 7
 DRAIN_MAX = 100          # limit writes to avoid secondary rate limits
+WEEK_FIELD = "Week"
+WEEK_AHEAD = 8
+WEEK_MIN_AHEAD = 2
 MIN_BUDGET = 300         # sync skips (exit 3) when fewer GraphQL points than this are left
 EXIT_SKIPPED = 3
 KEY_RE = re.compile(r"^[A-Za-z0-9_.-]+#\d+$")
@@ -318,6 +324,11 @@ _PROJECTS_Q = (
 _FIELDS_Q = (
     'query{user(login:"%s"){projectV2(number:%%d){fields(first:100){nodes{'
     "... on ProjectV2SingleSelectField{id name options{id name}} ... on ProjectV2Field{id name}}}}}}")
+_WEEK_FIELDS_Q = (
+    'query{user(login:"%s"){projectV2(number:%%d){fields(first:100){nodes{'
+    "__typename ... on ProjectV2FieldCommon{id name dataType} "
+    "... on ProjectV2IterationField{configuration{duration startDay iterations{id startDate duration title} "
+    "completedIterations{id startDate duration title}}}}}}}}")
 _BOARD_ITEMS_Q = (
     'query($endCursor:String){user(login:"%s"){projectV2(number:%%d){items(first:100,after:$endCursor){'
     "pageInfo{hasNextPage endCursor} nodes{id "
@@ -325,13 +336,13 @@ _BOARD_ITEMS_Q = (
     'lane:fieldValueByName(name:"Lane"){... on ProjectV2ItemFieldSingleSelectValue{name}} '
     'status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}} '
     "content{... on Issue{number title state closedAt repository{name owner{login}}}}}}}}}")
-PROJECTS_Q = FIELDS_Q = BOARD_ITEMS_Q = PR_LINKED_Q = ""   # set by apply_config()
+PROJECTS_Q = FIELDS_Q = WEEK_FIELDS_Q = BOARD_ITEMS_Q = PR_LINKED_Q = ""   # set by apply_config()
 
 
 def apply_config(cfg):
     """Set this module's settings from a validated github-board config (gbconfig.load())."""
     global CONFIG, OWNER, TITLE, FROZEN, ALWAYS, LANES, DEFAULT_LANE, SCHEDULE, CAPACITY, LAUNCHD
-    global PROJECTS_Q, FIELDS_Q, BOARD_ITEMS_Q, PR_LINKED_Q
+    global PROJECTS_Q, FIELDS_Q, WEEK_FIELDS_Q, BOARD_ITEMS_Q, PR_LINKED_Q
     pw = cfg["plan_week"]
     CONFIG = cfg
     OWNER = cfg["owner"]
@@ -346,6 +357,7 @@ def apply_config(cfg):
     FIELDS["Lane"] = [lane["name"] for lane in LANES] + [DEFAULT_LANE]
     PROJECTS_Q = _PROJECTS_Q % OWNER
     FIELDS_Q = _FIELDS_Q % OWNER
+    WEEK_FIELDS_Q = _WEEK_FIELDS_Q % OWNER
     BOARD_ITEMS_Q = _BOARD_ITEMS_Q % OWNER
     PR_LINKED_Q = _PR_LINKED_Q % OWNER
 
@@ -360,12 +372,18 @@ def list_projects():
     return _cached("projects", read)
 
 
-def find_or_create_project():
+def find_or_create_project(dry_run=False):
+    def lookup():
+        return next((q for q in list_projects() if q["title"] == TITLE), None)
+
+    if dry_run:
+        return lookup()
+
     def find():
         hit = _cache_read("project", TITLE)
         if isinstance(hit, dict) and all(k in hit for k in ("id", "number", "url")):
             return hit
-        p = next((q for q in list_projects() if q["title"] == TITLE), None)
+        p = lookup()
         if p is None:
             p = gh("project", "create", "--owner", OWNER, "--title", TITLE, "--format", "json")
         _cache_write({k: p.get(k) for k in ("id", "number", "url", "title")}, "project", TITLE)
@@ -383,6 +401,100 @@ def field_map(num):
              "--jq", ".data.user.projectV2.fields.nodes[]", parse=False)
     fields = (json.loads(l) for l in raw.splitlines() if l.strip())
     return {f["name"]: f for f in fields if f.get("name")}
+
+
+def monday(d):
+    return d - datetime.timedelta(days=d.weekday())
+
+
+def week_title(start):
+    return f"Week of {start}"
+
+
+def week_field(num):
+    body = gh("api", "graphql", "-f", f"query={WEEK_FIELDS_Q % int(num)}")
+    nodes = body["data"]["user"]["projectV2"]["fields"]["nodes"]
+    field = next((node for node in nodes if node.get("name") == WEEK_FIELD), None)
+    if field is None:
+        return None
+
+    hint = f"Delete or fix the {WEEK_FIELD} field on the board."
+    if field["dataType"] != "ITERATION":
+        raise BoardSetupError(f"board #{num}: {WEEK_FIELD} has type {field['dataType']}. {hint}")
+    config = field["configuration"]
+    if config["duration"] != 7:
+        raise BoardSetupError(f"board #{num}: {WEEK_FIELD} must use 7-day iterations. {hint}")
+
+    weeks = []
+    for it in config["iterations"] + config["completedIterations"]:
+        try:
+            start = datetime.date.fromisoformat(it["startDate"])
+        except (TypeError, ValueError):
+            raise BoardSetupError(f"board #{num}: invalid Week start {it['startDate']!r}. {hint}") from None
+        if start.weekday() != 0 or it["duration"] != 7:
+            raise BoardSetupError(f"board #{num}: iteration {it['id']} must start on a Monday "
+                                  f"and last 7 days. {hint}")
+        weeks.append({"id": it["id"], "start": start.isoformat(), "duration": it["duration"],
+                      "title": it["title"]})
+    return {"id": field["id"], "iterations": sorted(weeks, key=lambda it: it["start"])}
+
+
+def _week_input(it):
+    """GraphQL iteration input. Omitting an existing id would clear that week's item values."""
+    iteration_id = f'id:{json.dumps(it["id"])},' if "id" in it else ""
+    return (f'{{{iteration_id}startDate:{json.dumps(it["start"])},duration:{it["duration"]},'
+            f'title:{json.dumps(it["title"], ensure_ascii=False)}}}')
+
+
+def ensure_week_field(num, pid, since, today=None, dry_run=False):
+    start = monday(since)
+    this_week = monday(today or datetime.date.today())
+    end = this_week + datetime.timedelta(weeks=WEEK_AHEAD)
+    # A missing board in a dry run has no fields to query.
+    field = None if dry_run and num is None else week_field(num)
+    existing = field["iterations"] if field else []
+    if existing:
+        first = datetime.date.fromisoformat(existing[0]["start"])
+        last = datetime.date.fromisoformat(existing[-1]["start"])
+        if start >= first and last >= this_week + datetime.timedelta(weeks=WEEK_MIN_AHEAD):
+            return field, "unchanged"
+        start, end = min(start, first), max(end, last)
+    elif field is not None and start > end:
+        return field, "unchanged"
+
+    starts = {it["start"] for it in existing}
+    weeks = list(existing)
+    for offset in range(0, (end - start).days + 1, 7):
+        day = (start + datetime.timedelta(days=offset)).isoformat()
+        if day not in starts:
+            weeks.append({"start": day, "duration": 7, "title": week_title(day)})
+    weeks.sort(key=lambda it: it["start"])
+    if dry_run:
+        virtual = [it if "id" in it else dict(it, id="new:" + it["start"]) for it in weeks]
+        return ({"id": field["id"] if field else None, "iterations": virtual},
+                "would-extend" if field else "would-create")
+
+    inputs = ",".join(_week_input(it) for it in weeks)
+    config = f'iterationConfiguration:{{startDate:"{start}",duration:7,iterations:[{inputs}]}}'
+    if field is None:
+        query = ('mutation($projectId:ID!){createProjectV2Field(input:{projectId:$projectId,'
+                 f'dataType:ITERATION,name:{json.dumps(WEEK_FIELD)},{config}'
+                 '}){projectV2Field{__typename}}}')
+        gh("api", "graphql", "-f", f"query={query}", "-f", f"projectId={pid}")
+    else:
+        query = ('mutation($fieldId:ID!){updateProjectV2Field(input:{fieldId:$fieldId,'
+                 + config + '}){projectV2Field{__typename}}}')
+        gh("api", "graphql", "-f", f"query={query}", "-f", f"fieldId={field['id']}")
+
+    refreshed = week_field(num)
+    by_id = {it["id"]: it["start"] for it in refreshed["iterations"]} if refreshed else {}
+    lost = [it["id"] for it in existing if by_id.get(it["id"]) != it["start"]]
+    if lost:
+        raise BoardSetupError(f"board #{num}: Week iteration ids lost or moved: {', '.join(lost)}. "
+                              "Item stamps may be lost.")
+    if refreshed is None:
+        raise BoardSetupError(f"board #{num}: {WEEK_FIELD} field missing after writing it")
+    return refreshed, "extended" if field else "created"
 
 
 def _fields_complete(out):
@@ -867,8 +979,7 @@ def in_progress_keys(open_keys=None):
 
 def week_start(today=None):
     """Date of the most recent Monday (today, if today is Monday)."""
-    today = today or datetime.date.today()
-    return today - datetime.timedelta(days=today.weekday())
+    return monday(today or datetime.date.today())
 
 
 def closed_since(start):
@@ -1308,7 +1419,36 @@ def show(as_json=False):
         print(f"warning: {w}", file=sys.stderr)
 
 
-COMMANDS = ("sync", "set", "pick", "start", "show", "init", "config")
+COMMANDS = ("sync", "set", "pick", "start", "show", "init", "config", "ensure-week-field")
+
+
+def _week_since(args, today):
+    if not args:
+        return monday(today) - datetime.timedelta(weeks=1)
+    if len(args) != 2 or args[0] != "--since":
+        print("usage: ensure-week-field [--since YYYY-MM-DD] [--dry-run] [--json]", file=sys.stderr)
+        sys.exit(2)
+    try:
+        since = datetime.date.fromisoformat(args[1])
+        if since.isoformat() == args[1]:
+            return since
+    except ValueError:
+        pass
+    print(f"weekly-focus: expected --since YYYY-MM-DD, got {args[1]!r}", file=sys.stderr)
+    sys.exit(2)
+
+
+def ensure_week_field_cmd(since, today, dry_run, as_json):
+    project = find_or_create_project(dry_run=dry_run) or {}
+    field, action = ensure_week_field(project.get("number"), project.get("id"), since, today, dry_run)
+    weeks = field["iterations"]
+    first = weeks[0]["start"] if weeks else None
+    last = weeks[-1]["start"] if weeks else None
+    if as_json:
+        print(json.dumps({"action": action, "id": field["id"], "first": first, "last": last,
+                          "weeks": len(weeks)}))
+    else:
+        print(f"week field: {action} ({first or '-'} .. {last or '-'}, {len(weeks)} weeks)")
 
 
 def init_cmd(args):
@@ -1331,7 +1471,7 @@ def main(argv):
     if argv[:1] and argv[0] in ("-h", "--help", "help"):
         print(__doc__)
         return
-    args = [a for a in argv if a not in ("--json", "--no-cache")]
+    args = [a for a in argv if a not in ("--json", "--no-cache", "--dry-run")]
     as_json = "--json" in argv
     if "--no-cache" in argv:
         CACHE_MODE = "off"
@@ -1342,6 +1482,9 @@ def main(argv):
     if cmd == "init":
         init_cmd(args[1:])
         return
+    if cmd == "ensure-week-field":
+        today = datetime.date.today()
+        since = _week_since(args[1:], today)
     apply_config(gbconfig.load(require=("plan_week",)))
     if cmd == "config":
         print(json.dumps(CONFIG, indent=2))
@@ -1356,6 +1499,8 @@ def main(argv):
             pick(args[1:])
         elif cmd == "start":
             start(args[1:])
+        elif cmd == "ensure-week-field":
+            ensure_week_field_cmd(since, today, "--dry-run" in argv, as_json)
         else:
             show(as_json)
     _run_with_refetch(run)
