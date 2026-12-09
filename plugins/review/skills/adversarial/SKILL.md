@@ -375,7 +375,7 @@ On a PR you did not write, Claude's findings are posted. Adversary findings get 
 
 - Exit 1 or 2: `sink.sh` itself failed. Show the error.
 
-The audit trail's `post` step waits at least 1 s between writes, shared by every run on the machine, and retries after GitHub's secondary rate limit (`Retry-After`, else a back-off from 60 s, at most 5 minutes of waiting per run). Run the `sink.sh` step in the foreground with the Bash tool's `timeout` set to 600000 ms; the default 120 s can kill it during a back-off, and a rerun later posts only what is missing. The `PR_AUDIT_*` settings are listed in `../deep/references/audit-trail.md`.
+The audit trail's `post` step waits at least 1 s between writes, shared by every run on the machine, and retries once per run after GitHub's secondary rate limit (`Retry-After`, else a back-off of 300 s, at most 360 s of waiting per run), then reports. Run the `sink.sh` step in the foreground with the Bash tool's `timeout` set to 600000 ms; the default 120 s can kill it during a back-off, and a rerun later posts only what is missing. The `PR_AUDIT_*` settings are listed in `../deep/references/audit-trail.md`.
 
 The run directory (`<RUN_DIR>`) keeps `round-1.json`. Give the user its path.
 

@@ -53,7 +53,7 @@ detect-mode → R1 parallel independent discovery → R2 parallel symmetric cros
 
 ### Modes
 
-- **PR mode** (a PR exists for the current branch): reviews `gh pr diff`, then saves the exchange on the PR. There is one thread per finding, the opposing model's verdict is a reply, refuted threads are resolved, and one summary review is posted. `--no-post` skips posting.
+- **PR mode** (a PR exists for the current branch): reviews `gh pr diff`, then saves the exchange on the PR. It posts one summary review per round with every finding, the opposing model's verdict and the rest of the exchange, and edits it in place on a rerun. This keeps GitHub's per-account rate limit from blocking other sessions (#341). `--no-post` skips posting.
 - **Local mode** (no PR found): reviews the working tree against the merge base with the base branch: committed, staged and unstaged changes to tracked files. Your index is not touched. The base is `--base <branch>` if you pass it, else a guess from the branch prefix (`feature/*` to `develop`, `release/*` and `hotfix/*` to `main`, else the repo default). A guessed base that does not exist falls back to the repo default branch with a note on stderr; if no base exists the run stops. Untracked files are left out and listed on stderr (paths only), because the diff is sent to the adversary model (Codex or Gemini) and an untracked file may hold a secret. `--include-untracked` adds them, but files named like secrets (`.env`, `.env.*`, `*.env`, `.envrc`, `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `id_dsa*`, `*credentials*`, `*.p12`, `*.pfx`, `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`) are never sent. It prints a terminal report and writes a gitignored `<branch>.adversarial-review.md` file.
 
 ### Degradation
