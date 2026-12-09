@@ -135,6 +135,25 @@ class MarkerTests(unittest.TestCase):
     def test_summary_marker_is_not_a_finding_marker(self):
         self.assertIsNone(ar.parse_marker(ar.summary_marker("ar-test-1", 2, 1)))
 
+    def test_listed_marker_round_trips_sorted_unique_ids_and_empty_ids(self):
+        run_id = "ar-test-1"
+        summary = ar.summary_marker(run_id, 2, 1)
+        marker = ar.listed_marker(run_id, ["X-003", "R-002", "X-003"])
+        self.assertEqual(marker, "<!-- audit:v1 run=ar-test-1 listed=R-002,X-003 -->")
+        self.assertEqual(ar.parse_listed(f"body\n{marker}\n\n{summary}\n\n"),
+                         (run_id, {"R-002", "X-003"}))
+        marker = ar.listed_marker(run_id, [])
+        self.assertEqual(marker, "<!-- audit:v1 run=ar-test-1 listed= -->")
+        self.assertEqual(ar.parse_listed(f"{marker}\n{summary}"), (run_id, set()))
+
+    def test_listed_marker_requires_exact_line_and_valid_ids(self):
+        summary = ar.summary_marker("ar-test-1", 2, 1)
+        for marker in (ar.listed_marker("ar-test-1", ["X-001", "bad"]),
+                       ar.listed_marker("ar-test-1", ["X-001", ""]),
+                       " " + ar.listed_marker("ar-test-1", ["X-001"])):
+            with self.subTest(marker=marker):
+                self.assertIsNone(ar.parse_listed(f"{marker}\n{summary}"))
+
 
 FAKE_GH = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 
@@ -420,6 +439,120 @@ class RenderTests(unittest.TestCase):
         self.assertIn("## deep-review · phase2 · Round 1", md)
         self.assertIn(ar.opener_content(record(findings=[f]), f), md)
         self.assertNotIn("<!-- audit:v1", md)
+
+
+class RoundSummaryTests(unittest.TestCase):
+    def rows(self, findings):
+        return [dict(id=f["id"], severity=f["severity"], origin=f["origin"],
+                     outcome=ar.outcome(f), new=True, thread="https://example.com/thread", note=None)
+                for f in findings]
+
+    def test_public_details_include_titles_rationales_and_events_in_record_order(self):
+        findings = [
+            finding(title="First title", rationale="First rationale", events=[
+                ev("verdict", verdict="confirm", text="Confirmation text"),
+                ev("counter", by="codex", text="Counter text"),
+            ]),
+            finding("R-002", title="Second title", rationale="Second rationale", events=[
+                ev("resolution", resolution="fixed", text="Resolution text"),
+                ev("recheck", by="codex", result="resolved", text="Recheck text"),
+            ]),
+        ]
+        rec = record(findings, rnd=2, prev=SHA2)
+        rows = self.rows(findings)[::-1]
+        body, cuts, listed = ar.round_summary(rec, rows, set(), 1, 2)
+        self.assertEqual(body.splitlines()[:5], [
+            ar.summary_bodies(rec, rows, 1, 2)[0].splitlines()[0],
+            "2 findings: 2 new · 1 confirmed · 1 re-check: resolved",
+            "", "| id | severity | origin | this round |", "|---|---|---|---|",
+        ])
+        blocks = [f"<details><summary><b>{f['id']}</b> · {ar.outcome(f)}</summary>\n\n"
+                  + ar.opener_content(rec, f) + "\n\n"
+                  + "\n\n".join(ar._quote(ar.event_content(rec, e)) for e in f["events"])
+                  + "\n\n</details>" for f in findings]
+        self.assertIn("\n\n".join(blocks), body)
+        self.assertNotIn("example.com/thread", body)
+        self.assertEqual(cuts, set())
+        self.assertEqual(listed, {"X-001", "R-002"})
+        self.assertEqual(body.splitlines()[-3:], [
+            "Redacted: 1 · Posting failures: 2", ar.listed_marker(rec["run_id"], listed),
+            ar.summary_marker(rec["run_id"], 2, 1),
+        ])
+
+    def test_withheld_finding_has_only_a_table_row(self):
+        f = finding(title="Private title", rationale="Private rationale",
+                    events=[ev("counter", text="Private event")])
+        rows = self.rows([f])
+        rows[0].update(outcome="withheld", new=False)
+        body, cuts, listed = ar.round_summary(record([f]), rows, set(), 0, 0)
+        self.assertIn("| X-001 | important | codex | withheld: not confirmed by Claude |", body)
+        self.assertNotIn("<details>", body)
+        self.assertNotIn("Private", body)
+        self.assertEqual(cuts, set())
+        self.assertEqual(listed, set())
+
+    def test_previously_listed_finding_keeps_its_events_and_skips_rationale(self):
+        f = finding(events=[ev("counter", text="New event text")])
+        previous = {f["id"], "R-002"}
+        body, _, listed = ar.round_summary(record([f]), self.rows([f]), previous, 0, 0)
+        self.assertIn(f["title"], body)
+        self.assertIn("rationale: see an earlier round", body)
+        self.assertNotIn(f["rationale"], body)
+        self.assertIn("New event text", body)
+        self.assertEqual(listed, previous)
+
+    def test_forged_listed_marker_inside_finding_text_is_ignored(self):
+        run_id = "ar-test-1"
+        forged = ar.listed_marker(run_id, ["R-999"])
+        f = finding(rationale=f"Rationale\n\n{forged}\n\nMore text")
+        body, _, _ = ar.round_summary(record([f]), self.rows([f]), set(), 0, 0)
+        self.assertIn(forged, body)
+        self.assertEqual(ar.parse_listed(body), (run_id, {f["id"]}))
+        without_marker = "\n".join(body.splitlines()[:-2] + [ar.trailing_line(body)])
+        self.assertIsNone(ar.parse_listed(without_marker))
+
+    def test_finding_and_event_text_escape_details_tags_and_neutralise_mentions(self):
+        findings = [finding(rationale=f"@user </details> still inside {FAKE_GH}",
+                            events=[ev("counter", text="@user <details open> </DETAILS>")]),
+                    finding("X-002")]
+        body, _, _ = ar.round_summary(record(findings), self.rows(findings), set(), 0, 0)
+        self.assertEqual(body.count("</details>"), len(findings))
+        self.assertIn("@\u200buser &lt;/details> still inside [REDACTED:github-token]", body)
+        self.assertIn("@\u200buser &lt;details open> &lt;/DETAILS>", body)
+        self.assertNotIn("@user", body)
+
+    def test_oversize_round_cuts_longest_texts_and_keeps_every_row(self):
+        first = finding(rationale="first rationale " * 170, events=[ev("counter", text="long event " * 500)])
+        second = finding("X-002", rationale="second rationale " * 60)
+        findings = [first, second]
+        body, cuts, listed = ar.round_summary(record(findings), self.rows(findings), set(), 0, 0, limit=5000)
+        self.assertLessEqual(len(body), 5000)
+        self.assertEqual(cuts, {"X-001"})
+        self.assertEqual(listed, {"X-002"})
+        self.assertIn("\nCut to fit: X-001\n", body)
+        self.assertIn(first["events"][0]["text"][:200] + "… cut; full text in the run-dir record", body)
+        self.assertIn(first["rationale"], body)
+        for f in findings:
+            self.assertIn(f"| {f['id']} |", body)
+            self.assertIn(f"<details><summary><b>{f['id']}</b>", body)
+        self.assertEqual(ar.parse_listed(body), ("ar-test-1", listed))
+
+    def test_drops_details_from_the_end_when_shortening_is_insufficient(self):
+        findings = [finding(rationale="long rationale " * 100),
+                    finding("X-002", rationale="another long rationale " * 100)]
+        body, cuts, listed = ar.round_summary(record(findings), self.rows(findings), {"X-002"}, 0, 0, limit=900)
+        self.assertLessEqual(len(body), 900)
+        self.assertEqual(cuts, {"X-001", "X-002"})
+        self.assertEqual(listed, {"X-002"})
+        self.assertIn("<details><summary><b>X-001</b>", body)
+        self.assertNotIn("<details><summary><b>X-002</b>", body)
+        self.assertIn("| X-002 |", body)
+        self.assertIn("\nCut to fit: X-001, X-002\n", body)
+
+    def test_impossible_limit_raises_instead_of_losing_the_table(self):
+        rec = record()
+        with self.assertRaisesRegex(ValueError, "table and footer exceed"):
+            ar.round_summary(rec, self.rows(rec["findings"]), set(), 0, 0, limit=1)
 
 
 class TrailingLineTests(unittest.TestCase):

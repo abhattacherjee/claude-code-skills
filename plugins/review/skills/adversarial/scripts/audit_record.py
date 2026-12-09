@@ -141,6 +141,10 @@ def summary_marker(run_id, rnd, part):
     return f"<!-- audit:v1 run={run_id} summary round={rnd} part={part} -->"
 
 
+def listed_marker(run_id, ids):
+    return f"<!-- audit:v1 run={run_id} listed={','.join(sorted(set(ids)))} -->"
+
+
 def parse_marker(body):
     match = MARKER_RE.search(body or "")
     if not match:
@@ -338,7 +342,7 @@ def _cell(text):
 NO_ROOM_NOTE = "Details for findings with no thread were too long to include; they are in the run dir."
 
 
-def summary_bodies(rec, rows, redacted, failures, details="", limit=MAX_BODY):
+def _summary_lines(rec, rows, redacted, failures):
     prev_txt = _prev_suffix(rec)
     title = f"**{rec['skill']} · {rec['phase']} · Round {rec['round']}"
     title, _ = posted_text(title)
@@ -346,6 +350,12 @@ def summary_bodies(rec, rows, redacted, failures, details="", limit=MAX_BODY):
     counts = Counter(r["outcome"] for r in rows)
     parts = [f"{sum(1 for r in rows if r['new'])} new"] + [f"{n} {k}" for k, n in sorted(counts.items())]
     count_line = f"{len(rows)} findings: " + " · ".join(parts)
+    footer = f"Redacted: {redacted} · Posting failures: {failures}"
+    return title, tail, count_line, footer
+
+
+def summary_bodies(rec, rows, redacted, failures, details="", limit=MAX_BODY):
+    title, tail, count_line, footer = _summary_lines(rec, rows, redacted, failures)
     table_head = "| id | severity | origin | this round | thread |\n|---|---|---|---|---|"
     lines = []
     for r in rows:
@@ -363,7 +373,6 @@ def summary_bodies(rec, rows, redacted, failures, details="", limit=MAX_BODY):
             link = f"no thread: {_cell(note)}"
         row = f"| {_cell(r['id'])} | {_cell(r['severity'])} | {_cell(r['origin'])} | {_cell(status)} | {link} |"
         lines.append(neutralize_mentions(row))
-    footer = f"Redacted: {redacted} · Posting failures: {failures}"
     fixed = len(title) + len(tail) + len(count_line) + len(table_head) + len(footer) + 200
     budget = limit - fixed
     chunks = [[]]
@@ -396,6 +405,99 @@ def _quote(text):
     return "> " + text.replace("\n", "\n> ")
 
 
+def _escape_details(text):
+    return re.sub(r"</?details", lambda m: "&lt;" + m[0][1:], text, flags=re.IGNORECASE)
+
+
+def _round_text(text):
+    return _escape_details(posted_text(text)[0])
+
+
+def round_summary(rec, rows, listed_before, redacted, failures, limit=MAX_BODY):
+    """Render one summary, returning its body, cut ids, and cumulative listed ids.
+
+    Raise ValueError if the required table and footer cannot fit within limit.
+    """
+    title, tail, count_line, footer = _summary_lines(rec, rows, redacted, failures)
+    lines = [_escape_details(title) + tail, count_line, "",
+             "| id | severity | origin | this round |", "|---|---|---|---|"]
+    outcomes = {}
+    for row in rows:
+        status = row["outcome"]
+        if status == "withheld":
+            status = "withheld: not confirmed by Claude"
+        else:
+            outcomes[row["id"]] = _round_text(status)
+        cells = (row["id"], row["severity"], row["origin"], status)
+        lines.append(neutralize_mentions("| " + " | ".join(map(_cell, cells)) + " |"))
+    header = "\n".join(lines)
+
+    blocks = {}
+    candidates = []
+    cut_note = "… cut; full text in the run-dir record"
+
+    def add_text(fid, parts, text, render):
+        full = render(text)
+        if len(text) > 200:
+            short = render(text[:200] + cut_note)
+            if len(short) < len(full):
+                candidates.append((len(text), fid, len(parts), short))
+        parts.append(full)
+
+    rec = dict(rec, phase=_round_text(rec["phase"]))
+    for f in rec["findings"]:
+        fid = f["id"]
+        if fid not in outcomes:
+            continue
+        parts = [f"<details><summary><b>{fid}</b> · {outcomes[fid]}</summary>"]
+        public = dict(f, title=_round_text(f["title"]), category=_round_text(f["category"]))
+        if fid in listed_before:
+            parts.append(opener_content(rec, dict(public, rationale="rationale: see an earlier round")))
+        else:
+            add_text(fid, parts, _round_text(f["rationale"]),
+                     lambda text: opener_content(rec, dict(public, rationale=text)))
+        for event in f["events"]:
+            add_text(fid, parts, _round_text(event["text"]),
+                     lambda text: _quote(event_content(rec, dict(event, text=text))))
+        parts.append("</details>")
+        blocks[fid] = parts
+
+    cut_ids = set()
+    listed_ids = set(listed_before) | blocks.keys()
+    run_id = rec["run_id"]
+    mark = summary_marker(run_id, rec["round"], 1)
+
+    def ending():
+        cut_line = f"\nCut to fit: {', '.join(sorted(cut_ids))}" if cut_ids else ""
+        return f"{footer}{cut_line}\n{listed_marker(run_id, listed_ids)}\n{mark}"
+
+    # Include the blank line after each block and between its parts.
+    size = len(header) + 2 + sum(sum(len(part) + 2 for part in parts) for parts in blocks.values())
+    if size + len(ending()) > limit:
+        candidates.sort(key=lambda candidate: candidate[0], reverse=True)
+        for _, fid, index, short in candidates:
+            parts = blocks[fid]
+            size += len(short) - len(parts[index])
+            parts[index] = short
+            cut_ids.add(fid)
+            if fid not in listed_before:
+                listed_ids.discard(fid)
+            if size + len(ending()) <= limit:
+                break
+
+    while size + len(ending()) > limit and blocks:
+        fid, parts = blocks.popitem()
+        size -= sum(len(part) + 2 for part in parts)
+        cut_ids.add(fid)
+        if fid not in listed_before:
+            listed_ids.discard(fid)
+
+    tail = ending()
+    if size + len(tail) > limit:
+        raise ValueError("round summary table and footer exceed the body limit")
+    return "\n\n".join([header, *("\n\n".join(parts) for parts in blocks.values()), tail]), cut_ids, listed_ids
+
+
 def no_thread_details(rec, findings):
     if not findings:
         return "", Counter()
@@ -419,6 +521,22 @@ def trailing_line(body):
         if stripped:
             return stripped
     return ""
+
+
+def parse_listed(body):
+    """Read the listed marker immediately above the trailing summary marker."""
+    lines = (line for line in reversed((body or "").split("\n")) if line.strip())
+    summary = next(lines, "").strip()
+    if not re.fullmatch(r"<!-- audit:v1 run=[A-Za-z0-9._-]{1,64} summary round=\d+ part=\d+ -->", summary):
+        return None
+    line = next(lines, "").removesuffix("\r")
+    match = re.fullmatch(r"<!-- audit:v1 run=(?P<run>[A-Za-z0-9._-]{1,64}) listed=(?P<ids>[^ ]*) -->", line)
+    if not match:
+        return None
+    ids = set(match["ids"].split(",")) if match["ids"] else set()
+    if any(not FINDING_ID_RE.fullmatch(fid) for fid in ids):
+        return None
+    return match["run"], ids
 
 
 def markdown(rec):
