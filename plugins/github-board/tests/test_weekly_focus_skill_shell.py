@@ -121,7 +121,7 @@ def test_each_plan_week_command_runs_in_a_fresh_shell(shell, tmp_path):
         assert r.returncode == 0 and "STUB " in r.stdout, f"{shell}: {cmd!r} failed: {r.stderr}"
 
 
-KNOWN = {"sync", "show", "set", "init", "config"}
+KNOWN = {"sync", "show", "set", "init", "config", "ensure-week-field", "backfill-week"}
 
 
 def test_every_weekly_focus_command_is_a_known_subcommand():

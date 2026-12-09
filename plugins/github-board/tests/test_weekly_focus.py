@@ -452,7 +452,7 @@ def test_week_start_midweek(wf):
 # ---- sync: in-progress promotion and change report ------------------------
 
 class Board:
-    """Records set_opt/add calls on a fake board."""
+    """Records card additions and field edits on a fake board."""
 
     def __init__(self, wf, monkeypatch, *, items, issues, current, in_progress, closed=(),
                  stale=(), failed=(), rate=({"remaining": 5000, "used": 100},
@@ -469,13 +469,20 @@ class Board:
         monkeypatch.setattr(wf, "rate_limit", fake_rate)
         self.sets = []
         self.adds = []
+        self.weeks = []
         fields = {"Focus": {"id": "F", "opts": {"This week": "tw", "Next": "nx", "Later": "lt"}},
                   "Lane": {"id": "L", "opts": {"Product": "pr", "Tooling": "tl", "Security": "sc", "Season": "se"}},
                   "Status": {"id": "S", "opts": {"Todo": "td", "In Progress": "ip", "Done": "dn"}}}
         monkeypatch.setattr(wf, "find_or_create_project",
-                            lambda: {"number": 36, "id": "PID", "url": "URL36"})
+                            lambda dry_run=False: {"number": 36, "id": "PID", "url": "URL36"})
         monkeypatch.setattr(wf, "write_readme", lambda n: None)
         monkeypatch.setattr(wf, "ensure_fields", lambda n: fields)
+        starts = [datetime.date(2026, 9, 21) + datetime.timedelta(weeks=i) for i in range(4)]
+        weeks = [{"id": f"w{day:%m%d}", "start": day.isoformat(), "duration": 7, "title": wf.week_title(day)}
+                 for day in starts]
+        monkeypatch.setattr(wf, "ensure_week_field", lambda num, pid, since, today=None, dry_run=False:
+                            ({"id": "W", "iterations": weeks}, "unchanged"))
+        monkeypatch.setattr(wf, "set_iteration", lambda *args: self.weeks.append(args))
         monkeypatch.setattr(wf, "board_items", lambda n: self._board())
         monkeypatch.setattr(wf, "open_issues", lambda: issues)
         monkeypatch.setattr(wf, "current_milestones", lambda repos: current)
@@ -669,6 +676,7 @@ def test_sync_json_shape_and_human_output(wf, monkeypatch, capsys):
     assert set(out) == {"url", "current", "added", "started", "stopped", "stale_in_progress",
                         "lane_changed", "focus_filled", "unplanned", "new_since_monday", "closed_since_monday",
                         "done_this_week", "marked_done", "backfilled", "drained", "drain_left",
+                        "week_field", "week_stamped", "week_left", "week_skipped", "week_error",
                         "graphql_cost", "config_warnings"}
     assert out["url"] == "URL36" and out["current"] == {"app": "v1.0"}
 
@@ -1130,7 +1138,7 @@ def test_closed_since_filters_on_the_local_close_date(wf, monkeypatch):
         {"number": 1, "closedAt": "2026-09-29T02:00:00Z", "repository": {"name": "app"}},   # Mon local
         {"number": 2, "closedAt": "2026-09-28T05:00:00Z", "repository": {"name": "app"}}])  # Sun local
     assert wf.closed_since(datetime.date(2026, 9, 28)) == {
-        "app#1": {"reason": None, "labels": []}}
+        "app#1": {"reason": None, "labels": [], "closed_at": "2026-09-29T02:00:00Z"}}
     assert "closed:>=2026-09-27" in " ".join(seen[0])     # asked from a day earlier
 
 
@@ -1143,7 +1151,7 @@ def test_closed_since_week_start_boundary(wf, monkeypatch):
         {"number": 2, "closedAt": "2026-09-27T14:59:59Z", "repository": {"name": "app"},
          "stateReason": "COMPLETED", "labels": {"nodes": []}}])
     assert wf.closed_since(datetime.date(2026, 9, 28)) == {
-        "app#1": {"reason": "COMPLETED", "labels": ["security"]}}
+        "app#1": {"reason": "COMPLETED", "labels": ["security"], "closed_at": "2026-09-27T15:00:00Z"}}
     query = " ".join(seen[0])
     assert "closed:>=2026-09-27" in query
     assert "stateReason" in query and "labels(first:20){nodes{name}}" in query
@@ -1228,8 +1236,9 @@ def test_board_items_uses_one_lean_graphql_query_and_keeps_the_old_shape(wf, mon
 
     def fake(*args, parse=True, **kw):
         seen.append(args)
-        rows = [_item_node("a", 1, focus="This week", status="In Progress", title="one"),
-                _item_node("b", 2, focus=None, lane=None, status=None),
+        rows = [dict(_item_node("a", 1, focus="This week", status="In Progress", title="one"),
+                     week={"iterationId": "w0921"}),
+                dict(_item_node("b", 2, focus=None, lane=None, status=None), week=None),
                 {"id": "pr", "content": {}},                        # PR / draft: skipped
                 {"id": "d", "content": {"title": "draft"}}]
         return "\n".join(json.dumps(r) for r in rows)
@@ -1238,11 +1247,13 @@ def test_board_items_uses_one_lean_graphql_query_and_keeps_the_old_shape(wf, mon
     assert len(seen) == 1 and seen[0][:3] == ("api", "graphql", "--paginate")
     q = next(a for a in seen[0] if a.startswith("query="))
     assert "projectV2(number:36)" in q and "fieldValueByName" in q
+    assert 'week:fieldValueByName(name:"Week"){... on ProjectV2ItemFieldIterationValue{iterationId}}' in q
     assert set(items) == {"app#1", "app#2"}
     assert items["app#1"] == {"id": "a", "focus": "This week", "lane": "Product",
-                              "status": "In Progress", "title": "one",
+                              "status": "In Progress", "title": "one", "week": "w0921",
                               "content": {"number": 1, "state": "OPEN", "repository": "app", "closed_at": None}}
     assert (items["app#2"]["focus"], items["app#2"]["lane"], items["app#2"]["status"]) == (None,) * 3
+    assert items["app#2"]["week"] is None
 
 
 def test_no_read_goes_through_gh_project_list_field_list_or_item_list(wf, monkeypatch):

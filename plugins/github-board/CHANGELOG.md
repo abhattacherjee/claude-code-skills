@@ -2,6 +2,12 @@
 
 All notable changes to the **github-board** plugin are documented here.
 
+## [1.9.0] - 2026-12-09
+
+### Added
+
+- `plan-week` 2.4.0: a `Week` iteration field on the Weekly Focus board (#455). `sync` creates it when missing and stamps every closed issue's card with the week its issue closed in (local date of `closedAt`), whoever closed it; a card reopened and closed in another week is restamped. The board view `status:Done week:@current` then lists this week's finished work. `weekly-focus.py backfill-week --since YYYY-MM-DD [--dry-run]` stamps older weeks, and `ensure-week-field` only creates or extends the field. Every field update resends each existing iteration id and checks them afterwards, since GitHub clears every stamp on an iteration sent back without its id.
+
 ## [1.8.4] - 2026-12-01
 
 ### Fixed
