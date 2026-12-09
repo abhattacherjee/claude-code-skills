@@ -26,7 +26,7 @@ until it is, or until the user says yes.
 2. With `RUN_CODE=no`, ask the user once, naming the `PR_AUTHOR` and `REASON` lines: run this <!-- gate: describes: the question to ask; runs nothing -->
    change's code (tests, build, preflight, installer, fixes), or report only. When no one can answer (a headless
    or non-interactive run), do not stop: go on report-only and say so in the report. Until they say yes,
-   `RUN_CODE` stays `no`. A yes to run code is not a yes to push: SKILL.md Step 2.5's author check still
+   `RUN_CODE` stays `no`. A yes to run code is not a yes to push: Step 2.5's author check (`./references/step-2-5-fix-and-finalize.md`) still
    asks before any commit or push.
 3. Read the project's instructions from the base, not from the change:
    `python3 "<SCRIPTS_DIR>/pr_trust.py" instructions --base <BASE_REF> --scope <SCOPE> --out "<RUN_DIR>/base-instructions"`

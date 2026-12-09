@@ -1,11 +1,12 @@
 # Tiered lane — the `--lane tiered` steps
 
 `review:deep --lane tiered` runs the steps below in place of Phase 1 and Phase 2's R1 to R3. The
-steps use Phase 2's building blocks (Steps 2.0 to 2.6 in SKILL.md). Each step says where this lane
-differs. Scripts are written `<SCRIPTS_DIR>`, as in the other reference files.
+Phase 2 table in SKILL.md lists a separate reference for each step. The steps below say where this
+lane differs. Scripts are written `<SCRIPTS_DIR>`, as in the other reference files.
 
 Use the Step 2.6 values by name: `FIX_K`, `FIX_SHA`, `REVIEWED_SHA`, `BASE_REF`, `RECHECK_ROUND` and
-`ID_START`. This file does not redefine them. Run Step 2.0 first (`ADVERSARY`, `ADVERSARY_FLAG`),
+`ID_START`. This file does not redefine them. **Read `./references/step-2-0-pick-adversary.md` now**
+and run Step 2.0 first (`ADVERSARY`, `ADVERSARY_FLAG`),
 because T0 needs to know whether a cross-model reviewer exists.
 
 ## Contents
@@ -38,16 +39,20 @@ reviewer, so the answer is `full` whatever the script says.
   they are `full`): first wait for CI. With a PR,
   poll `gh pr checks <PR>` until nothing is pending. Any failing check: stop and tell the user. With
   no PR, and only with `RUN_CODE=yes` (SKILL.md Phase 0a), run `./scripts/commit-preflight.sh` (or
-  the repo's equivalent) and stop if it fails; with `RUN_CODE=no`, skip it and say so in the report. Then
-  run only the adversary find command from T1, with no Claude reviewers. Give it the whole diff,
-  lockfiles included; Phase 0 would leave them out, and the diff would be empty. There are no
+  the repo's equivalent) and stop if it fails; with `RUN_CODE=no`, skip it and say so in the report.
+  Then **read `./references/step-2-1-r1-discovery.md` now** and **`./references/step-2-4-converge.md`**.
+  Step 2.1 gives the exit 3 and exit 4 rules for the find command. Step 2.4 gives the synthesis
+  command for T2. Run only the adversary find command from T1, with no Claude reviewers. Give it the
+  whole diff, lockfiles included; Phase 0 would leave them out, and the diff would be empty. There are no
   Claude findings, so write `{"findings":[]}` to `<RUN_DIR>/r1-claude.json` and `{"verdicts":[]}` to
   `<RUN_DIR>/r2-<ADVERSARY>-verdicts.json` before T2: `synthesize.py` stops on a missing file. The
   adversary's findings go through T2 to T4 as usual, and T5 signs off.
 
 ### T1 Round 1
 
-In one message, launch these three, none seeing the others:
+**Read `./references/step-2-1-r1-discovery.md` now.**
+
+In one message, launch the reviewers below. Each reviews the diff independently:
 
 - `review:bug-hunter`, dispatched with `model: "sonnet"`.
 - `review:convention-reviewer`, dispatched with `model: "sonnet"`.
@@ -91,6 +96,8 @@ only test and guard defects:
 
 ### T2 Judge
 
+**Read `./references/step-2-2-r2-cross-examination.md` and `./references/step-2-4-converge.md` now.**
+
 First label the findings both sides raised. This run takes no verdict files:
 
 ```bash
@@ -119,6 +126,8 @@ T3. On the light path there are no Claude findings, so only the cross-examiner r
 
 ### T3 Tiebreak
 
+**Read `./references/step-2-3-r3-counter.md` now.**
+
 Findings that the other side refuted get Step 2.3's concede or defend turn. Collect every
 defended finding first, then make **one** `review:cross-examiner` dispatch with `model: "opus"`
 for all of them. It decides each from three things only: the finding, the defence and the cited
@@ -138,23 +147,27 @@ Only with `RUN_CODE=yes` (SKILL.md Phase 0a). In report-only mode, skip T4 and T
 is dispatched. Write the report with the survivors unfixed; its first line is
 `Not signed off: report only (<PR_AUTHOR>'s change, no code run)`.
 
+**Read `./references/step-2-5-fix-and-finalize.md` and `./references/step-2-6-recheck.md` now.**
+
 One fix wave for all survivors (`RUN_CODE=yes` only), as Step 2.5 says: check cites first, then one <!-- gate: run-code -->
 implementer sub-agent on `model: "sonnet"`. Never give the fixes to the adversary's model (Codex, or Gemini on the
 fallback path), even through a code-change tool such as `cx`: its re-check in T5 is the sign-off,
 and it must not sign off its own fixes. With Codex as the adversary, the dispatch carries the
-`cx-declined: codex-adversary:` line from `./dispatch-contract.md`. This lane never puts the
+`cx-declined: codex-adversary:` line from `./references/dispatch-contract.md`. This lane never puts the
 implementer on Opus unless the user asks for it; Step 2.5's security-gate exception does not apply here, because the adversary
 re-checks every fix in T5. Verify the fixes in your own context, as Step 2.5 says, and record
-`phase2-fix`.
+`phase2-fix`. Right after that record, set `FIX_K` and `FIX_SHA` as Step 2.6 says.
 
 ### T5 Re-check and sign-off
+
+**Read `./references/step-2-6-recheck.md` again if it is no longer in your context.**
 
 The adversary re-checks the fix range `REVIEWED_SHA..FIX_SHA` with `--prior`, until
 the `next` call prints `stop cap` (cap `RECHECK_CAP`: `--recheck-cap N`, 1 to 6, default 3; SKILL.md checks it
 before Phase 0). Step 2.6's `next` call to recheck_cap.py is the only cap check, with Codex and with
-Gemini. Right after the `phase2-fix` record, set `FIX_K` and `FIX_SHA` as Step 2.6
-says, work out `ID_START` again before each call, and add 1 to `RECHECK_ROUND` on each pass. With
-Codex, run Step 2.6 as written, including its exit-code rules. With Gemini, T6 gives the command.
+Gemini. Use `FIX_K` and `FIX_SHA` from T4, work out `ID_START` again before each call,
+and add 1 to `RECHECK_ROUND` on each pass. With Codex, run Step 2.6 as written, including its
+exit-code rules. With Gemini, T6 gives the command.
 The re-check is the sign-off:
 
 - Clean means signed off: every finding the adversary can check is `resolved`, `unchecked=0`, and
@@ -172,7 +185,7 @@ The re-check is the sign-off:
   first line says `Not signed off: re-check cap reached (<RECHECK_CAP> rounds)`.
 - Two re-check rounds in a row that each find a defect caused by the previous fix, in the same
   rule or subsystem: stop patching that rule and propose a redesign, as
-  `./redesign-stop.md` says, at any cap (`stop redesign`). The report's first line says
+  `./references/redesign-stop.md` says, at any cap (`stop redesign`). The report's first line says
   `Not signed off: redesign needed (<rule>)`.
 - A run that is not signed off prints an `Unsigned reason:` line under the first line (SKILL.md,
   Final report).
@@ -182,6 +195,8 @@ changes the design, or touches the guard behind a Critical. For that, run T1's t
 more on the fix range.
 
 ### T6 Fallbacks
+
+Each fallback names a step whose reference you should read again if it is no longer in your context.
 
 - **Codex is unavailable at the start.** Step 2.0 returns `ADVERSARY=gemini`. Gemini then does
   every adversary job in T1 to T5. For T5, run:

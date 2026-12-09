@@ -4,6 +4,13 @@ All notable changes to the **deep** skill (was `deep-review`) are documented her
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-09
+
+### Changed
+
+- `SKILL.md` fits under the 20,000-char re-attach cut after compaction (#447). Phase 1 moves to `references/phase1-legacy.md` (read only with `--lane legacy` or `--phase1-only`), and each of Steps 2.0 to 2.6 to its own reference. `tiered-lane.md` reads each at the step that first uses it. A test pins the size, every stop phrase of the old body, every named reference and each read point.
+- The quick-look pointer names `/code-review`. Phase 1 uses `composition.md`'s fallback reviewers when the optional `pr-review-toolkit` plugin is absent (#454).
+
 ## [1.9.0] - 2026-12-09
 
 ### Changed
