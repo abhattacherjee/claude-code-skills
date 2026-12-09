@@ -4,6 +4,13 @@ All notable changes to the **review** plugin are documented here.
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-09
+
+### Changed
+
+- `deep` 1.10.0: `SKILL.md` drops from 40,839 to under 17,000 chars, below the 20,000-char re-attach cut after compaction (#447). Phase 1 moves to `references/phase1-legacy.md`, read only with `--lane legacy` or `--phase1-only`. Steps 2.0 to 2.6 move to one reference each; `tiered-lane.md` reads each at the step that first uses it, Steps 2.1 and 2.4 also on the T0 `light` path.
+- `deep` 1.10.0: the quick-look pointer names `/code-review`, and Phase 1 uses `composition.md`'s fallback reviewers when the optional `pr-review-toolkit` plugin is absent (#454).
+
 ## [1.11.0] - 2026-12-09
 
 ### Changed
