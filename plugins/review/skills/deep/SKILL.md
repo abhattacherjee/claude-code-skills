@@ -39,7 +39,7 @@ depth gauntlet and a cross-model gauntlet, with every confirmed issue fixed and 
 - High-stakes changes (security-sensitive, load-bearing guards, release candidates).
 - The user explicitly asks for adversarial / multi-model / Codex / Gemini review.
 
-Not for: a quick one-shot look (use `/pr-review-toolkit:review-pr` alone) or a trivial diff.
+Not for: a quick one-shot look (use `/code-review` alone) or a trivial diff.
 
 ## Arguments
 
@@ -60,8 +60,11 @@ Not for: a quick one-shot look (use `/pr-review-toolkit:review-pr` alone) or a t
 
 ## Prerequisites & composition
 
-Phase 1 uses `pr-review-toolkit` reviewers, Phase 2 the `review:adversarial` engine and this plugin's
-agents. Read `./references/composition.md` for the fallbacks and scripts. Never silently skip a phase.
+Phase 1 runs only in the legacy lane. It uses the `pr-review-toolkit` reviewers when that optional
+plugin is installed. The plugin is often absent, so the normal path uses the fallback reviewers in
+`./references/composition.md` (`feature-dev:code-reviewer`, `Explore` or `general-purpose`). Phase 2
+uses the `review:adversarial` engine and this plugin's agents. Read `./references/composition.md`
+for the fallbacks and scripts. Never silently skip a phase.
 
 ---
 
@@ -202,6 +205,7 @@ Summarize for the user:
 
 ## Integration
 
-- `pr-review-toolkit:review-pr` — the per-dimension reviewers Phase 1 drives.
+- `pr-review-toolkit:review-pr` is optional. Phase 1 (legacy lane only) uses its per-dimension
+  reviewers when the plugin is installed. Otherwise, use the fallbacks in `./references/composition.md`.
 - `review:adversarial` — the Claude-versus-adversary engine (Codex or Gemini) Phase 2 drives, and `pr-audit.py` for the audit trail.
 - Repo `CLAUDE.md`, as of the base ref (`<RUN_DIR>/base-instructions`, Phase 0a) — commit/branch/preflight discipline and any "keep X in sync" mandates. <!-- gate: describes: lists where conventions come from -->

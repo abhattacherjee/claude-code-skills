@@ -62,7 +62,7 @@ If the adversary is not logged in, errors, times out, or returns unparseable JSO
 
 ## How `deep` works
 
-- **Phase 1** dispatches the `pr-review-toolkit` reviewers (code, tests, silent failures, types, comments) in fix and re-review rounds. It stops when every dimension returns CONVERGED in the same round, after the latest fix. If that plugin is missing, it falls back to `feature-dev:code-reviewer`, `Explore` or a `general-purpose` reviewer.
+- **Phase 1** runs only in the legacy lane. If the optional `pr-review-toolkit` plugin is installed, Phase 1 uses its reviewers for code, tests, silent failures, types and comments. The normal path uses `feature-dev:code-reviewer`, `Explore` or a `general-purpose` reviewer. It stops when every dimension returns CONVERGED in the same round after the latest fix.
 - **Targets:** the open PR's diff if the branch has one, else the working tree.
 - **Phase 2** runs the `adversarial` engine with extra rounds. R3 sends each refuted finding back to its originator to concede or defend, and direct source evidence settles factual disputes. In a Codex run, step 2.6 re-checks each fix. The round summary marks a finding as resolved when Codex verifies the fix. Only findings still open at the end of the run get an inline thread. Genuine judgment calls go to you.
 - **No usable adversary:** `deep` asks you to set one up or go on Claude-only. In Claude-only mode a second independent Claude agent judges the first's findings, with a loud banner that cross-model confirmation was skipped.
@@ -145,7 +145,7 @@ The old `deep-review` and `adversarial-review` plugins were removed in v4.0.0. I
 ## See also
 
 - `code-review` skill: the built-in all-Claude breadth review (no adversary; use it for full coverage rather than precision).
-- `pr-review-toolkit:review-pr`: the per-dimension reviewers that `deep` Phase 1 drives.
+- The optional `pr-review-toolkit` plugin supplies per-dimension reviewers for Phase 1 in the legacy lane. When it is absent, `deep` uses `feature-dev:code-reviewer`, `Explore` or a `general-purpose` reviewer.
 
 ## Compatibility
 
