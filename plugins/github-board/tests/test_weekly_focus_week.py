@@ -421,3 +421,22 @@ def test_sync_stamps_both_new_and_updated_closed_issue_backfills(wf, monkeypatch
     assert board.adds == [("app#1", "This week")]
     assert report["backfilled"] == report["week_stamped"] == ["app#1", "app#2"]
     assert board.weeks == [("PID", "id-app#1", "W", "w0928"), ("PID", "i2", "W", "w0928")]
+
+
+def test_sync_stamps_each_side_of_local_midnight(wf, monkeypatch, los_angeles, capsys):
+    # Sunday 2026-10-04 23:30 and Monday 2026-10-05 00:10 in Los Angeles; both are Monday in UTC.
+    items = {"app#1": _card("i1", "2026-10-05T06:30:00Z"),
+             "app#2": _card("i2", "2026-10-05T07:10:00Z")}
+    board = Board(wf, monkeypatch, items=items, issues={}, current={}, in_progress=set())
+    wf.sync(as_json=True)
+    assert json.loads(capsys.readouterr().out)["week_stamped"] == ["app#1", "app#2"]
+    assert board.weeks == [("PID", "i1", "W", "w0928"), ("PID", "i2", "W", "w1005")]
+
+
+def test_sync_restamps_a_reclosed_card_and_leaves_a_current_stamp(wf, monkeypatch, capsys):
+    items = {"app#1": _card("i1", "2026-10-06T12:00:00Z", week="w0921"),   # reclosed a later week
+             "app#2": _card("i2", "2026-10-06T12:00:00Z", week="w1005")}   # already right
+    board = Board(wf, monkeypatch, items=items, issues={}, current={}, in_progress=set())
+    wf.sync(as_json=True)
+    assert json.loads(capsys.readouterr().out)["week_stamped"] == ["app#1"]
+    assert board.weeks == [("PID", "i1", "W", "w1005")]
