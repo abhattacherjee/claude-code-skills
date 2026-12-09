@@ -22,6 +22,9 @@ max 19,095, #348 max 7,059. One comment holds 60,000 (`audit_record.MAX_BODY`), 
   the existing title/count line/table (thread column dropped), then per finding a `<details>` block with its title line,
   rationale, and every event of this round (`opener_content` / `event_content`). Then a hidden line
   `<!-- audit:v1 run=<run> listed=<id>,<id>,... -->` before the summary marker (`part=1`).
+- **`listed=` means "rationale posted in full"** (advisor, Phase 4): it leaves out withheld ids and ids on the
+  `Cut to fit:` line, so a finding withheld in round 2 and confirmed in round 3 gets its full text in round 3.
+  `parse_listed` reads only the line directly above the trailing summary marker, so finding text cannot forge one.
 - **"New"**: a finding is new when its id is not in the `listed=` line of any own earlier summary of the same run with a
   lower round. A finding listed before shows its title line and `rationale: see round <K>` instead of the rationale
   (threads post the rationale once too).
@@ -31,16 +34,21 @@ max 19,095, #348 max 7,059. One comment holds 60,000 (`audit_record.MAX_BODY`), 
 - **Withheld** findings (PR not self-authored, adversary text not confirmed by Claude): row only, as today.
 - **Rerun**: same body → skip; changed → PUT in place; no new review.
 - **`pr-audit.py open-threads --pr N --record R1.json [--record R2.json ...] [--repo O/N]`**: walks the run's records in
-  round order and tracks each finding's state. Closed: `status: rejected`; a `fixed` resolution; a `resolved` re-check that
-  `should_resolve` accepts. Open: anything else at the end (survivor/unconfirmed with no fix, pushback, deferred,
-  re-check partly/missed). Withheld findings are skipped. Each open finding gets one inline thread (file-level on 422, none
-  on a second 422, as `open_thread` does) with its opener text plus a `State:` line; marker `finding=<id> event=<last
+  order of each record's `round` field (never argv order: a glob puts `round-10` before `round-2`) and tracks each
+  finding's state. Precedence, word for word: a finding starts open when first seen. `status: rejected` closes it. A
+  `fixed` resolution closes it. A `resolved` re-check that `should_resolve` accepts closes it. Only a `partly` or `missed`
+  re-check, or a `pushback`/`deferred` resolution, reopens it. A record that carries the finding with no events changes
+  nothing; neither does a `resolved` re-check that `should_resolve` does not accept (wrong model). So a fixed finding
+  carried into a re-check record unchanged stays closed. Withheld findings are skipped. Each open finding gets one inline thread (file-level on 422, none
+  on a second 422, as `open_thread` does) with its opener text plus a `State:` line, at most `--max` threads (default 10,
+  most severe first, then id); the rest are named on stdout (`not opened: <ids>`) for the final report; marker `finding=<id> event=<last
   round>.0`, deduped against own comments of the run, so a rerun opens nothing new. Records from different runs → exit 2.
 - **Retries.** `PR_AUDIT_RETRIES` default 4 → 1, and a value above 1 exits 2 (only stale copies under
   `~/.claude/security-audits/` set it; grep 2026-12-09). The one retry is per run: after it is used, any later rate-limited
   write fails at once. `PR_AUDIT_BACKOFF_BASE` 60 → 300 (vault: retries within minutes extended the block).
   `PR_AUDIT_RETRY_BUDGET` 300 → 360 so a shared cooldown does not silently eat the one retry. `PR_AUDIT_RUN_LIMIT` 540 kept.
-- **Comment budget per round**: 1 new review + edits. Per run: + at most one thread per finding still open at the end.
+- **Comment budget per round**: 1 new review + edits. Per run: + at most 10 threads (`open-threads --max`) for findings
+  still open at the end. Worst case for a 9-round run like #382: 9 reviews + 10 threads = 19 writes, against ~190 before.
 
 ## Failure modes (self-check classes)
 
@@ -49,11 +57,14 @@ max 19,095, #348 max 7,059. One comment holds 60,000 (`audit_record.MAX_BODY`), 
 - **Exit codes**: `PR_AUDIT_RETRIES=2` → exit 2; open-threads with mixed run ids → exit 2; rate limit twice → exit 1
   with "rerun later" (tests for each).
 - **Date boundaries**: n/a — waits use monotonic/relative seconds only; existing tests cover the clock.
-- **Doc counts**: docs state "4 retries" / "60 s" / "300 s" today; every number changes in the same commit; grep the
+- **Doc counts**: docs state "4 retries" / "60 s" / "300 s" today; `test_skill_docs.py` pins the `audit-trail.md` env
+  table to the code defaults, so Task 2 changes the code, the `pr-audit.py` docstring and that table in one commit; grep the
   plugin for `RETRIES`, `60 s`, `thread per finding`, `as replies` after the doc task.
 - **Broken Markdown**: a finding text with `</details>`, `|`, backticks or `@user` inside a `<details>` block —
   test it renders inside its block (text is redacted + mentions neutralised as today; `</details>` in text escaped).
 - **Unrelated changes**: none — only `plugins/review/` files, the plan file and CHANGELOGs.
+- **AC1 live evidence** (Phase 6): this PR's own `/review:deep` must post with the branch's `pr-audit.py`, not the
+  installed plugin copy; count the PR's comments and reviews via the API afterwards.
 - **Inputs**: the round record JSON (source of truth; run dir), own earlier reviews on the PR (for `listed=`), own
   comments (open-threads dedup). Stale/missing: no earlier summary → every finding new (test); an earlier summary by
   another user carrying a `listed=` line is ignored (test: trust only `me`, as markers do today).
@@ -76,7 +87,8 @@ Check: `python3 -m unittest plugins/review/skills/adversarial/scripts/test_audit
 
 Delegate: codex — one script plus its tests; flags, exit codes and env names fixed above.
 
-Files: `.../scripts/pr-audit.py`, `.../scripts/test_pr_audit.py`, `.../scripts/test_pr_audit_recheck.py`.
+Files: `.../scripts/pr-audit.py`, `.../scripts/test_pr_audit.py`, `.../scripts/test_pr_audit_recheck.py`,
+`plugins/review/skills/deep/references/audit-trail.md` (env table rows and the retry sentence only).
 Existing thread tests pass `--style threads`. New tests: one write per round; rerun identical → 0 writes; changed →
 1 PUT; `listed=` from an earlier round makes a finding not new; another user's `listed=` ignored; 403 "submitted too
 quickly" twice → 2 attempts, one sleep, exit 1; two rate-limited writes in one threads-style run → one retry total;
@@ -97,7 +109,9 @@ Check: `python3 -m unittest plugins/review/skills/adversarial/scripts/test_pr_au
 Delegate: codex — one new test file plus a fixture directory.
 
 Files: new `.../scripts/test_pr_audit_parity.py`, new `.../scripts/fixtures/parity-run/round-{1..4}.json`.
-Fixture: 4 rounds of one run (phase2-r1, r2, fix, recheck) with a withheld finding, a no-path finding, a finding across
+Fixture: a recorded run of this repo's own review (rounds 1–3 copied from a real `/review:deep` run dir found on
+2026-12-09, `tmp.gRmLcQIMKO`, head SHAs in this repo; no other repo's text), plus hand-built `phase2-fix` and
+`phase2-recheck` rounds that continue the same run id, plus with a withheld finding, a no-path finding, a finding across
 all rounds, and one oversize round. Drive `post_round` twice through a mock `gh` that records every payload: once
 `--style threads`, once `--style summary`. Assert every opener text and every event text the threads payloads carry
 appears in the summary payloads (after the same redaction), except texts named on a `Cut to fit:` line, and that the
