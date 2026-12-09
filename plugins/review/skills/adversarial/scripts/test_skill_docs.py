@@ -196,8 +196,8 @@ class DeepSplitTest(unittest.TestCase):
             with self.subTest(reference=name):
                 body = norm(read_deep_ref(name))
                 checked += 1
-                if "phase1-legacy.md" not in body:
-                    self.assertNotIn("Phase 1 step", body)
+                self.assertNotIn("Phase 1 step", body)
+                self.assertNotIn("phase1-legacy.md", body)
         self.assertGreaterEqual(checked, 8)
 
     def test_no_reference_places_a_moved_step_in_skill_md(self):
@@ -208,7 +208,8 @@ class DeepSplitTest(unittest.TestCase):
         self.assertGreaterEqual(len(refs), 19)
         for path in refs:
             with self.subTest(reference=path.name):
-                self.assertIsNone(moved.search(norm(path.read_text(encoding="utf-8"))))
+                body = norm(path.read_text(encoding="utf-8")).replace("`", "")
+                self.assertIsNone(moved.search(body))
 
     def test_tiered_lane_reads_each_step_where_it_is_first_used(self):
         lane = read_deep_ref("tiered-lane.md")
