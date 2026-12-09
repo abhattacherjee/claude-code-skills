@@ -548,8 +548,9 @@ class DocCoverage(unittest.TestCase):
         self.assertGreaterEqual(len(DOC_FILES), 4, DOC_FILES)
         for path in DOC_FILES:
             self.assertTrue(path.is_file(), path)
-        for path in (SKILLS / "adversarial" / "SKILL.md", SKILLS / "deep" / "SKILL.md",
-                     SKILLS / "deep" / "references" / "audit-trail.md"):
+        refs = SKILLS / "deep" / "references"
+        for path in (SKILLS / "adversarial" / "SKILL.md", refs / "step-2-0-pick-adversary.md",
+                     refs / "step-2-4-converge.md", refs / "audit-trail.md"):
             blocks = [b for b in fenced_blocks(path.read_text(encoding="utf-8")) if b[0] in BASH_LANGS]
             self.assertTrue(blocks, "no bash blocks found in %s" % path)
 

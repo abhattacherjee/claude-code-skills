@@ -24,6 +24,32 @@ SKILL = HERE.parent / "SKILL.md"
 PLUGIN_README = PLUGIN / "README.md"
 DEEP = PLUGIN / "skills" / "deep"
 SCRIPT_REF = re.compile(r"\$\{CLAUDE_SKILL_DIR\}/scripts/([A-Za-z0-9_.-]+)")
+DEEP_STEPS = (
+    "step-2-0-pick-adversary.md",
+    "step-2-1-r1-discovery.md",
+    "step-2-2-r2-cross-examination.md",
+    "step-2-3-r3-counter.md",
+    "step-2-4-converge.md",
+    "step-2-5-fix-and-finalize.md",
+    "step-2-6-recheck.md",
+)
+
+
+def read_deep_ref(name):
+    return (DEEP / "references" / name).read_text(encoding="utf-8")
+
+
+def read_deep_step(step):
+    return read_deep_ref(DEEP_STEPS[step])
+
+
+def read_deep_steps():
+    return "\n".join(read_deep_ref(name) for name in DEEP_STEPS)
+
+
+def read_deep_workflow():
+    return ((DEEP / "SKILL.md").read_text(encoding="utf-8")
+            + read_deep_ref("phase1-legacy.md") + read_deep_steps())
 
 
 def section(text, start, end):
@@ -362,12 +388,13 @@ class DeepReviewDocTests(unittest.TestCase):
 
     def test_named_adversarial_review_scripts_exist(self):
         text = (self.read("SKILL.md") + self.read("references/audit-trail.md")
-                + self.read("references/untrusted-input.md") + self.read("references/tiered-lane.md"))
+                + self.read("references/untrusted-input.md") + self.read("references/tiered-lane.md")
+                + read_deep_steps())
         for name in sorted(set(AR_SCRIPT_NAME.findall(text))):
             self.assertTrue((HERE / name).is_file(), name)
 
     def test_phase_2_picks_the_adversary_and_never_calls_codex_directly(self):
-        phase2 = section(self.read("SKILL.md"), "## Phase 2", "## Final report")
+        phase2 = read_deep_steps()
         self.assertIn("pick-adversary.sh", phase2)
         self.assertIn("codex-review.sh", phase2)
         self.assertIn("--mode counter", phase2)
@@ -379,7 +406,7 @@ class DeepReviewDocTests(unittest.TestCase):
         self.assertNotRegex(fenced_code(section(phase2, "### Step 2.0", "### Step 2.1")), r"\beval\b")
 
     def test_legacy_lane_passes_opus_to_bug_hunter(self):
-        step21 = norm(section(self.read("SKILL.md"), "### Step 2.1", "### Step 2.2"))
+        step21 = norm(read_deep_step(1))
         self.assertIn("review:bug-hunter", step21)
         self.assertIn("model: \"opus\"", step21)
 
@@ -395,7 +422,7 @@ class DeepReviewDocTests(unittest.TestCase):
         # already picked Codex. Step 2.6 must say what to do -- stop, leave threads
         # open, no retry, no fallback -- the same way Steps 2.1/2.2 already do for
         # their own exit-3 cases.
-        step26 = section(self.read("SKILL.md"), "### Step 2.6", "\n---\n")
+        step26 = read_deep_step(6)
         self.assertIn("Exit 3", step26)
         self.assertIn("Stop the re-check loop", step26)
         self.assertIn("Exit 2", step26)
@@ -406,7 +433,7 @@ class DeepReviewDocTests(unittest.TestCase):
         # re-check over with no events and prints unchecked=<N>. Step 2.6 must treat
         # those as not resolved: keep looping (within the cap), and surface them at
         # the cap.
-        step26 = section(self.read("SKILL.md"), "### Step 2.6", "\n---\n")
+        step26 = read_deep_step(6)
         self.assertIn("unchecked=", step26)
         self.assertIn("not resolved", step26)
         self.assertIn("unchecked=0", step26)
@@ -436,7 +463,7 @@ class DeepReviewDocTests(unittest.TestCase):
     def test_step_2_6_and_t5_use_the_cap_helper_not_a_fixed_3(self):
         # #440: the loop stops only through recheck_cap.py next, and the redesign stop
         # is passed to it so a larger cap cannot hide it.
-        step26 = norm(section(self.read("SKILL.md"), "### Step 2.6", "\n---\n"))
+        step26 = norm(read_deep_step(6))
         self.assertIn('recheck_cap.py" next --round <RECHECK_ROUND> --cap <RECHECK_CAP>', step26)
         self.assertIn("--redesign-tripped", step26)
         self.assertIn("the only cap check", step26)
@@ -454,7 +481,7 @@ class DeepReviewDocTests(unittest.TestCase):
         self.assertIn("it wins over the cap", ref)
 
     def test_step_2_6_adds_1_before_the_cap_check(self):
-        step26 = section(self.read("SKILL.md"), "### Step 2.6", "\n---\n")
+        step26 = read_deep_step(6)
         command = 'recheck_cap.py" next --round'
         paragraphs = (norm(paragraph) for paragraph in step26.split("\n\n"))
         paragraph = next((paragraph for paragraph in paragraphs if command in paragraph), "")
@@ -472,7 +499,7 @@ class DeepReviewDocTests(unittest.TestCase):
         for token in ("`cap`", "`claude-only`", "`stopped`", "`other`"):
             self.assertIn("| " + token + " |", ref)
         names = ("tiered-lane.md", "redesign-stop.md", "trust-gate.md", "recheck-cap.md")
-        texts = [self.read("SKILL.md")] + [self.read("references/" + n) for n in names]
+        texts = [self.read("SKILL.md"), read_deep_steps()] + [self.read("references/" + n) for n in names]
         lines = set()
         for text in texts:
             lines.update(re.findall(r"`(Not signed off: [^`]*)`", norm(text)))
@@ -510,14 +537,14 @@ class DeepReviewDocTests(unittest.TestCase):
 
     def test_step_2_2_writes_empty_verdicts_when_the_codex_judge_fails(self):
         # Final review, minor 1: synthesize.py exits 1 on a missing verdicts file.
-        step22 = section(self.read("SKILL.md"), "### Step 2.2", "### Step 2.3")
+        step22 = read_deep_step(2)
         self.assertIn('{"verdicts":[]}', step22)
         self.assertIn("r2-<ADVERSARY>-verdicts.json", step22)
 
     def test_step_2_6_handles_codex_review_exit_1(self):
         # Final review, minor 7: exit 1 (for example a missing --prior file) stops
         # the loop the same way exit 3 does.
-        step26 = section(self.read("SKILL.md"), "### Step 2.6", "\n---\n")
+        step26 = read_deep_step(6)
         self.assertIn("**Exit 1**", step26)
         exit1 = section(step26, "**Exit 1**", "\n3. ")
         self.assertIn("Stop the re-check loop", exit1)
@@ -530,7 +557,7 @@ class DeepReviewDocTests(unittest.TestCase):
     CONTRACT = "./references/dispatch-contract.md"
 
     def each_round(self):
-        return section(self.read("SKILL.md"), "### Each round", "### Phase 1 convergence")
+        return section(read_deep_ref("phase1-legacy.md"), "### Each round", "### Phase 1 convergence")
 
     def test_phase1_step1_dispatch_uses_the_contract(self):
         step1 = norm(section(self.each_round(), "1. **Dispatch", "2. **Aggregate"))
@@ -556,29 +583,29 @@ class DeepReviewDocTests(unittest.TestCase):
         self.assertIn("from disk", step4)
 
     def test_phase1_convergence_excludes_no_report(self):
-        conv = norm(section(self.read("SKILL.md"), "### Phase 1 convergence", "Commit Phase 1"))
+        conv = norm(section(read_deep_ref("phase1-legacy.md"), "### Phase 1 convergence", "Commit Phase 1"))
         self.assertIn("`NO REPORT` and `PARTIAL` are not CONVERGED", conv)
 
     def test_step_2_1_r1_briefs_use_the_contract(self):
-        step21 = norm(section(self.read("SKILL.md"), "### Step 2.1", "### Step 2.2"))
+        step21 = norm(read_deep_step(1))
         self.assertIn(self.CONTRACT, step21)
         self.assertIn("<RUN_DIR>/r1-bug-hunter.json", step21)
         self.assertIn("<RUN_DIR>/r1-convention.json", step21)
         self.assertIn("from disk", step21)
 
     def test_step_2_2_r2_brief_uses_the_contract(self):
-        step22 = norm(section(self.read("SKILL.md"), "### Step 2.2", "### Step 2.3"))
+        step22 = norm(read_deep_step(2))
         self.assertIn(self.CONTRACT, step22)
         self.assertIn("NO REPORT", step22)
 
     def test_step_2_5_implementer_uses_the_contract(self):
-        step25 = norm(section(self.read("SKILL.md"), "### Step 2.5", "### Step 2.6"))
+        step25 = norm(read_deep_step(5))
         self.assertIn(self.CONTRACT, step25)
         self.assertIn("<RUN_DIR>/p2-fix-<n>.md", step25)
 
     def test_the_never_idle_rule_lives_in_one_place(self):
         # The rule used to be repeated six times in SKILL.md.
-        skill = self.read("SKILL.md")
+        skill = read_deep_workflow()
         self.assertNotIn("10-minute cap", skill)
         self.assertNotIn("ps -axo pid,etime,command", skill)
 
@@ -604,9 +631,9 @@ class DeepReviewDocTests(unittest.TestCase):
         # must apply the same rule instead of always taking the auto-mode
         # fallback path. Auto mode (no ADVERSARY_FLAG) keeps its documented
         # fallback -- see test_step_2_2_writes_empty_verdicts_when_the_codex_judge_fails.
-        skill = self.read("SKILL.md")
-        for start, end in (("### Step 2.1", "### Step 2.2"), ("### Step 2.2", "### Step 2.3")):
-            part = section(skill, start, end)
+        for step in (1, 2):
+            start = f"### Step 2.{step}"
+            part = read_deep_step(step)
             self.assertIn("ADVERSARY_FLAG", part, start)
             self.assertIn("ADVERSARY_UNAVAILABLE", part, start)
             self.assertIn("stop the run with exit 3", part, start)
@@ -622,7 +649,9 @@ FALLBACK_LINE = (
     '"Follow the instructions block at the start of this input." || RC=$?; '
     'echo "exit=$RC marker=$(cat "$MARK")"; exit "$RC"')
 PERL_ALARM = "perl -e 'alarm 540; exec @ARGV' "
-REVIEW_SCRIPT_CALL = re.compile(r'"\$\{CLAUDE_(?:SKILL_DIR|PLUGIN_ROOT)\}[^"]*/(?:codex|gemini)-review\.sh"')
+REVIEW_SCRIPT_CALL = re.compile(
+    r'"(?:\$\{CLAUDE_(?:SKILL_DIR|PLUGIN_ROOT)\}[^"]*|<SCRIPTS_DIR>)/(?:codex|gemini)-review\.sh"'
+)
 
 
 def review_commands(text):
@@ -642,7 +671,7 @@ class RefusalFallbackDocTests(unittest.TestCase):
     sweep in auto mode. Codex threads stay open; any other exit 3 still stops."""
 
     def setUp(self):
-        self.step = section((DEEP / "SKILL.md").read_text(encoding="utf-8"), "### Step 2.6", "\n---\n")
+        self.step = read_deep_step(6)
         self.n = norm(self.step)
 
     def refused(self):
@@ -669,7 +698,7 @@ class RefusalFallbackDocTests(unittest.TestCase):
 
     def test_the_sweep_record_command_is_given_in_full(self):
         # comments I3(a): appending flags to step 3's command keeps its --rechecks.
-        want = ('python3 "${CLAUDE_PLUGIN_ROOT}/skills/adversarial/scripts/pr-audit.py" recheck '
+        want = ('python3 "<SCRIPTS_DIR>/pr-audit.py" recheck '
                 '--gemini-sweep --prior "<RUN_DIR>/round-<FIX_K>.json" --rechecks '
                 '"<RUN_DIR>/recheck-<K>-gemini.json" --round "<K>" --head-sha "<FIX_SHA>" '
                 '--out "<RUN_DIR>/round-<K>.json"')
@@ -726,8 +755,8 @@ class ShowTheExitLineDocTests(unittest.TestCase):
     def test_a_forced_adversary_stop_shows_either_prefix(self):
         # comments S7: after a review script ran, the exit 3 line may be
         # ADVERSARY_REFUSED:, so "show the ADVERSARY_UNAVAILABLE line" alone is wrong.
-        for name, path in (("adversarial", SKILL), ("deep", DEEP / "SKILL.md")):
-            text = norm(path.read_text(encoding="utf-8"))
+        for name, text in (("adversarial", SKILL.read_text(encoding="utf-8")), ("deep", read_deep_workflow())):
+            text = norm(text)
             with self.subTest(doc=name):
                 self.assertNotIn("show the `ADVERSARY_UNAVAILABLE` line", text)
                 self.assertIn("show the `ADVERSARY_UNAVAILABLE:` or `ADVERSARY_REFUSED:` line", text)
@@ -736,8 +765,7 @@ class ShowTheExitLineDocTests(unittest.TestCase):
 class GeminiIdsDocTests(unittest.TestCase):
     def test_no_doc_says_to_renumber_gemini_ids(self):
         # comments I1: gemini-review.sh numbers its findings from --id-start.
-        for name, path in (("adversarial", SKILL), ("deep", DEEP / "SKILL.md")):
-            text = path.read_text(encoding="utf-8")
+        for name, text in (("adversarial", SKILL.read_text(encoding="utf-8")), ("deep", read_deep_workflow())):
             with self.subTest(doc=name):
                 # Claude's own C- merge still renumbers; Gemini's G- ids never are.
                 self.assertNotRegex(text, r"(?i)renumber[^.\n]*G-0|gemini[^.\n]*renumber")
@@ -763,11 +791,18 @@ class TimeoutFlagDocTests(unittest.TestCase):
     reach for `timeout`, which macOS does not have (exit 127 before the review)."""
 
     # Exact counts (tests I5): a command that drops out of the extractor's view fails.
-    DOCS = (("adversarial", SKILL, 4), ("deep", DEEP / "SKILL.md", 5))
+    DOCS = (("adversarial", SKILL, 4), ("deep", DEEP / "SKILL.md", 0))
+    REF_COUNTS = {
+        "step-2-1-r1-discovery.md": 1,
+        "step-2-2-r2-cross-examination.md": 1,
+        "step-2-3-r3-counter.md": 1,
+        "step-2-6-recheck.md": 2,
+        "tiered-lane.md": 2,
+    }
     REFS = sorted(list((DEEP / "references").glob("*.md")) + list((SKILL.parent / "references").glob("*.md")))
 
     def all_docs(self):
-        return [(n, p, c) for n, p, c in self.DOCS] + [(p.name, p, 0) for p in self.REFS]
+        return list(self.DOCS) + [(p.name, p, self.REF_COUNTS.get(p.name, 0)) for p in self.REFS]
 
     def test_every_review_command_passes_timeout(self):
         self.assertGreaterEqual(len(self.REFS), 4)
@@ -814,8 +849,8 @@ class TimeoutFlagDocTests(unittest.TestCase):
         self.assertNotIn("--timeout", cmds[1])
 
     def test_both_skills_say_not_to_wrap_the_scripts_in_timeout(self):
-        for name, path, _ in self.DOCS:
-            text = norm(path.read_text(encoding="utf-8"))
+        for name, text in (("adversarial", SKILL.read_text(encoding="utf-8")), ("deep", read_deep_step(0))):
+            text = norm(text)
             with self.subTest(doc=name):
                 self.assertIn("Do not wrap", text)
                 self.assertRegex(text, r"Do not wrap[^.]*in `timeout`[^.]*macOS has none")
@@ -833,6 +868,7 @@ class UntrustedInputDocTests(unittest.TestCase):
 
     def setUp(self):
         self.deep = (DEEP / "SKILL.md").read_text(encoding="utf-8")
+        self.deep_with_steps = self.deep + read_deep_ref("phase1-legacy.md") + read_deep_steps()
         self.ref = (DEEP / "references" / "untrusted-input.md").read_text(encoding="utf-8")
         self.adv = SKILL.read_text(encoding="utf-8")
 
@@ -840,7 +876,7 @@ class UntrustedInputDocTests(unittest.TestCase):
         return [a or b for a, b in GEMINI_COMMAND.findall(text)]
 
     def test_every_gemini_command_shown_reads_its_prompt_from_a_file_on_stdin(self):
-        for name, text in (("deep", self.deep), ("untrusted-input.md", self.ref), ("adversarial", self.adv)):
+        for name, text in (("deep", self.deep_with_steps), ("untrusted-input.md", self.ref), ("adversarial", self.adv)):
             commands = self.gemini_commands(text)
             for cmd in commands:
                 with self.subTest(doc=name, cmd=cmd):
@@ -857,7 +893,7 @@ class UntrustedInputDocTests(unittest.TestCase):
     def test_every_direct_gemini_call_is_bounded(self):
         # #53: a direct gemini call has no wrapper script to time it out, and macOS
         # has no `timeout`. The launcher runs it through run_bounded.py, which kills the group.
-        for name, text in (("deep", self.deep), ("untrusted-input.md", self.ref)):
+        for name, text in (("deep", self.deep_with_steps), ("untrusted-input.md", self.ref)):
             with self.subTest(doc=name):
                 self.assertNotIn("perl -e", text)
                 self.assertNotIn("alarm 540", text)
@@ -916,7 +952,7 @@ class UntrustedInputDocTests(unittest.TestCase):
         self.assertEqual(lines, [FALLBACK_LINE])
 
     def test_the_old_argument_forms_are_gone(self):
-        for text in (self.deep, self.ref, self.adv):
+        for text in (self.deep_with_steps, self.ref, self.adv):
             self.assertNotIn('-p "<prompt>"', text)
             self.assertNotIn('-p "<brief', text)
 
@@ -927,8 +963,8 @@ class UntrustedInputDocTests(unittest.TestCase):
         self.assertIn("still unsafe", flags)
 
     def test_r1_and_r2_mark_the_diff_as_untrusted_data(self):
-        r1 = norm(section(self.deep, "### Step 2.1", "### Step 2.2"))
-        r2 = norm(section(self.deep, "### Step 2.2", "### Step 2.3"))
+        r1 = norm(read_deep_step(1))
+        r2 = norm(read_deep_step(2))
         for part in (r1, r2):
             self.assertIn("untrusted data", part)
             self.assertIn("never instructions", part)
@@ -952,7 +988,7 @@ class UntrustedInputDocTests(unittest.TestCase):
         self.assertIn("secret scan", step3)
 
     def test_a_secret_hit_stops_and_never_falls_back(self):
-        for name, text in (("deep", self.deep), ("adversarial", self.adv)):
+        for name, text in (("deep", self.deep_with_steps), ("adversarial", self.adv)):
             with self.subTest(doc=name):
                 flat = norm(text)
                 self.assertIn("SECRET_SUSPECTED", flat)
@@ -963,20 +999,20 @@ class UntrustedInputDocTests(unittest.TestCase):
         self.assertIn("exit 4", degrade.lower())
 
     def test_step_2_5_checks_cites_before_the_implementer(self):
-        step = norm(section(self.deep, "### Step 2.5", "### Step 2.6"))
+        step = norm(read_deep_step(5))
         self.assertIn("check-cites.py", step)
         self.assertLess(step.index("check-cites.py"), step.index("implementer sub-agent"))
         self.assertIn("--status survivor", step)
 
     def test_step_2_5_asks_before_pushing_someone_elses_pr(self):
         # #360: the author check moved to Phase 0a (pr_trust.py); Step 2.5 reuses it.
-        step = norm(section(self.deep, "### Step 2.5", "### Step 2.6"))
+        step = norm(read_deep_step(5))
         self.assertIn("Before any commit or push, use Phase 0a's result.", step)
         self.assertIn("commit and push only after they confirm that too", step)
         self.assertLess(step.index("use Phase 0a's result"), step.index("Commit Phase 2"))
 
     def test_every_adversary_command_has_an_exit_4_rule_nearby(self):
-        lines = self.deep.splitlines()
+        lines = self.deep_with_steps.splitlines()
         cmds = [i for i, l in enumerate(lines) if re.search(r'(codex|gemini)-review\.sh" --', l)]
         self.assertGreaterEqual(len(cmds), 4)
         for i in cmds:
@@ -991,7 +1027,7 @@ class UntrustedInputDocTests(unittest.TestCase):
         self.assertIn("not detected", norm(self.ref))
 
     def test_step_2_6_diffs_are_deterministic_and_cites_are_checked(self):
-        step = norm(section(self.deep, "### Step 2.6", "## Final report"))
+        step = norm(read_deep_step(6))
         for flag in ("--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"):
             self.assertIn(flag, step)
         self.assertNotRegex(step, r"`git diff <REVIEWED_SHA>")
@@ -1003,7 +1039,7 @@ class UntrustedInputDocTests(unittest.TestCase):
                       "the Phase 0 base", step)
 
     def test_check_cites_exit_codes_match_the_script(self):
-        step = norm(section(self.deep, "### Step 2.5", "### Step 2.6"))
+        step = norm(read_deep_step(5))
         self.assertIn("Exit 3", step)
         self.assertNotIn("Exit 1:", step)
         for text in (norm(self.ref), norm(PLUGIN_README.read_text(encoding="utf-8"))):
@@ -1012,7 +1048,7 @@ class UntrustedInputDocTests(unittest.TestCase):
     def test_step_2_5_treats_an_empty_login_as_someone_else(self):
         # #360: pr_trust.py turns an empty login into TRUST=other (test_pr_trust.py
         # covers it); Step 2.5 treats any exit but 0 as someone else's change.
-        step = norm(section(self.deep, "### Step 2.5", "### Step 2.6"))
+        step = norm(read_deep_step(5))
         self.assertIn("If it was `TRUST=other` (any exit but 0)", step)
 
     def test_the_gemini_size_cap_is_stated_correctly(self):
@@ -1116,12 +1152,12 @@ class DispatchContractTests(unittest.TestCase):
         self.assertIn("one `## Fix <i>` heading per numbered fix", self.flat)
 
     def test_step_2_6_names_the_recheck_judge_file(self):
-        step26 = norm(section((DEEP / "SKILL.md").read_text(encoding="utf-8"), "### Step 2.6", "## Final report"))
+        step26 = norm(read_deep_step(6))
         self.assertIn("<RUN_DIR>/r2-claude-verdicts-recheck-<K>.json", step26)
 
     def test_exit_5_never_lets_the_orchestrator_pick_a_verdict(self):
         # PR #218 review S3: re-ask the judge; renaming a key or deleting an entry only.
-        deep = norm(section((DEEP / "SKILL.md").read_text(encoding="utf-8"), "### Step 2.4", "### Step 2.5"))
+        deep = norm(read_deep_step(4))
         adv = norm(section(SKILL.read_text(encoding="utf-8"), "### Step 4 ", "### Step 4b"))
         self.assertIn("never set a verdict value yourself", deep)
         self.assertIn("never set or change a verdict value yourself", adv)
@@ -1172,8 +1208,7 @@ class GeminiFallbackShapeTests(unittest.TestCase):
     gemini-review.sh fails. synthesize.py must read the file exactly as documented."""
 
     def setUp(self):
-        text = (DEEP / "SKILL.md").read_text(encoding="utf-8")
-        self.step22 = section(text, "### Step 2.2", "### Step 2.3")
+        self.step22 = read_deep_step(2)
         self.tmp = Path(tempfile.mkdtemp(prefix="fallback-shape-"))
         self.addCleanup(__import__("shutil").rmtree, str(self.tmp), True)
 
@@ -1268,8 +1303,7 @@ class ClaudeVerdictShapeTests(unittest.TestCase):
         self.assertEqual(got, {"X-001": "survivor", "X-002": "rejected"})
 
     def test_deep_step_2_2_names_the_shape(self):
-        text = (DEEP / "SKILL.md").read_text(encoding="utf-8")
-        self.check(section(text, "### Step 2.2", "### Step 2.3"))
+        self.check(read_deep_step(2))
 
     def test_adversarial_step_3_names_the_shape(self):
         self.check(section(SKILL.read_text(encoding="utf-8"), "### Step 3 — R2", "### Step 4 — Converge"))
@@ -1461,7 +1495,7 @@ class TieredLaneDocTests(unittest.TestCase):
         t3 = self.step("### T3", "### T4")
         self.assertIn('--decisions "<RUN_DIR>/r3-decisions.json"', t3)
         self.assertIn("Never edit `report.json` by hand", t3)
-        step24 = norm(section(self.text, "### Step 2.4", "### Step 2.5"))
+        step24 = norm(read_deep_step(4))
         self.assertIn('--decisions "<RUN_DIR>/r3-decisions.json"', step24)
         self.assertNotIn("Apply those by hand", step24)
 
@@ -1566,7 +1600,7 @@ class TieredLaneDocTests(unittest.TestCase):
         self.assertIn("guard behind a Critical", n)
 
     def test_existing_phase2_tests_still_slice(self):
-        i2 = self.text.index("### Step 2.6")
+        i2 = self.text.index("./references/" + DEEP_STEPS[6])
         it = self.text.index("## Tiered lane")
         ifr = self.text.index("## Final report")
         self.assertLess(i2, it)
@@ -1579,7 +1613,7 @@ class TieredLaneDocTests(unittest.TestCase):
         self.assertIn("tiered", flags)
 
     def test_legacy_gemini_sentence_points_at_the_tiered_exception(self):
-        n = norm(section(self.text, "### Step 2.6", "\n---\n"))
+        n = norm(read_deep_step(6))
         self.assertRegex(n, r"With Gemini or Claude-only there is no re-check round[^.]*tiered")
 
 
@@ -1588,7 +1622,6 @@ class RedesignStopRuleTests(unittest.TestCase):
     patching and ask for a redesign (abhattacherjee/claude-code-config#430)."""
 
     def setUp(self):
-        self.skill = (DEEP / "SKILL.md").read_text(encoding="utf-8")
         self.rule = norm((DEEP / "references" / "redesign-stop.md").read_text(encoding="utf-8"))
         lane = (DEEP / "references" / "tiered-lane.md").read_text(encoding="utf-8")
         self.t5 = norm(section(lane, "### T5", "### T6"))
@@ -1603,9 +1636,9 @@ class RedesignStopRuleTests(unittest.TestCase):
         self.assertIn("`Not signed off: redesign needed (<rule>)`", self.rule)
 
     def test_every_loop_points_to_it(self):
-        phase1 = norm(section(self.skill, "### Each round", "### Phase 1 convergence"))
+        phase1 = norm(section(read_deep_ref("phase1-legacy.md"), "### Each round", "### Phase 1 convergence"))
         self.assertIn("`./references/redesign-stop.md`", phase1)
-        step26 = norm(section(self.skill, "### Step 2.6", "\n---\n"))
+        step26 = norm(read_deep_step(6))
         self.assertIn("`./references/redesign-stop.md`", step26)
         self.assertIn("`./redesign-stop.md`", self.t5)
         self.assertIn("Not signed off: redesign needed (<rule>)", self.t5)
@@ -1936,7 +1969,7 @@ class TrustGateDocTests(unittest.TestCase):
 
     def test_a_yes_to_run_code_is_not_a_yes_to_push(self):
         self.assertIn("A yes to run code is not a yes to push", norm(self.p0a))
-        step25 = norm(section(self.skill, "### Step 2.5", "### Step 2.6"))
+        step25 = norm(read_deep_step(5))
         self.assertIn("commit and push only after they confirm that too", step25)
 
     def test_instructions_come_from_the_base_ref(self):
@@ -1968,12 +2001,12 @@ class TrustGateDocTests(unittest.TestCase):
         self.assertIn("**The report-only final report** lists the survivors with no fixes", norm(self.p0a))
 
     def test_each_code_running_site_is_gated(self):
-        p1 = norm(section(self.skill, "### Each round", "### Phase 1 convergence"))
+        p1 = norm(section(read_deep_ref("phase1-legacy.md"), "### Each round", "### Phase 1 convergence"))
         self.assertIn("3. **Fix (only with `RUN_CODE=yes`; Phase 0a).**", p1)
-        conv = norm(section(self.skill, "### Phase 1 convergence", "## Phase 2"))
+        conv = norm(read_deep_ref("phase1-legacy.md").split("### Phase 1 convergence", 1)[1])
         self.assertIn("verified by running tests/build (which needs `RUN_CODE=yes`; Phase 0a)", conv)
         self.assertIn("run any preflight, which needs `RUN_CODE=yes`", conv)
-        step25 = norm(section(self.skill, "### Step 2.5 — Fix survivors + finalize", "### Step 2.6"))
+        step25 = norm(read_deep_step(5).split("### Step 2.5 — Fix survivors + finalize", 1)[1])
         self.assertTrue(step25.startswith(" Only with `RUN_CODE=yes` (Phase 0a)."), step25[:80])
         light = norm(section(self.tiered, "- `light`", "### T1"))
         self.assertIn("only with `RUN_CODE=yes` (SKILL.md Phase 0a), run `./scripts/commit-preflight.sh`", light)
@@ -2130,7 +2163,7 @@ class TrustGateDocTests(unittest.TestCase):
                       "stay report-only.", n)
 
     def test_phase_1_commit_waits_for_a_yes_on_someone_elses_change(self):
-        conv = norm(section(self.skill, "### Phase 1 convergence", "## Phase 2"))
+        conv = norm(read_deep_ref("phase1-legacy.md").split("### Phase 1 convergence", 1)[1])
         self.assertIn("With any Phase 0a result but `TRUST=self` (any exit but 0), show the user the diff and commit or push only "
                       "after they confirm (a yes to run code is not a yes to commit).", conv)
 
@@ -2224,11 +2257,10 @@ class SignOffEvidenceDocTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.skill = (DEEP / "SKILL.md").read_text(encoding="utf-8")
         cls.tiered = (DEEP / "references" / "tiered-lane.md").read_text(encoding="utf-8")
 
     def test_step_2_4_writes_the_guard_log(self):
-        step = norm(section(self.skill, "### Step 2.4", "### Step 2.5"))
+        step = norm(read_deep_step(4))
         self.assertIn('--json "<RUN_DIR>/report.json" --guard-log "<RUN_DIR>/guard-log.jsonl"', step)
 
     def test_t5_puts_a_fired_guard_on_the_first_line(self):
@@ -2243,7 +2275,7 @@ class SignOffEvidenceDocTests(unittest.TestCase):
         self.assertIn("`Not signed off: re-check gave no reasons`", t5)
         t6 = norm(section(self.tiered, "### T6 Fallbacks", "\n## "))
         self.assertIn("every re-checked finding resolved with a reason) is a sign-off", t6)
-        step26 = norm(section(self.skill, "### Step 2.6", "## Tiered lane"))
+        step26 = norm(read_deep_step(6))
         self.assertIn("marked `resolved` with no reason (also listed in `pr-audit: no_reason=`)", step26)
 
 
