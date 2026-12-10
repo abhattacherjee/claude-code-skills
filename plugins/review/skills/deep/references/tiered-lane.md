@@ -126,8 +126,8 @@ confirmed finding on its own, even when one change looks like it fixes both.
 
 When both judges are done, run Step 2.4's `synthesize.py` command with `--match` and
 `--guard-tiebreak` added, then go to T3. If a direction's confirm-rate guard fired this pass or
-on an earlier pass in `guard-log.jsonl`, queue every critical or important finding the judge
-refuted in that direction. On the light path there are no Claude findings, so only the cross-examiner runs.
+on an earlier pass in `guard-log.jsonl`, queue every finding that is not minor the judge refuted
+in that direction. On the light path there are no Claude findings, so only the cross-examiner runs.
 
 ### T3 Tiebreak
 

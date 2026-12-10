@@ -8,12 +8,12 @@ All notable changes to the **deep** skill (was `deep-review`) are documented her
 
 ### Added
 
-- Guard tiebreak (#457). T2 runs `synthesize.py` with `--guard-tiebreak`. When a direction's confirm-rate guard fired, this pass or earlier in `guard-log.jsonl`, every refuted critical or important finding of that direction goes to the one T3 Opus dispatch, even with no defence; Step 2.3's concession does not apply to it. Opus writes `r3-tiebreak.json`, passed as `--tiebreak`. A pending one blocks sign-off (`Not signed off: guard tiebreak not run (<ids>)`), and the final report names each queued finding and its outcome.
+- Guard tiebreak (#457). T2 runs `synthesize.py` with `--guard-tiebreak`. When a direction's confirm-rate guard fired, this pass or earlier in `guard-log.jsonl`, every refuted finding of that direction whose severity is not minor goes to the one T3 Opus dispatch, even with no defence; Step 2.3's concession does not apply to it. Opus writes `r3-tiebreak.json`, passed as `--tiebreak`. A pending one blocks sign-off (`Not signed off: guard tiebreak not run (<ids>)`), and the final report names each queued finding and its outcome.
 
 ### Changed
 
 - Re-checks get a scoped prior (#458). Step 2.6 and T6 run `pr-audit.py scope-prior` and pass `prior-<FIX_K>.json` to `codex-review.sh`/`gemini-review.sh --prior`; `recheck` adds `--run-dir`. An earlier verified fix or a rejected finding never fixed is no longer marked `missed`.
-- SKILL.md spells every reference read as `${CLAUDE_SKILL_DIR}/references/<file>`, so a same-named file in the reviewed project is never read in its place (#462).
+- SKILL.md spells every reference read as `${CLAUDE_SKILL_DIR}/references/<file>`, so a same-named file in the reviewed project is not read in its place (#462).
 
 ## [1.11.0] - 2026-12-10
 

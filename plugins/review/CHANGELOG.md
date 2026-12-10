@@ -8,7 +8,7 @@ All notable changes to the **review** plugin are documented here.
 
 ### Added
 
-- `deep` 1.12.0: when a confirm-rate guard fired (this T2 pass or earlier in `guard-log.jsonl`), every refuted critical or important finding of that direction goes to the T3 Opus tiebreak, even with no defence (#457). It stays `unconfirmed` and `pending` until the tiebreak decides it, and a pending one means `Not signed off: guard tiebreak not run (<ids>)`. The final report names each one and its outcome.
+- `deep` 1.12.0: when a confirm-rate guard fired (this T2 pass or earlier in `guard-log.jsonl`), every refuted finding of that direction whose severity is not minor goes to the T3 Opus tiebreak, even with no defence (#457). It stays `unconfirmed` and `pending` until the tiebreak decides it, and a pending one means `Not signed off: guard tiebreak not run (<ids>)`. The final report names each one and its outcome.
 - `adversarial` 1.12.0: `synthesize.py --guard-tiebreak` and `--tiebreak <file>` (#457). Opt-in: review:adversarial and the legacy lane are unchanged.
 - `adversarial` 1.12.0: `pr-audit.py scope-prior` writes the re-check prior for one fix wave; `recheck --run-dir` applies the same scope and reports `out_of_scope=` (#458).
 
