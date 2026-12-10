@@ -2,7 +2,7 @@
 name: install
 description: "Installs a ready-made 3-tier adaptive Claude Code statusline (model, folder, git branch with sync status, color-coded context bar) and points ~/.claude/settings.json at it. Use when: (1) the user wants a good statusline without designing one, (2) the user asks to install or reinstall the custom statusline, (3) /install-statusline or custom-statusline (the old names of this skill), (4) the statusline went missing after a settings change."
 metadata:
-  version: 1.0.0
+  version: 1.0.1
 ---
 
 # Install the statusline

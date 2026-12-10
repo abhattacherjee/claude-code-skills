@@ -2,7 +2,7 @@
 name: triage-issues
 description: "Reviews, triages, updates, prioritizes, and closes open GitHub issues against the current codebase state. Use when: (1) open issues have accumulated and need audit, (2) user asks to clean up or review GitHub issues, (3) after a release to close resolved issues, (4) periodic backlog grooming to identify stale or duplicate issues, (5) need to prioritize open issues by impact and effort, (6) 'github issue triage' or /github-issue-triage (the old name of this skill)."
 metadata:
-  version: 2.1.0
+  version: 2.1.1
 ---
 
 # GitHub Issue Triage

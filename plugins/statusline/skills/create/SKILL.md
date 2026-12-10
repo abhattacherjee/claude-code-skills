@@ -2,7 +2,7 @@
 name: create
 description: "Creates and customizes Claude Code statusline scripts from 20 composable items (model, dir, git, git-sync, context-bar, cost, duration and more). Use when: (1) user wants to add or change their statusline, (2) user asks to show cost, git, context, or other info in the status bar, (3) user says 'customize my statusline' or 'add X to my statusline', (4) user wants to create a statusline from scratch, (5) debugging statusline display issues, (6) statusline-creator (the old name of this skill)."
 metadata:
-  version: 1.0.1
+  version: 1.0.2
 ---
 
 # Create a statusline

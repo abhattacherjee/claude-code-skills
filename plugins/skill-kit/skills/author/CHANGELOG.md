@@ -2,6 +2,12 @@
 
 All notable changes to the **author** skill (was `skill-authoring`) are documented here.
 
+## [1.1.1] - 2026-12-10
+
+### Fixed
+
+- Reference files are now named as `${CLAUDE_SKILL_DIR}/references/<file>`, so the skill reads its own copy, never a same-named `references/` file in your project (#70).
+
 ## [1.1.0] - 2026-10-09
 
 ### Changed
