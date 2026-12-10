@@ -2,6 +2,12 @@
 
 All notable changes to the **statusline** plugin are documented here.
 
+## [1.0.3] - 2026-12-10
+
+### Fixed
+
+- `create` 1.0.2 and `install` 1.0.1: Reference files are now named as `${CLAUDE_SKILL_DIR}/references/<file>`, so the skill reads its own copy, never a same-named `references/` file in your project (#70). Each gained a one-line Paths note under its title.
+
 ## [1.0.2] - 2026-10-09
 
 ### Changed

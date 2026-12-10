@@ -18,7 +18,7 @@
       "name": "demo-video",
       "source": "./plugins/demo-video",
       "description": "Record and produce demo videos. demo-video:record turns a macOS screen recording into a narrated demo with AI-written zoom scripts and voiceover. demo-video:produce builds a narrated product video in code with Remotion, from real app screenshots, TTS voiceover and background music. Ships the nine agents they use.",
-      "version": "1.3.0"
+      "version": "1.3.1"
     },
     {
       "name": "dev-flow",
@@ -30,7 +30,7 @@
       "name": "github-board",
       "source": "./plugins/github-board",
       "description": "GitHub workflow skills in one install: create-board, triage-issues, plan-milestones, plan-week, move-card, promote-shipped and prune-branches, plus the four agents create-board dispatches. Per-user settings live in ~/.config/github-board/config.json.",
-      "version": "1.9.0"
+      "version": "1.9.1"
     },
     {
       "name": "review",
@@ -42,19 +42,19 @@
       "name": "skill-kit",
       "source": "./plugins/skill-kit",
       "description": "Three skills for building and sharing Claude Code skills in one plugin. skill-kit:author writes and optimizes skills to Anthropic's best practices, with parallel sub-agents and script-first determinism. skill-kit:publish packages skills as plugins and syncs them to a GitHub monorepo. skill-kit:extract turns what a work session just taught you into a new or updated skill.",
-      "version": "1.4.3"
+      "version": "1.4.4"
     },
     {
       "name": "spec",
       "source": "./plugins/spec",
       "description": "Three skills for story specs in one plugin. spec:create writes a template-compliant story spec from a plan, requirements file, prompt or GitHub issue, with TDD implementation steps, success metrics, a Figma mockup gate for UI stories and vertical splitting for large stories. spec:review checks a spec against the real codebase and architecture and adds verified sub-tasks, an API test plan and design simplification notes. spec:implement builds a reviewed spec end-to-end: feature branch, sub-tasks, acceptance checks and a PR.",
-      "version": "1.0.7"
+      "version": "1.0.8"
     },
     {
       "name": "statusline",
       "source": "./plugins/statusline",
       "description": "Claude Code statusline in one install: install the 3-tier adaptive statusline, create your own from 20 composable items, or check context usage with context-bar. Never replaces a statusline script it did not write unless you pass --force, and backs up every file it replaces.",
-      "version": "1.0.2"
+      "version": "1.0.3"
     },
     {
       "name": "ui-design",

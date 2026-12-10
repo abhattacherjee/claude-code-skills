@@ -4,6 +4,12 @@ All notable changes to the `promote-shipped` skill (named `github-release-board-
 before 2.0.0) are documented here.
 This skill follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.8] - 2026-12-10
+
+### Fixed
+
+- Reference files are now named as `${CLAUDE_SKILL_DIR}/references/<file>`, so the skill reads its own copy, never a same-named `references/` file in your project (#70). A one-line Paths note under the title says so.
+
 ## [2.1.7] - 2026-12-01
 
 ### Fixed

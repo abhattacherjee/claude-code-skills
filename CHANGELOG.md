@@ -17,6 +17,7 @@ Format: Monorepo-level events only. For per-skill change details, see `plugins/<
 
 ### Fixed
 
+- **demo-video 1.3.1, github-board 1.9.1, skill-kit 1.4.4, spec 1.0.8, statusline 1.0.3: skills read their own reference files, never a same-named file in your project (#70).** Every `references/<file>` read site in a SKILL.md is now spelled `${CLAUDE_SKILL_DIR}/references/<file>`, which Claude Code turns into the skill's own path. `scripts/check-skill-commands.py` fails on a bare one, and CI runs that rule (`--only references`) on every plugin except `review` (#462).
 - **review 1.9.1: the secret scan no longer flags a quoted `$VAR` file path as a secret (#441).** A value made only of shell variables and path text is exempt unless part of it looks like a secret; a `${VAR:-default}` holding a token is now reported.
 - **github-board 1.8.4: promote-shipped's `inventory-board.sh` exits 6 on a short board read (#316).** It checks the items it collected against the board's `totalCount`, so a partial board no longer passes as complete.
 

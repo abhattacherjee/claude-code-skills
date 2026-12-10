@@ -2,10 +2,12 @@
 name: triage-issues
 description: "Reviews, triages, updates, prioritizes, and closes open GitHub issues against the current codebase state. Use when: (1) open issues have accumulated and need audit, (2) user asks to clean up or review GitHub issues, (3) after a release to close resolved issues, (4) periodic backlog grooming to identify stale or duplicate issues, (5) need to prioritize open issues by impact and effort, (6) 'github issue triage' or /github-issue-triage (the old name of this skill)."
 metadata:
-  version: 2.1.0
+  version: 2.1.1
 ---
 
 # GitHub Issue Triage
+
+> **Paths:** Each reference file below is written as an absolute path into this skill's directory. Read that exact path; never read a `references/` file from the project directory.
 
 ## Problem
 
@@ -49,7 +51,7 @@ Record each duplicate as a planned close row for Phase 2b. After approval, close
 
 This is the most important phase. Launch parallel sub-agents to verify each issue against the codebase. Group issues by area for efficient searching. Sub-agents are read-only and return verdicts with evidence as described in Safety rules.
 
-**Verification patterns:** for the search commands and verdict criteria per issue type (tests, dependency updates, security/config, refactoring, docs, performance), read [references/verification-patterns.md](references/verification-patterns.md) and pass the matching section to each sub-agent. For a feature or bug issue, find the function the issue names, or read the code it points at, and compare it with the issue's description.
+**Verification patterns:** for the search commands and verdict criteria per issue type (tests, dependency updates, security/config, refactoring, docs, performance), read [`${CLAUDE_SKILL_DIR}/references/verification-patterns.md`](references/verification-patterns.md) and pass the matching section to each sub-agent. For a feature or bug issue, find the function the issue names, or read the code it points at, and compare it with the issue's description.
 
 **Key principle: Evidence-based closure only.** For each issue, find the exact file, line number, and code that proves it's resolved. Never close based on "I think this was done."
 

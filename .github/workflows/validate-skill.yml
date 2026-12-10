@@ -436,8 +436,20 @@ jobs:
       - name: Test the skill-command checker
         run: bash scripts/test-check-skill-commands.sh
 
+      # The references rule runs in the next step, on every plugin except review (#462).
       - name: Check that every skill command runs as written
-        run: python3 scripts/check-skill-commands.py plugins/spec plugins/review plugins/skill-kit plugins/context plugins/dev-flow plugins/ui-design plugins/demo-video
+        run: python3 scripts/check-skill-commands.py --skip references plugins/spec plugins/review plugins/skill-kit plugins/context plugins/dev-flow plugins/ui-design plugins/demo-video
+
+      # Every plugin, so a new one is covered without a workflow edit. `review` is left
+      # out until its own SKILL.md sites are fixed (#462). The other checks above
+      # still skip github-board and statusline (#397); this one does not.
+      - name: Check that every SKILL.md reads its own references
+        run: |
+          dirs=()
+          for d in plugins/*/; do
+            [ "$d" = plugins/review/ ] || dirs+=("${d%/}")
+          done
+          python3 scripts/check-skill-commands.py --only references "${dirs[@]}"
 
   spec-tests:
     # macOS runs the scripts under bash 3.2: /bin/bash there is 3.2, and the step below

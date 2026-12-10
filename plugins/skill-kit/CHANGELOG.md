@@ -2,6 +2,12 @@
 
 All notable changes to the **skill-kit** plugin are documented here.
 
+## [1.4.4] - 2026-12-10
+
+### Fixed
+
+- `author` 1.1.1 and `publish` 1.4.4: Reference files are now named as `${CLAUDE_SKILL_DIR}/references/<file>`, so the skill reads its own copy, never a same-named `references/` file in your project (#70).
+
 ## [1.4.3] - 2026-11-29
 
 ### Security

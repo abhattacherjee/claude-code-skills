@@ -2,6 +2,12 @@
 
 All notable changes to the **spec** plugin are documented here.
 
+## [1.0.8] - 2026-12-10
+
+### Fixed
+
+- `implement` 1.0.3: Reference files are now named as `${CLAUDE_SKILL_DIR}/references/<file>`, so the skill reads its own copy, never a same-named `references/` file in your project (#70).
+
 ## [1.0.7] - 2026-11-28
 
 ### Security

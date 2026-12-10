@@ -35,14 +35,14 @@ def test_plugin_manifest():
     data = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())
     assert data["name"] == "statusline"
     # The version this release ships (1.0.2 since #210 trimmed create's SKILL.md).
-    assert data["version"] == "1.0.2"
+    assert data["version"] == "1.0.3"
 
 
 def test_exactly_the_three_skills():
     assert {p.name for p in (PLUGIN / "skills").iterdir() if p.is_dir()} == SKILLS
 
 
-SKILL_VERSIONS = {"create": "1.0.1", "install": "1.0.0", "context-bar": "1.0.0"}
+SKILL_VERSIONS = {"create": "1.0.2", "install": "1.0.1", "context-bar": "1.0.0"}
 
 
 @pytest.mark.parametrize("skill", sorted(SKILLS))
