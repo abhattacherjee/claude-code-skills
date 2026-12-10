@@ -4,6 +4,14 @@ All notable changes to the **review** plugin are documented here.
 
 ## [Unreleased]
 
+## [1.13.0] - 2026-12-10
+
+### Added
+
+- `deep` 1.11.0: `--scope-brief <file>`, off by default (#451). The convention-reviewer, and no other reviewer, gets the brief and writes a shadow `<RUN_DIR>/scope.json`: what can be deleted, reused or deferred without losing an approved outcome. Scope items are not findings: they never reach `r1-claude.json`, judging, the fix wave, sign-off, `report.json` or the PR. The T0 `light` path, the legacy lane and an unreadable brief write a `not-run` file. Rules: `skills/deep/references/scope-brief.md`; the agent's "Scope check" section holds the prompt and schema.
+- `adversarial` 1.11.0: `scripts/scope_brief.py` (`prep`, `not-run`) hashes the brief and reads `HEAD` for the reviewer, which has no shell (#451).
+- A seeded dogfood fixture, `scripts/fixtures/scope-f2/` (#451).
+
 ## [1.12.0] - 2026-12-09
 
 ### Changed
