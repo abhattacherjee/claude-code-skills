@@ -4,6 +4,17 @@ All notable changes to the **adversarial** skill (was `adversarial-review`) are 
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-10
+
+### Added
+
+- `synthesize.py --guard-tiebreak`: queues each refuted finding that is not `minor` from a direction whose confirm-rate guard fired (this pass, or a line in `--guard-log`). A queued finding gets `guard_tiebreak: true`, stays `unconfirmed` with `guard_tiebreak_outcome: pending`, and `report.json` gains `summary.guard_tiebreak` (`queued`, `pending`); `report.md` gains "Reached T3 through the confirm-rate guard". `--tiebreak <file>` is the only input that decides a queued id; a `--decisions` entry for one is ignored with a warning (#457).
+- `pr-audit.py scope-prior --record <phase2-fix record> [--run-dir <dir>] --out <file>`: keeps the findings that fix wave fixed plus any survivor or earlier fix no past re-check verified (#458). `recheck --run-dir <dir>` applies the same scope to a `phase2-fix` prior, ignores re-checks outside it and prints `out_of_scope=`.
+
+### Changed
+
+- SKILL.md reads review:deep's `dispatch-contract.md` as `${CLAUDE_PLUGIN_ROOT}/skills/deep/references/dispatch-contract.md` (#462).
+
 ## [1.11.0] - 2026-12-10
 
 ### Added

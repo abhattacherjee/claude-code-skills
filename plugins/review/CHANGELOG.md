@@ -4,6 +4,19 @@ All notable changes to the **review** plugin are documented here.
 
 ## [Unreleased]
 
+## [1.14.0] - 2026-12-10
+
+### Added
+
+- `deep` 1.12.0: when a confirm-rate guard fired (this T2 pass or earlier in `guard-log.jsonl`), every refuted finding of that direction whose severity is not minor goes to the T3 Opus tiebreak, even with no defence (#457). It stays `unconfirmed` and `pending` until the tiebreak decides it, and a pending one means `Not signed off: guard tiebreak not run (<ids>)`. The final report names each one and its outcome.
+- `adversarial` 1.12.0: `synthesize.py --guard-tiebreak` and `--tiebreak <file>` (#457). Opt-in: review:adversarial and the legacy lane are unchanged.
+- `adversarial` 1.12.0: `pr-audit.py scope-prior` writes the re-check prior for one fix wave; `recheck --run-dir` applies the same scope and reports `out_of_scope=` (#458).
+
+### Changed
+
+- `deep` 1.12.0: T5 and Step 2.6 send the adversary the scoped prior `prior-<FIX_K>.json`, so an earlier verified fix or a rejected finding is not marked `missed` (#458).
+- `deep` 1.12.0 and `adversarial` 1.12.0: SKILL.md spells every reference read as `${CLAUDE_SKILL_DIR}/references/<file>` (review:adversarial points at review:deep's `dispatch-contract.md` through `${CLAUDE_PLUGIN_ROOT}`), and CI runs the references check on the review plugin (#462).
+
 ## [1.13.0] - 2026-12-10
 
 ### Added

@@ -6,7 +6,8 @@ Usage:
   synthesize.py --claude-findings FILE --gemini-findings FILE
                 --gemini-verdicts FILE --claude-verdicts FILE
                 [--adversary gemini|codex|claude-only] [--match] [--decisions FILE]
-                [--md FILE] [--json FILE] [--guard-log FILE] [--help]
+                [--md FILE] [--json FILE] [--guard-log FILE]
+                [--guard-tiebreak [--tiebreak FILE]] [--help]
 
   --adversary-findings and --adversary-verdicts are the same flags as
   --gemini-findings and --gemini-verdicts. The adversary's verdict on a Claude
@@ -45,6 +46,11 @@ Convergence rule (mechanical):
   must match exactly one finding; survivor or rejected overrides its status,
   records decided_by=r3 and decision_reason, and preserves kill_reason as history.
 
+  --guard-tiebreak queues non-minor R2 refutations when the judge's confirm-rate
+  guard fired in this pass or in --guard-log. They stay unconfirmed until
+  --tiebreak FILE supplies an Opus decision. This file has the same shape as
+  --decisions and takes precedence for any id it decides.
+
 Exit codes:
   0  Success
   1  Error (file not found, parse error, etc.)
@@ -56,7 +62,8 @@ Exit codes:
      confirm or refute under the key its direction reads (claude_verdict for
      Claude judging the adversary, adversary_verdict for the adversary judging
      Claude). stderr names what was expected and what was found. No report is
-     written. 3 and 4 are skipped: other review scripts use them.
+     written. Invalid R3 decision entries also exit 5. 3 and 4 are skipped:
+     other review scripts use them.
 
   Every run first deletes any file at the --md and --json paths, so a failed run
   never leaves an older report there that looks like this run's. A path that is
@@ -68,7 +75,7 @@ import json
 import os
 import re
 import sys
-from typing import Any, Optional
+from typing import Any, Collection, Optional
 
 # ---------------------------------------------------------------------------
 # Confirm-rate guard: detects rubber-stamping (all-confirm) and
@@ -157,7 +164,7 @@ def clear_outputs(args: argparse.Namespace) -> None:
     report behind that looks like its own. A path that is also an input is kept."""
     inputs = {os.path.realpath(p) for p in (args.claude_findings, args.gemini_findings,
                                             args.gemini_verdicts, args.claude_verdicts,
-                                            args.decisions) if p}
+                                            args.decisions, args.tiebreak) if p}
     for path in (args.md, args.json_out):
         if path and os.path.realpath(path) not in inputs and os.path.lexists(path):
             os.remove(path)
@@ -210,19 +217,19 @@ def stop_on_bad_verdicts(errors: list[str]) -> None:
     sys.exit(UNRECOGNIZED_EXIT)
 
 
-def apply_decisions(raw: Any, findings: list[dict]) -> int:
-    """Validate and apply R3 tiebreak decisions, stopping on bad input."""
+def validate_decisions(raw: Any, findings: list[dict], label: str) -> dict[str, tuple[dict, dict]]:
+    """Resolve each decision to exactly one finding before applying any of them."""
     if not isinstance(raw, dict) or not isinstance(raw.get("decisions"), list):
-        stop_on_bad_verdicts(["decisions id '<unknown>': expected an object with a 'decisions' list"])
+        stop_on_bad_verdicts([f"{label} id '<unknown>': expected an object with a 'decisions' list"])
     errors = []
     seen = set()
-    pending = []
+    pending = {}
     for i, decision in enumerate(raw["decisions"]):
         if not isinstance(decision, dict):
-            errors.append(f"decisions id '<unknown>' at entry {i}: expected an object")
+            errors.append(f"{label} id '<unknown>' at entry {i}: expected an object")
             continue
         fid = decision.get("id")
-        where = f"decisions id {fid!r}"
+        where = f"{label} id {fid!r}"
         if not isinstance(fid, str) or not fid.strip():
             errors.append(f"{where}: expected a non-empty string id")
             continue
@@ -237,9 +244,24 @@ def apply_decisions(raw: Any, findings: list[dict]) -> int:
         if not isinstance(decision.get("reason"), str):
             errors.append(f"{where}: expected a string reason")
         if len(matches) == 1:
-            pending.append((matches[0], decision))
+            pending[fid] = (matches[0], decision)
     stop_on_bad_verdicts(errors)
-    for finding, decision in pending:
+    return pending
+
+
+def apply_decisions(raw: Any, findings: list[dict], queued_ids: Collection[str] = (),
+                    tiebreak_path: Optional[str] = None) -> int:
+    """Apply one final R3 decision per id. Only Opus can resolve a guard referral."""
+    pending = validate_decisions(raw, findings, "decisions")
+    for fid in queued_ids:
+        if pending.pop(fid, None) is not None:
+            _warn(f"{fid} queued for the guard tiebreak; only --tiebreak can decide it")
+    if tiebreak_path is not None:
+        opus = load_json(tiebreak_path, "tiebreak")
+        pending.update(validate_decisions(opus, findings, "tiebreak"))
+    for fid, (finding, decision) in pending.items():
+        if fid in queued_ids:
+            finding["guard_tiebreak_outcome"] = decision["status"]
         finding["status"] = decision["status"]
         finding["decided_by"] = "r3"
         finding["decision_reason"] = decision["reason"]
@@ -271,7 +293,7 @@ Exit codes:
   0  Success
   1  Error (file not found, parse error, etc.)
   2  Usage error or guard log append failure (reports are still written)
-  5  Bad verdicts file (shape, id, or no confirm/refute under the expected key); no report
+  5  Bad verdicts file (shape, id, or no confirm/refute under the expected key) or invalid R3 decisions; no report
 """,
     )
     parser.add_argument("--claude-findings", required=True, metavar="FILE",
@@ -298,7 +320,15 @@ Exit codes:
                         help="Write full structured JSON to this file")
     parser.add_argument("--guard-log", metavar="FILE",
                         help="Append a JSON line for each confirm-rate guard that fires")
+    parser.add_argument("--guard-tiebreak", action="store_true",
+                        help="Queue non-minor R2 refutations for Opus if their judge's guard "
+                             "fired in this run or in --guard-log")
+    parser.add_argument("--tiebreak", metavar="FILE",
+                        help="Opus decisions JSON for queued and defended findings "
+                             "(same format as --decisions, requires --guard-tiebreak)")
     args = parser.parse_args()
+    if args.tiebreak is not None and not args.guard_tiebreak:
+        parser.error("--tiebreak requires --guard-tiebreak")
     if args.guard_log is not None:
         guard_path = os.path.realpath(args.guard_log)
         for path in (args.md, args.json_out):
@@ -352,6 +382,50 @@ def _slugify(text: str) -> str:
 
 def _warn(msg: str) -> None:
     print(f"[synthesize] WARNING: {msg}", file=sys.stderr)
+
+
+def read_guard_log(path: Optional[str]) -> tuple[set[str], bool]:
+    """Return prior fired directions and whether the last line needs a newline."""
+    directions = set()
+    needs_newline = False
+    if path is None:
+        return directions, needs_newline
+    try:
+        with open(path, "rb") as log:
+            for number, line in enumerate(log, 1):
+                needs_newline = not line.endswith(b"\n")
+                try:
+                    record = json.loads(line)
+                except (ValueError, RecursionError):
+                    record = None
+                if isinstance(record, dict) and isinstance(record.get("direction"), str):
+                    directions.add(record["direction"])
+                else:
+                    _warn(f"guard log {path!r} line {number}: expected a JSON object "
+                          "with a string 'direction'; skipping")
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        sys.exit(f"Error: could not read guard log {path!r}: {exc}")
+    return directions, needs_newline
+
+
+def queue_guard_refutations(findings: list[dict], refutations: list[tuple[str, dict]],
+                            fired: set[str]) -> list[dict]:
+    # R1 files may contain annotations from a previous synthesis.
+    for finding in findings:
+        finding.pop("guard_tiebreak", None)
+        finding.pop("guard_tiebreak_outcome", None)
+    queue = []
+    for direction, finding in refutations:
+        if direction in fired and str(finding.get("severity")).strip().lower() != "minor":
+            finding["guard_tiebreak"] = True
+            finding["guard_tiebreak_outcome"] = "pending"
+            finding["status"] = "unconfirmed"
+            finding.pop("decided_by", None)
+            finding.pop("decision_reason", None)
+            queue.append(finding)
+    return queue
 
 
 def reconcile_verdict_map(verdicts: list[dict], findings: list[dict], verdict_field: str,
@@ -489,11 +563,13 @@ def classify_findings(
     lost_adversary: Optional[list] = None,
     lost_claude: Optional[list] = None,
     match=False,
+    refutations: Optional[list[tuple[str, dict]]] = None,
 ) -> tuple[list[dict], dict[str, dict], dict[str, dict]]:
     """Apply symmetric convergence and return (findings, gemini_verdict_map, claude_verdict_map).
 
     The verdict maps are returned alongside the classified findings so callers can
     reuse them for the confirm-rate guard without a second reconcile call.
+    When requested, collect R2 refutations in finding order with their judge direction.
     """
 
     pairs = match_cross_findings(claude_findings, gemini_findings) if match else []
@@ -543,6 +619,8 @@ def classify_findings(
             f["status"] = "rejected"
             f["killed_by"] = adversary
             f["kill_reason"] = g_verdict.get("reason", "")
+            if refutations is not None:
+                refutations.append((f"{adversary}_on_claude", f))
         else:
             f["adversary_verdict"] = g_verdict.get("adversary_verdict")
             f["status"] = "unconfirmed"
@@ -577,6 +655,8 @@ def classify_findings(
             f["status"] = "rejected"
             f["killed_by"] = "claude"
             f["kill_reason"] = c_verdict.get("reason", "")
+            if refutations is not None:
+                refutations.append((f"claude_on_{adversary}", f))
         else:
             f["claude_verdict"] = c_verdict.get("claude_verdict")
             f["status"] = "unconfirmed"
@@ -614,7 +694,7 @@ SEVERITY_ORDER = {"critical": 0, "important": 1, "minor": 2}
 def sort_findings(findings: list[dict]) -> list[dict]:
     return sorted(
         findings,
-        key=lambda f: (SEVERITY_ORDER.get(f.get("severity", "minor"), 99), f.get("id", ""))
+        key=lambda f: (SEVERITY_ORDER.get(str(f.get("severity", "minor")), 99), f.get("id", ""))
     )
 
 
@@ -623,7 +703,14 @@ def format_markdown(
     unconfirmed: list[dict],
     rejected: list[dict],
     adversary="gemini",
+    guard_queue: Optional[list[dict]] = None,
 ) -> str:
+    def severity_label(finding):
+        value = finding.get("severity", "unknown")
+        if guard_queue is not None:
+            value = str(value if value is not None else "").strip() or "unknown"
+        return value.upper()
+
     lines: list[str] = []
 
     lines.append("# Adversarial PR Review — Synthesis Report")
@@ -647,7 +734,6 @@ def format_markdown(
     lines.append("")
     if survivors:
         for f in sort_findings(survivors):
-            severity = f.get("severity", "unknown")
             category = f.get("category", "unknown")
             origin = f.get("origin", "unknown")
             path = f.get("path", "")
@@ -656,7 +742,7 @@ def format_markdown(
             match_label = (f"(raised by both, with {f['matched_with']}) "
                            if f.get("raised_by_both") else "")
             lines.append(
-                f"### [{severity.upper()}] {f.get('title', '(no title)')} {match_label}"
+                f"### [{severity_label(f)}] {f.get('title', '(no title)')} {match_label}"
                 f"`{category}` *(origin: {origin})*"
             )
             if loc:
@@ -694,7 +780,6 @@ def format_markdown(
     lines.append("")
     if unconfirmed:
         for f in sort_findings(unconfirmed):
-            severity = f.get("severity", "unknown")
             category = f.get("category", "unknown")
             origin = f.get("origin", "unknown")
             path = f.get("path", "")
@@ -703,7 +788,7 @@ def format_markdown(
             match_label = (f"(raised by both, with {f['matched_with']}) "
                            if f.get("raised_by_both") else "")
             lines.append(
-                f"### [{severity.upper()}] {f.get('title', '(no title)')} {match_label}"
+                f"### [{severity_label(f)}] {f.get('title', '(no title)')} {match_label}"
                 f"`{category}` *(origin: {origin})*"
             )
             if loc:
@@ -715,6 +800,13 @@ def format_markdown(
         lines.append("_No unconfirmed findings._")
         lines.append("")
 
+    if guard_queue:
+        lines.extend(["---", "", "## Reached T3 through the confirm-rate guard", ""])
+        for f in guard_queue:
+            lines.append(f"- {f['id']} [{severity_label(f)}] {f.get('title', '(no title)')}: "
+                         f"{f['guard_tiebreak_outcome']}")
+        lines.append("")
+
     # REJECTED
     lines.append("---")
     lines.append("")
@@ -724,7 +816,6 @@ def format_markdown(
     lines.append("")
     if rejected:
         for f in sort_findings(rejected):
-            severity = f.get("severity", "unknown")
             category = f.get("category", "unknown")
             origin = f.get("origin", "unknown")
             killed_by = f.get("killed_by", "unknown")
@@ -735,7 +826,7 @@ def format_markdown(
             match_label = (f"(raised by both, with {f['matched_with']}) "
                            if f.get("raised_by_both") else "")
             lines.append(
-                f"### [{severity.upper()}] {f.get('title', '(no title)')} {match_label}"
+                f"### [{severity_label(f)}] {f.get('title', '(no title)')} {match_label}"
                 f"`{category}` *(origin: {origin})*"
             )
             if loc:
@@ -799,9 +890,11 @@ def main() -> None:
     adv = args.adversary
     lost_adversary: list = []
     lost_claude: list = []
+    refutations: list[tuple[str, dict]] = []
     classified, gemini_verdict_map, claude_verdict_map = classify_findings(
         claude_findings, gemini_findings, gemini_verdicts_raw, claude_verdicts_raw, adv,
         lost_adversary, lost_claude, match=args.match,
+        refutations=refutations if args.guard_tiebreak else None,
     )
 
     # Warn on id collisions across origins (both are preserved in the list)
@@ -837,8 +930,27 @@ def main() -> None:
                           f"the expected key '{field}' ({detail})")
     stop_on_bad_verdicts(errors)
 
-    decided = (apply_decisions(load_json(args.decisions, "decisions"), classified)
-               if args.decisions else 0)
+    gem_stats = compute_confirm_rate(gemini_verdict_map, VERDICT_KEY)
+    cla_stats = compute_confirm_rate(claude_verdict_map, "claude_verdict")
+    confirm_rate_guard = {
+        direction: {
+            "fired": stats["low_signal"],
+            "confirm_rate": stats["confirm_rate"],
+            "judged": stats["judged"],
+        }
+        for direction, stats in ((f"{adv}_on_claude", gem_stats), (f"claude_on_{adv}", cla_stats))
+    }
+    guard_queue = None
+    log_needs_newline = False
+    if args.guard_tiebreak:
+        fired, log_needs_newline = read_guard_log(args.guard_log)
+        fired.update(direction for direction, guard in confirm_rate_guard.items() if guard["fired"])
+        guard_queue = queue_guard_refutations(classified, refutations, fired)
+
+    decided = 0
+    if args.decisions or args.tiebreak is not None:
+        raw = load_json(args.decisions, "decisions") if args.decisions else {"decisions": []}
+        decided = apply_decisions(raw, classified, {f["id"] for f in guard_queue or ()}, args.tiebreak)
 
     survivors = [f for f in classified if f.get("status") == "survivor"]
     unconfirmed = [f for f in classified if f.get("status") == "unconfirmed"]
@@ -847,10 +959,6 @@ def main() -> None:
     # Print summary counts to stdout
     print(f"survivors={len(survivors)} unconfirmed={len(unconfirmed)} rejected={len(rejected)}")
 
-    # Confirm-rate guard: report rubber-stamp / rubber-reject signals for each judge direction.
-    # Reuse the verdict maps built once inside classify_findings (no duplicate reconcile).
-    gem_stats = compute_confirm_rate(gemini_verdict_map, "adversary_verdict")
-    cla_stats = compute_confirm_rate(claude_verdict_map, "claude_verdict")
     # Findings whose id got no verdict entry at all from the judge (as opposed to
     # one with an unrecognized value): what a partial judge run (Task 4: Codex's
     # validate_judge drops missing/unknown ids, exit 0) silently skipped. These
@@ -886,14 +994,14 @@ def main() -> None:
             "— judge may be rubber-stamping/rubber-rejecting; treat survivors with caution"
         )
 
-    confirm_rate_guard = {
-        direction: {
-            "fired": stats["low_signal"],
-            "confirm_rate": stats["confirm_rate"],
-            "judged": stats["judged"],
-        }
-        for direction, stats in ((f"{adv}_on_claude", gem_stats), (f"claude_on_{adv}", cla_stats))
-    }
+    if guard_queue is not None:
+        queued = [f["id"] for f in guard_queue]
+        pending = [f["id"] for f in guard_queue if f["guard_tiebreak_outcome"] == "pending"]
+        ids = ", ".join(map(str, pending))
+        suffix = f" ({ids})" if pending else ""
+        print(f"guard_tiebreak: queued={len(queued)} pending={len(pending)}{suffix}")
+        if pending:
+            _warn(f"guard tiebreak pending for {ids}: run the T3 Opus tiebreak and pass --tiebreak")
 
     # Write JSON output
     if args.json_out:
@@ -910,12 +1018,14 @@ def main() -> None:
             },
             "findings": classified,
         }
+        if guard_queue is not None:
+            output["summary"]["guard_tiebreak"] = {"queued": queued, "pending": pending}
         with open(args.json_out, "w") as f:
             json.dump(output, f, indent=2)
 
     # Write markdown output
     if args.md:
-        md_content = format_markdown(survivors, unconfirmed, rejected, adv)
+        md_content = format_markdown(survivors, unconfirmed, rejected, adv, guard_queue)
         with open(args.md, "w") as f:
             f.write(md_content)
 
@@ -928,6 +1038,8 @@ def main() -> None:
         if records:
             try:
                 with open(args.guard_log, "a", encoding="utf-8") as f:
+                    if log_needs_newline:
+                        f.write("\n")
                     for record in records:
                         f.write(json.dumps(record, sort_keys=True) + "\n")
             except OSError as exc:

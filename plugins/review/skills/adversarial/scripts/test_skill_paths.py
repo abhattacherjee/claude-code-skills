@@ -13,6 +13,7 @@ import re
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 PLUGIN = HERE.parents[2]  # plugins/review
@@ -53,6 +54,10 @@ ZERO = re.compile(r"\$(?:0\b|\{0\})")
 SCRIPT_TOKEN = re.compile(r"[^\s\"'|;&()=]*?[A-Za-z0-9_-]\.(?:sh|py)(?![\w.-])")
 ENV_PATH = re.compile(r"\$\{CLAUDE_(SKILL_DIR|PLUGIN_ROOT)\}/([A-Za-z0-9_./-]*)")
 FIRST_ENV = re.compile(r"^\$\{CLAUDE_(SKILL_DIR|PLUGIN_ROOT)\}/([A-Za-z0-9_./-]+)$")
+REFERENCE_READ = re.compile(
+    r"(?:\$\{CLAUDE_SKILL_DIR\}/|\$\{CLAUDE_PLUGIN_ROOT\}/skills/[A-Za-z0-9_-]+/)"
+    r"references/[A-Za-z0-9_.-]+\.md"
+)
 SPAN = re.compile(r"(?<!`)`([^`\n]+(?:\n[^`\n]+)?)`(?!`)")
 AGENT_REF = re.compile(r"(?<![\w:/-])review:([a-z][a-z-]*)")
 
@@ -343,6 +348,8 @@ def first_word_env_paths(path):
                     if m:
                         yield "%s:%d" % (name, start + off), m.group(1), m.group(2)
     for n, span in spans_with_lines(doc_prose(path)):
+        if REFERENCE_READ.fullmatch(span.strip()):
+            continue
         for w in first_words(span):
             m = FIRST_ENV.match(w)
             if m:
@@ -523,13 +530,35 @@ class DocCoverage(unittest.TestCase):
         self.assertEqual(problems, [], "\n" + "\n".join(problems))
 
     def test_a_command_started_by_an_env_path_is_executable(self):
+        self.check_env_path_commands(DOC_FILES)
+
+    def check_env_path_commands(self, paths):
         seen = 0
-        for path in DOC_FILES:
+        for path in paths:
             for where, rel_root, rel in first_word_env_paths(path):
                 seen += 1
                 root = skill_dir_of(path) if rel_root == "SKILL_DIR" else PLUGIN
                 self.assertTrue(os.access(str(root / rel), os.X_OK), "%s: %s is not executable" % (where, rel))
         self.assertGreater(seen, 0, "no command starts with a ${CLAUDE_...} path; the scan is not looking")
+
+    def test_inline_reference_reads_are_skipped(self):
+        path = SKILLS / "deep" / "SKILL.md"
+        text = ("Read `${CLAUDE_SKILL_DIR}/references/tiered-lane.md` and "
+                "`${CLAUDE_PLUGIN_ROOT}/skills/deep/references/dispatch-contract.md`.")
+        with mock.patch.object(Path, "read_text", return_value=text):
+            self.assertEqual(list(first_word_env_paths(path)), [])
+
+    def test_inline_script_still_requires_execute_permission(self):
+        path = SKILLS / "adversarial" / "SKILL.md"
+        text = ('Read `${CLAUDE_PLUGIN_ROOT}/skills/deep/references/dispatch-contract.md`, '
+                'then run `"${CLAUDE_SKILL_DIR}/scripts/x.sh" --a`.')
+        with mock.patch.object(Path, "read_text", return_value=text), mock.patch.object(
+            os, "access", return_value=False
+        ) as access:
+            with self.assertRaisesRegex(AssertionError, r"scripts/x\.sh is not executable"):
+                self.check_env_path_commands([path])
+        access.assert_called_once_with(str(path.parent / "scripts/x.sh"), os.X_OK)
+
     def test_a_fence_with_another_language_tag_cannot_hide_a_variable_read(self):
         # Only bash fences are analysed above. A command block tagged `text` or left
         # untagged would escape that, so no other fence may read a shell variable.

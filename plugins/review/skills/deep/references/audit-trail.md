@@ -172,7 +172,7 @@ different runs or repeat a round.
 | Phase 2 R2 | every judged finding; confirmed findings get `status: survivor`, refuted ones keep `status: unconfirmed` — a refute's final status is decided in R3, not here | `verdict` by the judging model |
 | Phase 2 R3 | every R2-refuted finding | For contested findings, record `counter` then `verdict`: `survivor` if the refuter backed down, `rejected` if the origin gave up. Every other R2-refuted finding gets `rejected`. |
 | Phase 2 fix | survivors | `resolution` with the Phase 2 commit `sha` |
-| Phase 2 re-check (Codex; Gemini in the tiered lane) | every finding from the last `phase2-fix` record, plus the re-checking model's new findings | Built by the `recheck` mode of `pr-audit.py`, never by hand: one `recheck` event by the re-checking model (`codex`, or `gemini` with `--adversary gemini`) on each re-checked finding; a finding the re-checking model did not re-check is carried over unchanged with no events (it stays open); new findings get `status: unconfirmed` and no events |
+| Phase 2 re-check (Codex; Gemini in the tiered lane) | every finding from the last `phase2-fix` record, plus the re-checking model's new findings | Built by the `recheck` mode of `pr-audit.py`, never by hand: one `recheck` event by the re-checking model (`codex`, or `gemini` with `--adversary gemini`) on each re-checked finding in scope; unchecked and out-of-scope findings carry over unchanged with no events; new findings get `status: unconfirmed` and no events |
 
 A `rejected` finding's thread is resolved at once. So a finding refuted in R2 keeps
 `status: unconfirmed` in the phase2-r2 record, even though its refute `verdict` is recorded there.
@@ -189,13 +189,18 @@ a Phase 2 thread.
 With Codex, Step 2.6 re-checks every fix. Build that record with the `recheck` mode of `pr-audit.py`:
 
 ```bash
-python3 "<SCRIPTS_DIR>/pr-audit.py" recheck --prior "<RUN_DIR>/round-<FIX_K>.json" --rechecks "<RUN_DIR>/recheck-<K>.json" \
+python3 "<SCRIPTS_DIR>/pr-audit.py" recheck --prior "<RUN_DIR>/round-<FIX_K>.json" --run-dir "<RUN_DIR>" --rechecks "<RUN_DIR>/recheck-<K>.json" \
   --round "<K>" --head-sha "<FIX_SHA>" --out "<RUN_DIR>/round-<K>.json"
 ```
 
-`--prior` is the last `phase2-fix` record. `--rechecks` is the output of a `codex-review.sh` run
-with `--mode find --prior`. The record takes `run_id`, `skill` and `adversary` from the prior record, and its
-`prev_head_sha` is the prior head. An earlier finding Codex did not re-check is carried over
+`--prior` is the full `phase2-fix` record. With `--run-dir`, `recheck` uses the same scope as
+`scope-prior`: this wave's fixes and any survivor or earlier fix that no past re-check verified
+as resolved. It leaves out earlier fixes already verified as resolved and rejected findings that
+were never fixed, lists those ids on stderr as `pr-audit: out_of_scope=<N> (<ids>)`, and carries
+them over unchanged with no events. It warns if it ignores a re-check for one of them.
+`--rechecks` is the output of a Codex or Gemini run with
+`--mode find --prior "<RUN_DIR>/prior-<FIX_K>.json"`. The record takes `run_id`, `skill` and `adversary`
+from the prior record, and its `prev_head_sha` is the prior head. An in-scope finding the model did not re-check is carried over
 unchanged with no events, and stderr reports `unchecked=<N> (<ids>)`. The exit is still 0, so read
 that line: Step 2.6 counts those findings as not resolved. Exit 2 means the inputs do not make a valid record, or
 `--out` could not be written; a new finding that reuses an earlier id is one cause (rerun
@@ -203,7 +208,7 @@ that line: Step 2.6 counts those findings as not resolved. Exit 2 means the inpu
 "After each round" step 3 above, so a posting failure there (or a `pr-audit.py` crash) follows the
 generic Exit codes section above (0/1/3) — `recheck`'s own exit 2 covers only the record-building
 step itself. When Codex refused the re-check (`ADVERSARY_REFUSED:`) and Gemini swept the fix range
-(Step 2.6), pass `--gemini-sweep` and the Gemini output as `--rechecks`: every earlier finding
+(Step 2.6), use that step's `--gemini-sweep` command with the Gemini output as `--rechecks`: every earlier finding
 (Codex's and Claude's) is carried over unchanged with no events, so no thread closes, and Gemini's
 findings are added with `origin` `gemini` and `status` `unconfirmed` (a severity outside
 critical/important/minor is mapped as in `record`). In the legacy lane, with Gemini or Claude-only there is no re-check round, so fixed Phase 2 threads stay

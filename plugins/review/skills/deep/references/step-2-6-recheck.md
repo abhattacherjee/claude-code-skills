@@ -15,13 +15,21 @@ after writing the `phase2-fix` record, note these values and write them into the
 - `ID_START`: the highest finding number used anywhere in this run so far (Codex's, Claude's and
   Gemini's) + 1, worked out again before each `--id-start`, so a new id never reuses a dropped one.
 
-1. `git -c color.ui=never diff --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ <REVIEWED_SHA>..<FIX_SHA> > "<RUN_DIR>/fix-range-<FIX_K>.diff"`
+1. Build the scoped prior:
+   `python3 "<SCRIPTS_DIR>/pr-audit.py" scope-prior --record "<RUN_DIR>/round-<FIX_K>.json" --run-dir "<RUN_DIR>" --out "<RUN_DIR>/prior-<FIX_K>.json"`.
+   It reads the `round-<digits>.json` history and prints `pr-audit: scope=<n> (<ids>) out=<m>`
+   on stderr. A bad or duplicate history record gives exit 2.
+   On exit 2, stop and report the exact stderr message as in step 3.
+   Then run
+   `git -c color.ui=never diff --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ <REVIEWED_SHA>..<FIX_SHA> > "<RUN_DIR>/fix-range-<FIX_K>.diff"`
    — only the changes made since the reviewed head. The flags keep the user's git config (color,
    prefixes, an external diff tool, a textconv filter) out of what is scanned and sent.
 2. Add 1 to `K`, then
-   `"<SCRIPTS_DIR>/codex-review.sh" --diff "<RUN_DIR>/fix-range-<FIX_K>.diff" --mode find --prior "<RUN_DIR>/round-<FIX_K>.json" --id-start <ID_START> --timeout 540 --out "<RUN_DIR>/recheck-<K>.json"`.
-   The prior record holds each fixed finding and the author's reply, so Codex sees both. Never
-   reuse a `--round` value, here or anywhere else in the run; `K` only ever increases.
+   `"<SCRIPTS_DIR>/codex-review.sh" --diff "<RUN_DIR>/fix-range-<FIX_K>.diff" --mode find --prior "<RUN_DIR>/prior-<FIX_K>.json" --id-start <ID_START> --timeout 540 --out "<RUN_DIR>/recheck-<K>.json"`.
+   The scoped prior holds only this wave's fixes and any survivor or earlier fix still waiting
+   for a verified re-check. Earlier fixes already verified as resolved and rejected findings
+   that were never fixed stay out, so Codex cannot mark them `missed` (#458). Never reuse a
+   `--round` value, here or anywhere else in the run; `K` only ever increases.
    - **Exit 4** (`SECRET_SUSPECTED`): as in Step 2.1. Ask the user; rerun with
      `--allow-secret-match` only on a yes. Never switch to Gemini or Claude-only.
    - **Exit 3 and a stderr line that starts with `ADVERSARY_REFUSED:`** (other lines can come
@@ -46,7 +54,7 @@ after writing the `phase2-fix` record, note these values and write them into the
    - **Exit 1**: `codex-review.sh` could not use its inputs (a missing `--prior` or `--diff` file)
      or write `--out`. Stop the re-check loop as for exit 3, without guessed flags, and
      leave the remaining threads open; note the exact stderr message in the round summary and tell the user.
-3. `python3 "<SCRIPTS_DIR>/pr-audit.py" recheck --prior "<RUN_DIR>/round-<FIX_K>.json" --rechecks "<RUN_DIR>/recheck-<K>.json" --round "<K>" --head-sha "<FIX_SHA>" --out "<RUN_DIR>/round-<K>.json"`,
+3. `python3 "<SCRIPTS_DIR>/pr-audit.py" recheck --prior "<RUN_DIR>/round-<FIX_K>.json" --run-dir "<RUN_DIR>" --rechecks "<RUN_DIR>/recheck-<K>.json" --round "<K>" --head-sha "<FIX_SHA>" --out "<RUN_DIR>/round-<K>.json"`,
    then post it as in ./references/audit-trail.md. A `resolved` re-check closes its thread.
    - **Exit 2** means the re-check inputs don't make a valid record (see
      ./references/audit-trail.md for the causes). Stop, report the exact stderr message to the
@@ -55,6 +63,7 @@ after writing the `phase2-fix` record, note these values and write them into the
    Read the `pr-audit: unchecked=<N> (<ids>)` line that `recheck` prints on stderr. Each id in it
    is a finding Codex gave no re-check for, or marked `resolved` with no reason (also listed in `pr-audit: no_reason=`).
    `recheck` carries it into the record unchanged with no events, so its thread stays open. Count every unchecked finding as not resolved.
+   Ids in `out_of_scope=` are outside this wave and count as neither unchecked nor resolved.
    `partly` or `missed`: set `REVIEWED_SHA` to the value of `FIX_SHA`, then fix again (Step 2.5) — this keeps the
    next fix range to only what changed since *this* re-check, not every earlier fix stacked
    together. Step 2.5 writes a new `phase2-fix` record; set `FIX_K` to its round and `FIX_SHA` to
@@ -68,7 +77,7 @@ after writing the `phase2-fix` record, note these values and write them into the
    `unconfirmed`). Exit codes as in Step 2.5.
    Unchecked findings with nothing else to fix: do not fix again; repeat from 1 with the same
    `FIX_K`, `FIX_SHA` and `REVIEWED_SHA`, so Codex re-checks the same fix range.
-   Stop when the re-check round is clean (every finding `resolved`, `unchecked=0` and no new
+   Stop when the re-check round is clean (every in-scope finding `resolved`, `unchecked=0` and no new
    survivors). Otherwise, first add 1 to `RECHECK_ROUND` so the first call passes round 1. Then
    apply `./references/redesign-stop.md`, then run the only cap check (never compare by hand) using
    `python3 "<SCRIPTS_DIR>/recheck_cap.py" next --round <RECHECK_ROUND> --cap <RECHECK_CAP>`,

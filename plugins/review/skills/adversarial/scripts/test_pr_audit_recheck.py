@@ -18,6 +18,15 @@ def fix_round(adversary="codex"):
                   rnd=4, head=SHA2, phase="phase2-fix", adversary=adversary)
 
 
+def carried(f):
+    """The shape recheck gives a finding it carries over with no events."""
+    out = {k: f.get(k) for k in ("id", "origin", "path", "line", "severity", "category", "title",
+                                 "rationale", "status")}
+    out["claude_confirmed"] = ar.claude_confirmed(f)
+    out["events"] = []
+    return out
+
+
 NEW = {"id": "X-005", "origin": "codex", "path": "src/b.py", "line": 7, "severity": "minor",
        "category": "perf", "title": "Scan twice", "rationale": "Loop in a loop."}
 
@@ -550,6 +559,191 @@ class RecheckTests(unittest.TestCase):
         self.assertEqual(post.returncode, 0, post.stderr)
         self.assertEqual(len(self.h.resolves()), 1)  # X-003 only
         self.assertEqual(len(self.h.posted("reply")), replies_before + 1)  # no reply on X-004
+
+
+class FixWaveScopeTests(unittest.TestCase):
+    def setUp(self):
+        self.h = Harness(self)
+        self.out = self.h.dir / "out.json"
+        self.fixed = ev("resolution", resolution="fixed", sha=SHA2)
+        self.resolved = ev("recheck", by="gemini", result="resolved", text="guarded at a.py:41")
+        self.missed = ev("recheck", by="gemini", result="missed")
+
+    def scope(self, fix, *extra):
+        return self.h.run("scope-prior", "--record", self.h.write(fix), "--out", self.out, *extra)
+
+    def recheck(self, prior, checks, *extra):
+        return self.h.run("recheck", "--prior", self.h.write(prior),
+                          "--rechecks", self.h.write(checks, "checks.json"),
+                          "--round", prior["round"] + 1, "--head-sha", SHA3, "--out", self.out, *extra)
+
+    def second_fix_wave(self):
+        # #455: Gemini verified the first fix. The next wave fixed two rejected findings.
+        c004 = finding("C-004", origin="claude")
+        c001, c006, c007 = [finding(fid, origin="claude", status="rejected")
+                            for fid in ("C-001", "C-006", "C-007")]
+        self.h.write(record([dict(c004, events=[self.fixed]), c001, c006, c007], rnd=4,
+                            phase="phase2-fix", adversary="gemini"), "round-4.json")
+        self.h.write(record([dict(c004, events=[self.resolved])] +
+                            [dict(f, events=[self.missed]) for f in (c001, c006, c007)],
+                            rnd=5, phase="phase2-recheck", adversary="gemini"), "round-5.json")
+        return record([c004, dict(c006, events=[self.fixed]), dict(c007, events=[self.fixed]), c001],
+                      rnd=6, phase="phase2-fix", adversary="gemini")
+
+    def test_scope_prior_includes_only_the_two_new_fixes_in_455(self):
+        fix = self.second_fix_wave()
+        res = self.scope(fix, "--run-dir", self.h.dir)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(self.out.read_text()), dict(fix, findings=fix["findings"][1:3]))
+        self.assertEqual(res.stderr.splitlines(), ["pr-audit: scope=2 (C-006, C-007) out=2"])
+
+    def test_recheck_ignores_entries_for_a_verified_fix_and_a_never_fixed_rejection(self):
+        fix = self.second_fix_wave()
+        for adversary, checks in (
+            ("codex", {"adversary": "codex", "rechecks": [
+                {"id": "C-004", "result": "missed"}, {"id": "C-001", "result": "resolved"},
+                {"id": "C-006", "result": "resolved", "reason": "added guard"}]}),
+            ("gemini", {"prior_status": {"C-004": "unresolved", "C-001": "resolved",
+                                         "C-006": {"status": "resolved", "reason": "added guard"}}}),
+        ):
+            with self.subTest(adversary=adversary):
+                res = self.recheck(dict(fix, adversary=adversary), checks, "--adversary", adversary,
+                                   "--run-dir", self.h.dir)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                old = json.loads(self.out.read_text())["findings"]
+                self.assertEqual([f["id"] for f in old], ["C-004", "C-006", "C-007", "C-001"])
+                self.assertEqual((old[0], old[3]),
+                                 (carried(fix["findings"][0]), carried(fix["findings"][3])))
+                self.assertEqual(old[1]["events"], [ev("recheck", by=adversary, result="resolved",
+                                                      text="added guard")])
+                lines = res.stderr.splitlines()
+                self.assertIn("pr-audit: unchecked=1 (C-007)", lines)
+                self.assertIn("pr-audit: no_reason=0", lines)
+                self.assertIn("pr-audit: out_of_scope=2 (C-004, C-001)", lines)
+                for fid in ("C-004", "C-001"):
+                    self.assertIn(f"pr-audit: warning: {fid} is outside this fix wave's scope; "
+                                  "its re-check is ignored", lines)
+
+    def test_never_fixed_rejection_is_carried_in_the_recheck_shape_with_no_events(self):
+        # Out of scope, a finding is carried like any other: the RECHECK_KEEP fields,
+        # claude_confirmed and no events. A stray key such as "extra" is not copied.
+        rejection = finding(status="rejected", events=[ev("verdict", verdict="refute")], extra="kept")
+        fix = record([rejection], phase="phase2-fix")
+        for checks in ([], [{"id": "X-001", "result": "missed"}]):
+            with self.subTest(checks=checks):
+                res = self.recheck(fix, {"adversary": "codex", "rechecks": checks})
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertEqual(json.loads(self.out.read_text())["findings"], [carried(rejection)])
+                self.assertIn("pr-audit: unchecked=0", res.stderr.splitlines())
+                self.assertNotIn("no re-check for", res.stderr)
+
+    def test_an_earlier_unchecked_fix_is_still_owed_a_recheck(self):
+        x = finding(status="rejected")
+        self.h.write(record([dict(x, events=[self.fixed])], rnd=1, phase="phase2-fix"), "round-1.json")
+        self.h.write(record([x], rnd=2, phase="phase2-recheck"), "round-2.json")
+        fix = record([x], rnd=3, phase="phase2-fix")
+        res = self.recheck(fix, {"adversary": "codex", "rechecks": []}, "--run-dir", self.h.dir)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("pr-audit: unchecked=1 (X-001)", res.stderr.splitlines())
+        self.assertEqual(json.loads(self.out.read_text())["findings"][0]["events"], [])
+
+    def test_without_history_survivors_and_current_fixes_stay_in_scope(self):
+        fix = record([finding("X-002", status="rejected", events=[self.fixed]), finding("X-001"),
+                      finding("X-003", status="unconfirmed")], phase="phase2-fix")
+        res = self.scope(fix)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(self.out.read_text()), dict(fix, findings=fix["findings"][:2]))
+
+    def test_history_uses_numeric_order_and_only_earlier_numbered_records(self):
+        x = finding()
+        self.h.write(record([dict(x, events=[self.resolved])], rnd=10, adversary="gemini"),
+                     "round-10.json")
+        self.h.write(record([dict(x, events=[self.fixed])], rnd=2), "round-2.json")
+        for rnd in (11, 12):
+            self.h.write(record([dict(x, events=[self.missed])], rnd=rnd), f"round-{rnd}.json")
+        self.h.write("not a record", "round-6-scope.json")
+        fix = record([x], rnd=11, phase="phase2-fix")
+        res = self.scope(fix, "--run-dir", self.h.dir)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(self.out.read_text()), dict(fix, findings=[]))
+        self.assertEqual(res.stderr.splitlines(), ["pr-audit: scope=0 () out=1"])
+
+    def test_event_order_and_adversary_determine_verification_even_on_a_rejection(self):
+        rejected = [finding(f"X-{i:03}", status="rejected") for i in range(1, 6)]
+        for_round = [
+            [self.fixed, self.resolved],                    # later missed in the fix record
+            [self.fixed, self.resolved, self.fixed],       # fixed again after verification
+            [self.fixed, dict(self.resolved, by="codex")],  # rejected status cannot verify a fix
+            [self.fixed, self.missed, self.resolved],      # verified last
+            [self.fixed, self.resolved],                   # fixed again in the current wave
+        ]
+        self.h.write(record([dict(f, events=events) for f, events in zip(rejected, for_round)],
+                            rnd=1, adversary="gemini"), "round-1.json")
+        fix = record([dict(rejected[0], events=[self.missed]), *rejected[1:4],
+                      dict(rejected[4], events=[self.fixed, self.resolved])],
+                     rnd=2, phase="phase2-fix", adversary="gemini")
+        res = self.scope(fix, "--run-dir", self.h.dir)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual([f["id"] for f in json.loads(self.out.read_text())["findings"]],
+                         ["X-001", "X-002", "X-003", "X-005"])
+
+    def assert_scope_error(self, res, message):
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertEqual(len(res.stderr.splitlines()), 1, res.stderr)
+        self.assertIn(message, res.stderr)
+        self.assertFalse(self.out.exists())
+
+    def test_duplicate_history_round_exits_2(self):
+        for name in ("round-3.json", "round-03.json"):
+            self.h.write(record([], rnd=3), name)
+        res = self.scope(fix_round(), "--run-dir", self.h.dir)
+        self.assert_scope_error(res, "duplicate")
+        self.assertRegex(res.stderr, r"round-0?3\.json")
+
+    def test_mismatched_history_filename_exits_2(self):
+        self.h.write(record([], rnd=7), "round-5.json")
+        res = self.scope(record([], rnd=6, phase="phase2-fix"), "--run-dir", self.h.dir)
+        self.assert_scope_error(res, "round-5.json")
+
+    def test_unreadable_or_invalid_history_record_exits_2(self):
+        path = self.h.dir / "round-1.json"
+        path.symlink_to(self.h.dir / "missing.json")
+        self.assert_scope_error(self.scope(fix_round(), "--run-dir", self.h.dir), path.name)
+        path.unlink()
+        for bad in ("not json", record([finding(events=[{}])])):
+            with self.subTest(bad=bad):
+                self.h.write(bad, path.name)
+                res = self.scope(fix_round(), "--run-dir", self.h.dir)
+                self.assert_scope_error(res, path.name)
+
+    def test_missing_or_non_directory_run_dir_exits_2(self):
+        for path in (self.h.dir / "missing", self.h.write({}, "file.json")):
+            with self.subTest(path=path):
+                res = self.recheck(fix_round(), {"adversary": "codex", "rechecks": []},
+                                   "--run-dir", path)
+                self.assert_scope_error(res, str(path))
+
+    def test_scope_prior_requires_fix_phase(self):
+        self.assert_scope_error(self.scope(record([], phase="phase2-recheck")), "phase2-fix")
+
+    def test_phase2_recheck_prior_keeps_every_finding_eligible(self):
+        prior = record([finding(status="rejected"), finding("X-002")], phase="phase2-recheck")
+        res = self.recheck(prior, {"adversary": "codex", "rechecks": [
+            {"id": "X-001", "result": "missed", "reason": "still here"}]},
+            "--run-dir", self.h.dir / "unused")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(self.out.read_text())["findings"][0]["events"],
+                         [ev("recheck", by="codex", result="missed", text="still here")])
+        self.assertIn("pr-audit: unchecked=1 (X-002)", res.stderr.splitlines())
+        self.assertNotIn("out_of_scope=", res.stderr)
+
+    def test_gemini_sweep_keeps_every_finding_unchecked(self):
+        prior = record([finding(status="rejected"), finding("X-002")], phase="phase2-fix")
+        res = self.recheck(prior, {"findings": []}, "--gemini-sweep", "--run-dir", self.h.dir / "unused")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual([f["events"] for f in json.loads(self.out.read_text())["findings"]], [[], []])
+        self.assertIn("pr-audit: unchecked=2 (X-001, X-002)", res.stderr.splitlines())
+        self.assertNotIn("out_of_scope=", res.stderr)
 
 
 if __name__ == "__main__":

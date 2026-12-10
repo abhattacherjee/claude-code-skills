@@ -124,23 +124,33 @@ confirmed finding on its own, even when one change looks like it fixes both.
   source. Dispatch it as Step 2.2 says (results file
   `<RUN_DIR>/r2-claude-verdicts.json`, with the exact verdict shape given there).
 
-When both judges are done, run Step 2.4's `synthesize.py` command with `--match` added, then go to
-T3. On the light path there are no Claude findings, so only the cross-examiner runs.
+When both judges are done, run Step 2.4's `synthesize.py` command with `--match` and
+`--guard-tiebreak` added, then go to T3. If a direction's confirm-rate guard fired this pass or
+on an earlier pass in `guard-log.jsonl`, queue every finding that is not minor the judge refuted
+in that direction. On the light path there are no Claude findings, so only the cross-examiner runs.
 
 ### T3 Tiebreak
 
 **Read `./references/step-2-3-r3-counter.md` now.**
 
-Findings that the other side refuted get Step 2.3's concede or defend turn. Collect every
-defended finding first, then make **one** `review:cross-examiner` dispatch with `model: "opus"`
-for all of them. It decides each from three things only: the finding, the defence and the cited
-lines. This is the only Opus call in the lane, at most once per T2 pass, and Opus is never asked
+Give refuted findings outside the guard queue Step 2.3's concede or defend turn. Collect every
+defended finding and every id in `report.json`'s `summary.guard_tiebreak.queued` that Opus has
+yet to decide. A Step 2.3 concession does not settle a queued finding.
+
+Make **one** `review:cross-examiner` dispatch with `model: "opus"` for all of them.
+It decides each from the finding, the defence and the cited lines. For a queued finding with
+no defence, it uses the judge's refutation (`kill_reason`) in place of the defence.
+This is the only Opus call in the lane, at most once per T2 pass, and Opus is never asked
 to judge an Opus finding: no Claude reviewer runs on Opus in this lane. Record the round as
 Step 2.3 says.
 
-Then write every outcome to `<RUN_DIR>/r3-decisions.json`: concessions and the cross-examiner's
-decisions, as `{"decisions":[{"id","status":"survivor|rejected","reason"}]}`. Re-run the T2
-`synthesize.py` command with `--decisions "<RUN_DIR>/r3-decisions.json"` added, so `report.json`
+Write the cross-examiner's decisions to `<RUN_DIR>/r3-tiebreak.json`. Keep concessions and
+outcomes for defended findings in `<RUN_DIR>/r3-decisions.json`. Both files use a `decisions`
+list with an `id`, a `status` (`survivor` or `rejected`) and a `reason` for each entry.
+Only the tiebreak file can settle a queued id. The script warns and ignores any entry for that
+id in `r3-decisions.json`. A queued id stays `unconfirmed` with outcome
+`pending` until that file has its decision. Re-run the T2 `synthesize.py` command with
+`--decisions "<RUN_DIR>/r3-decisions.json"` and `--tiebreak "<RUN_DIR>/r3-tiebreak.json"`, so `report.json`
 and `report.md` carry the outcome before T4 picks the survivors. Never edit `report.json` by
 hand: Step 2.5, the re-check and any replay scoring read it.
 
@@ -173,8 +183,11 @@ and add 1 to `RECHECK_ROUND` on each pass. With Codex, run Step 2.6 as written, 
 exit-code rules. With Gemini, T6 gives the command.
 The re-check is the sign-off:
 
-- Clean means signed off: every finding the adversary can check is `resolved`, `unchecked=0`, and
-  there are no new survivors. A `resolved` re-check with no reason is not evidence: `recheck` counts
+- When `summary.guard_tiebreak.pending` is non-empty, the first line is
+  `Not signed off: guard tiebreak not run (<ids>)`. The "Reached T3 through the confirm-rate guard"
+  section of `report.md` names every queued id and its outcome.
+- With no guard tiebreak pending, clean means signed off: every finding the adversary can check
+  is `resolved`, `unchecked=0`, and there are no new survivors. A `resolved` re-check with no reason is not evidence: `recheck` counts
   it as unchecked and lists it in `pr-audit: no_reason=` (#388). Re-check those once more; if the
   adversary again gives no reason, the first line is `Not signed off: re-check gave no reasons`. The final report names the sign-off model (Codex or Gemini) and the
   `FIX_SHA` it checked.
@@ -202,19 +215,20 @@ more on the fix range.
 Each fallback names a step whose reference you should read again if it is no longer in your context.
 
 - **Codex is unavailable at the start.** Step 2.0 returns `ADVERSARY=gemini`. Gemini then does
-  every adversary job in T1 to T5. For T5, run:
+  every adversary job in T1 to T5. For T5, run Step 2.6's `scope-prior` and diff commands first.
+  Then run:
 
 ```bash
-"<SCRIPTS_DIR>/gemini-review.sh" --mode find --prior "<RUN_DIR>/round-<FIX_K>.json" --id-start <ID_START> --diff "<RUN_DIR>/fix-range-<FIX_K>.diff" --timeout 540 --out "<RUN_DIR>/recheck-<K>.json"
+"<SCRIPTS_DIR>/gemini-review.sh" --mode find --prior "<RUN_DIR>/prior-<FIX_K>.json" --id-start <ID_START> --diff "<RUN_DIR>/fix-range-<FIX_K>.diff" --timeout 540 --out "<RUN_DIR>/recheck-<K>.json"
 ```
 
   Exit 4 (`SECRET_SUSPECTED`): as in Step 2.1. Exit 3 or 1: stop, leave the threads open and name the
   failure; the report's first line says `Not signed off: re-check stopped (Gemini exit <n>)`. On exit 0, build and post the record with
-  `python3 "<SCRIPTS_DIR>/pr-audit.py" recheck --adversary gemini --prior "<RUN_DIR>/round-<FIX_K>.json" --rechecks "<RUN_DIR>/recheck-<K>.json" --round "<K>" --head-sha "<FIX_SHA>" --out "<RUN_DIR>/round-<K>.json"`.
+  `python3 "<SCRIPTS_DIR>/pr-audit.py" recheck --adversary gemini --prior "<RUN_DIR>/round-<FIX_K>.json" --run-dir "<RUN_DIR>" --rechecks "<RUN_DIR>/recheck-<K>.json" --round "<K>" --head-sha "<FIX_SHA>" --out "<RUN_DIR>/round-<K>.json"`.
   Gemini closes resolved threads for findings with `origin` `gemini` or `claude`, the way a Codex
   re-check closes Codex's and Claude's. It never closes a Codex finding: those threads stay open for
   a person to resolve; list them in the final report. A clean Gemini re-check (no new survivors,
-  every re-checked finding resolved with a reason) is a sign-off, and the report names Gemini.
+  `unchecked=0`, every in-scope finding resolved with a reason) is a sign-off, and the report names Gemini.
 - **Codex becomes unavailable during the re-check.** Stop the re-check loop at once, as Step 2.6
   says for any other exit 3, and leave the remaining threads open. Do not retry, and do not switch
   to Gemini mid-loop; the one exception is Step 2.6's own `ADVERSARY_REFUSED:` sweep. Post the

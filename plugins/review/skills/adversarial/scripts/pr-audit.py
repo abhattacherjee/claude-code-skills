@@ -8,8 +8,9 @@ Usage:
   pr-audit.py record --report-json REPORT.json --run-id ID --skill SKILL --phase PHASE
                      --round K --adversary ADV --head-sha SHA [--prev-head-sha SHA]
                      --out ROUND.json
+  pr-audit.py scope-prior --record FIX.json [--run-dir DIR] --out PRIOR.json
   pr-audit.py recheck --prior ROUND.json --rechecks MODEL_OUT.json --round K
-                      [--adversary codex|gemini]
+                      [--adversary codex|gemini] [--run-dir DIR]
                       --head-sha SHA [--phase PHASE] [--gemini-sweep] --out ROUND.json
 
 By default, `post --style summary` uses one COMMENT review per round for the
@@ -42,9 +43,17 @@ PR_AUDIT_RUN_LIMIT (540 seconds, 0 for no limit) stops a run from starting or
 waiting for a write that would pass it, so `post` reports before the Bash tool's
 600 s cap. After any of these limits is reached, rerun later to post missing items.
 
-`recheck` builds the record for an adversary re-check round: each earlier
+`scope-prior` writes the model's prior from a phase2-fix record. Every fix in
+that wave is in scope. With --run-dir, earlier round-N.json records show which
+survivors and previously fixed findings still need verification. An accepted
+`resolved` re-check verifies a finding. A later fix or a `missed` or `partly`
+re-check clears that verification. Without --run-dir, all survivors stay in scope.
+`recheck` applies the same rule to the full fix record and reports excluded IDs
+in `out_of_scope`. A Gemini sweep carries every earlier finding.
+
+`recheck` builds the record for an adversary re-check round: each in-scope
 finding the adversary re-checked gets one recheck event by the adversary, and
-its new findings are added unconfirmed. An earlier finding the adversary did
+its new findings are added unconfirmed. An in-scope finding the adversary did
 not re-check is carried over unchanged with no events (its thread stays open),
 and stderr reports `unchecked=<N> (<ids>)`; the exit is still 0, since the
 record is valid, so the caller must read that count. With `--style threads`, a "resolved"
@@ -78,8 +87,8 @@ Exit codes:
   0  the command succeeded
   1  the trail is incomplete: some posts failed, the command could not reach the PR,
      or the requested local path was refused
-  2  usage error (including a bad PR_AUDIT_* setting), invalid record, or invalid report, or `record`/`recheck` could
-     not write --out
+  2  usage error (including a bad PR_AUDIT_* setting), invalid record, invalid report,
+     unreadable round history, or `record`/`scope-prior`/`recheck` could not write --out
   3  unexpected error (one line on stderr, no traceback); the trail may be partial
 """
 import argparse
@@ -1085,6 +1094,82 @@ def cmd_record(args):
     return 0
 
 
+def earlier_rounds(run_dir, before_round):
+    """Load numbered round records and return the history preceding the fix."""
+    try:
+        names = os.listdir(run_dir)
+    except OSError as exc:
+        print(f"pr-audit: cannot read --run-dir {run_dir}: {exc}", file=sys.stderr)
+        sys.exit(2)
+    history = {}
+    for name in names:
+        match = re.fullmatch(r"round-(\d+)\.json", name)
+        if not match:
+            continue
+        path = Path(run_dir) / name
+        rec = load_record(path)
+        rnd = rec["round"]
+        if int(match[1]) != rnd:
+            print(f"pr-audit: {path}: filename does not match record round {rnd}", file=sys.stderr)
+            sys.exit(2)
+        if rnd >= before_round:
+            continue
+        if rnd in history:
+            print(f"pr-audit: {path}: duplicate record for round {rnd}", file=sys.stderr)
+            sys.exit(2)
+        history[rnd] = rec
+    return [history[rnd] for rnd in sorted(history)]
+
+
+def recheck_scope(fix_rec, run_dir):
+    """Partition the fix record's IDs, in order, by whether they need a re-check."""
+    records = earlier_rounds(run_dir, fix_rec["round"]) if run_dir is not None else []
+    last_fix = {}
+    verified = set()
+    for rec in [*records, fix_rec]:
+        for f in rec["findings"]:
+            fid = f["id"]
+            for event in f["events"]:
+                if event["kind"] == "resolution" and event["resolution"] == "fixed":
+                    last_fix[fid] = rec["round"]
+                    verified.discard(fid)
+                elif event["kind"] == "recheck":
+                    if event["result"] != "resolved":
+                        verified.discard(fid)
+                    elif ar.should_resolve(dict(f, status="survivor", events=[event]), rec):
+                        verified.add(fid)
+
+    in_scope, out_ids = [], []
+    for f in fix_rec["findings"]:
+        fid = f["id"]
+        needs_verification = (run_dir is None or fid not in verified) and (
+            f["status"] == "survivor" or fid in last_fix)
+        if last_fix.get(fid) == fix_rec["round"] or needs_verification:
+            in_scope.append(fid)
+        else:
+            out_ids.append(fid)
+    return in_scope, out_ids
+
+
+def cmd_scope_prior(args):
+    rec = load_record(args.record)
+    if rec["phase"] != "phase2-fix":
+        print(f"pr-audit: {args.record}: scope-prior requires a phase2-fix record", file=sys.stderr)
+        return 2
+    in_scope, out_ids = recheck_scope(rec, args.run_dir)
+    keep = set(in_scope)
+    scoped = dict(rec, findings=[f for f in rec["findings"] if f["id"] in keep])
+    try:
+        ar.validate(scoped)
+    except ar.RecordError as exc:
+        print(f"pr-audit: invalid scoped prior: {exc}", file=sys.stderr)
+        return 2
+    if not write_record(scoped, args.out):
+        return 2
+    print(f"pr-audit: scope={len(in_scope)} ({', '.join(in_scope)}) out={len(out_ids)}", file=sys.stderr)
+    return 0
+
+
 RECHECK_KEEP = ("id", "origin", "path", "line", "severity", "category", "title", "rationale", "status",
                 "claude_confirmed")
 
@@ -1108,16 +1193,31 @@ def cmd_recheck(args):
     except (OSError, json.JSONDecodeError) as exc:
         print(f"pr-audit: cannot read {args.rechecks}: {exc}", file=sys.stderr)
         return 2
+    scoped = prior["phase"] == "phase2-fix" and not args.gemini_sweep
+    out_ids = []
+    if scoped:
+        _, out_ids = recheck_scope(prior, args.run_dir)
+    out_of_scope = set(out_ids)
+
+    def ignore_out_of_scope(fid):
+        if fid not in out_of_scope:
+            return False
+        print(f"pr-audit: warning: {fid} is outside this fix wave's scope; its re-check is ignored",
+              file=sys.stderr)
+        return True
+
+    earlier = {f["id"]: f for f in prior["findings"]}
     if args.adversary == "gemini":
         if not isinstance(out, dict) or not isinstance(out.get("prior_status"), dict):
             print(f"pr-audit: {args.rechecks} needs a prior_status object; "
                   "run gemini-review.sh --mode find with --prior", file=sys.stderr)
             return 2
-        earlier = {f["id"]: f for f in prior["findings"]}
         rechecks = []
         for fid, value in out["prior_status"].items():
             if fid not in earlier:
                 print(f"pr-audit: warning: skipped a re-check for unknown id {fid!r}", file=sys.stderr)
+                continue
+            if ignore_out_of_scope(fid):
                 continue
             if earlier[fid]["origin"] not in GEMINI_RECHECKS:
                 print(f"pr-audit: warning: {fid} is {earlier[fid]['origin']}'s finding, which Gemini "
@@ -1164,7 +1264,6 @@ def cmd_recheck(args):
               file=sys.stderr)
         return 2
     by = args.adversary
-    earlier = {f["id"]: f for f in prior["findings"]}
     events = {}
     no_reason = []
     for item in out["rechecks"]:
@@ -1172,6 +1271,8 @@ def cmd_recheck(args):
         if not isinstance(rid, str) or rid not in earlier or rid in events or rid in no_reason:
             print(f"pr-audit: warning: skipped a re-check for unknown or repeated id {rid!r}",
                   file=sys.stderr)
+            continue
+        if ignore_out_of_scope(rid):
             continue
         result, reason = item.get("result"), item.get("reason")
         if result == "resolved" and (not isinstance(reason, str) or not reason.strip()):
@@ -1181,15 +1282,17 @@ def cmd_recheck(args):
             continue
         events[rid] = [{"by": by, "kind": "recheck", "result": result,
                         "text": reason if isinstance(reason, str) else ""}]
-    # Every earlier finding stays in the record, in its earlier order. One the
-    # adversary did not re-check is carried over unchanged with no events, so its
-    # thread stays open and Step 2.6 still sees it as not resolved.
+    # Every earlier finding stays in the audit record, in its original order.
     findings, unchecked = [], []
     for fid, old in earlier.items():
         f = {k: old.get(k) for k in RECHECK_KEEP}
         # Older records can carry the only proof in this round's verdict event.
         f["claude_confirmed"] = ar.claude_confirmed(old)
         f["events"] = events.get(fid, [])
+        if fid in out_of_scope:
+            # Outside this fix wave: same shape as any carried finding, never unchecked.
+            findings.append(f)
+            continue
         if fid not in events:
             unchecked.append(fid)
             if args.gemini_sweep:
@@ -1199,6 +1302,8 @@ def cmd_recheck(args):
                 print(f"pr-audit: warning: no re-check for {fid}; carried over with no events, "
                       "so its thread stays open", file=sys.stderr)
         findings.append(f)
+    if scoped:
+        print(f"pr-audit: out_of_scope={len(out_ids)} ({', '.join(out_ids)})", file=sys.stderr)
     print(f"pr-audit: unchecked={len(unchecked)}" + (f" ({', '.join(unchecked)})" if unchecked else ""),
           file=sys.stderr)
     print(f"pr-audit: no_reason={len(no_reason)}" + (f" ({', '.join(no_reason)})" if no_reason else ""),
@@ -1271,8 +1376,13 @@ def build_parser():
     local = sub.add_parser("local")
     local.add_argument("--record", required=True)
     local.add_argument("--out", required=True)
+    scope = sub.add_parser("scope-prior", help="write the re-check prior for a fix wave")
+    scope.add_argument("--record", required=True)
+    scope.add_argument("--run-dir")
+    scope.add_argument("--out", required=True)
     rc = sub.add_parser("recheck")
     rc.add_argument("--prior", required=True)
+    rc.add_argument("--run-dir")
     rc.add_argument("--rechecks", required=True)
     rc.add_argument("--round", type=int, required=True)
     rc.add_argument("--head-sha", required=True)
@@ -1295,6 +1405,8 @@ def main(argv=None):
         return cmd_post(args)
     if args.cmd == "open-threads":
         return cmd_open_threads(args)
+    if args.cmd == "scope-prior":
+        return cmd_scope_prior(args)
     if args.cmd == "recheck":
         return cmd_recheck(args)
     return cmd_local(args)
