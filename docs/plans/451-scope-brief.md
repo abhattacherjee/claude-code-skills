@@ -16,7 +16,7 @@ Part 1 of 2 of the scope-check shadow pilot. Spec: `~/.claude/plans/2026-12-06-r
     `SCOPE_HEAD=<git rev-parse HEAD>` and `SCOPE_OUT=<run dir>/scope.json`. Brief missing,
     unreadable, a directory or empty → writes `{"status":"not-run","why":"brief unreadable"}` to
     `<run dir>/scope.json`, prints `SCOPE: not-run (brief unreadable)`. No git head → not-run
-    `"no git head"`. Always exit 0, except exit 2 for a usage error (missing run dir).
+    `"no git head"`. Exit 0 in every brief outcome, 1 when `scope.json` cannot be written, and 2 on a usage error (missing run dir).
   - `not-run --run-dir <dir> --why <text>`: writes `{"status":"not-run","why":<text>}`.
   - Why a script: the reviewer has no shell, so it cannot hash the brief or read HEAD, and the
     detect-mode diff has no head-SHA header. `brief_id` must be byte-exact for part 2's `record`.
@@ -37,7 +37,7 @@ Part 1 of 2 of the scope-check shadow pilot. Spec: `~/.claude/plans/2026-12-06-r
 - **Fail-open paths:** an unreadable/empty/dir brief must give not-run, never a dispatch with a
   bad path (tests: missing file, directory, empty file, chmod 000 file). A brief that fails must
   never stop the review (exit 0 in every brief case; test asserts exit code).
-- **Exit codes:** 0 in every brief outcome, 2 only on usage error (test both).
+- **Exit codes:** 0 in every brief outcome, 1 when `scope.json` cannot be written, 2 on a usage error (test 0 and 2).
 - **Date boundaries:** none; no dates.
 - **Doc counts:** CHANGELOG entries name the versions bumped; count from the diff. SKILL.md line
   delta measured with `git diff --stat` (AC 6), char size stays under 20,000 (existing test).

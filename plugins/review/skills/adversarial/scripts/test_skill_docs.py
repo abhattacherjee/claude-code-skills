@@ -2459,7 +2459,7 @@ class SignOffEvidenceDocTests(unittest.TestCase):
         self.assertIn("marked `resolved` with no reason (also listed in `pr-audit: no_reason=`)", step26)
 
 
-SCOPE_WORDS = re.compile(r"scope[_-]brief|scope check|scope\.json|SCOPE_", re.I)
+SCOPE_WORDS = re.compile(r"scope[\s_-]*(?:brief|check)|scope\.json|SCOPE_", re.I)
 SCOPE_PROMPT = (
     "What can be deleted, reused, or deferred without losing an approved outcome? For each "
     "proposed removal, name the location, why the behavior still holds, and any evidence needed "
@@ -2470,9 +2470,29 @@ SCOPE_AGENT_HEADING = "## Scope check (only when a scope brief is given)"
 
 
 def sentences(text):
-    """Each sentence of `text`, whitespace collapsed. A sentence ends at `.`, `!` or `?` followed by
-    whitespace; `./references/...` does not end one."""
-    return [x for x in re.split(r"(?<=[.!?])\s+", norm(text)) if x.strip()]
+    """Split on Markdown block starts, then on sentence ends within each normalized block.
+
+    A sentence ends at `.`, `!` or `?` followed by whitespace. `./references/...` does not end one.
+    """
+    blocks = []
+    block = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        starts_block = (not stripped
+                        or stripped.startswith(("#", "- ", "* ", "+ ", "|", ">", "```", "~~~"))
+                        or re.match(r"^\d+\.\s", stripped))
+        if starts_block and block:
+            blocks.append("\n".join(block))
+            block = []
+        if stripped.startswith("#"):
+            # A heading occupies one line, even when prose follows without a blank line.
+            blocks.append(line)
+        elif stripped:
+            block.append(line)
+    if block:
+        blocks.append("\n".join(block))
+    return [piece for block in blocks for piece in re.split(r"(?<=[.!?])\s+", norm(block).strip())
+            if piece]
 
 
 class ScopeBriefDocTests(unittest.TestCase):
@@ -2556,6 +2576,46 @@ class ScopeBriefDocTests(unittest.TestCase):
                      "`synthesize.py`, `report.json` and `pr-audit.py` are unchanged"):
             with self.subTest(text=text):
                 self.assertIn(text, iso)
+
+
+class ScopeHelperTests(unittest.TestCase):
+    def test_scope_words_catch_every_spelling(self):
+        for text in ("scope brief", "scope-brief", "scope_brief", "Scope Check", "scope-check",
+                     "scope_check", "scope.json", "SCOPE_OUT", "--scope-brief"):
+            with self.subTest(text=text):
+                self.assertRegex(text, SCOPE_WORDS)
+
+    def test_scope_words_skip_unrelated_scope(self):
+        for text in ("lane_scope.py", "Phase 0 — Scope", "change scope", "scope of the review"):
+            with self.subTest(text=text):
+                self.assertNotRegex(text, SCOPE_WORDS)
+
+    def test_heading_does_not_merge_into_a_flagged_sentence(self):
+        heading, _ = sentences("## Scope check\n\nWith `--scope-brief`, pass the lines.")
+        self.assertEqual(heading, "## Scope check")
+        self.assertNotIn("--scope-brief", heading)
+
+    def test_list_item_and_table_row_are_their_own_blocks(self):
+        pieces = sentences("- give the scope brief to the bug-hunter\n- With `--scope-brief`, x.")
+        self.assertEqual(pieces[0], "- give the scope brief to the bug-hunter")
+        pieces = sentences("| scope.json | x |\n| With `--scope-brief` | y |")
+        self.assertEqual(len(pieces), 2)
+
+    def test_wrapped_prose_stays_one_sentence(self):
+        pieces = sentences("With `--scope-brief` and a value, add the lines from\n"
+                           "`./references/scope-brief.md` to the dispatch.")
+        self.assertEqual(len(pieces), 1)
+        self.assertIn("--scope-brief", pieces[0])
+        self.assertIn("scope-brief.md", pieces[0])
+
+    def test_planted_unflagged_heading_fails_the_dispatch_rule(self):
+        original = read_deep_ref("tiered-lane.md")
+        anchor = "With `--scope-brief` and a `SCOPE_BRIEF_ID`"
+        planted = original.replace("\n" + anchor, "\n### Scope check\n" + anchor, 1)
+        for text, expected in ((original, False), (planted, True)):
+            with self.subTest(planted=expected):
+                self.assertEqual(any(SCOPE_WORDS.search(piece) and "--scope-brief" not in piece
+                                     for piece in sentences(text)), expected)
 
 
 if __name__ == "__main__":
