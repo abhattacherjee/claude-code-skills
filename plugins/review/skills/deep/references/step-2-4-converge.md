@@ -36,3 +36,6 @@ and re-run the command with `--decisions "<RUN_DIR>/r3-decisions.json"`. It prin
 is usable and you are doing the Claude-only self-cross-examination by hand, apply the whole rule
 yourself and print the same counts.
 
+Only the tiered lane adds `--guard-tiebreak` at T2 and `--tiebreak "<RUN_DIR>/r3-tiebreak.json"`
+at T3, as `tiered-lane.md` describes.
+

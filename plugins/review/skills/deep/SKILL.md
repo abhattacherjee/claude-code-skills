@@ -160,7 +160,8 @@ Summarize for the user:
 - Trust: Phase 0a's `TRUST`, `REASON`, `CHECK` and `RUN_CODE` (report-only: `./references/trust-gate.md`).
 - Phase 1: rounds run, count + classes of issues found and fixed, convergence confirmation.
 - Phase 2: R1 counts, what survived cross-examination, what was dismissed and why, any unresolved
-  judgment call escalated to them.
+  judgment call escalated to them. Name each finding that reached T3 through the confirm-rate guard
+  (`report.json` `summary.guard_tiebreak`) and its outcome.
 - Verification evidence (test results, exit codes), commits/SHAs, push + CI status.
 - Coverage gaps: every `NO REPORT` and `PARTIAL` dispatch, with phase, round, dimension and what
   was tried (`./references/dispatch-contract.md`). Never fold one into "converged".

@@ -693,6 +693,7 @@ class DeepReviewDocTests(unittest.TestCase):
             "re-check stopped": "stopped",
             "report only": "other",
             "re-check gave no reasons": "other",
+            "guard tiebreak not run": "other",
         }
         seen_prefixes = set()
         script = str(HERE / "recheck_cap.py")
@@ -1653,7 +1654,7 @@ class TieredLaneDocTests(unittest.TestCase):
 
     def test_tiered_opus_only_breaks_ties(self):
         # Two dogfood runs priced the Opus judge as the largest Claude cost, so T2 judges on
-        # Sonnet and Opus runs only when the originator defends a refuted finding.
+        # Sonnet and Opus runs only for the T3 tiebreak.
         self.assertIn("review:cross-examiner", self.t2)
         self.assertIn('model: "sonnet"', self.t2)
         self.assertNotIn('model: "opus"', self.t2)
@@ -1795,6 +1796,39 @@ class TieredLaneDocTests(unittest.TestCase):
     def test_legacy_gemini_sentence_points_at_the_tiered_exception(self):
         n = norm(read_deep_step(6))
         self.assertRegex(n, r"With Gemini or Claude-only there is no re-check round[^.]*tiered")
+
+
+class GuardTiebreakDocTests(unittest.TestCase):
+    def setUp(self):
+        self.lane = read_deep_ref("tiered-lane.md")
+
+    def test_only_tiered_synthesis_opts_in(self):
+        t2 = norm(section(self.lane, "### T2", "### T3"))
+        self.assertIn("command with `--match` and `--guard-tiebreak` added", t2)
+        shared = fenced_code(read_deep_step(4))
+        self.assertIn('"<SCRIPTS_DIR>/synthesize.py"', shared)
+        self.assertNotIn("--guard-tiebreak", shared)
+
+    def test_t3_reads_queue_and_applies_opus_decisions(self):
+        t3 = norm(section(self.lane, "### T3", "### T4"))
+        self.assertIn("summary.guard_tiebreak.queued", t3)
+        self.assertIn('--tiebreak "<RUN_DIR>/r3-tiebreak.json"', t3)
+
+    def test_pending_blocks_sign_off(self):
+        t5 = norm(section(self.lane, "### T5", "### T6"))
+        self.assertIn("summary.guard_tiebreak.pending", t5)
+        self.assertIn("Not signed off: guard tiebreak not run (<ids>)", t5)
+
+    def test_queued_findings_skip_concede_or_defend(self):
+        r3 = norm(read_deep_step(3))
+        self.assertIn("a finding queued by the guard skips concede-or-defend and goes to the T3 tiebreak", r3)
+
+    def test_final_report_names_guard_outcomes(self):
+        report = section((DEEP / "SKILL.md").read_text(encoding="utf-8"), "## Final report", "## Red Flags")
+        phase2 = norm(section(report, "- Phase 2:", "\n- "))
+        self.assertIn("reached T3 through the confirm-rate guard", phase2)
+        self.assertIn("outcome", phase2)
+        self.assertIn("summary.guard_tiebreak", phase2)
 
 
 class RedesignStopRuleTests(unittest.TestCase):

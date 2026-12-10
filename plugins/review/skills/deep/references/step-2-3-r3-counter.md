@@ -26,5 +26,6 @@ This is what makes it >=3 rounds and forces genuine convergence rather than a st
 
 Record the round (phase `phase2-r3`). For contested findings, record `counter` then `verdict`:
 `survivor` if the refuter backed down, `rejected` if the origin gave up. Every other R2-refuted
-finding gets `rejected`.
+finding gets `rejected`, with one exception. In the tiered lane with `--guard-tiebreak`, a finding
+queued by the guard skips concede-or-defend and goes to the T3 tiebreak.
 
