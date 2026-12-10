@@ -2,7 +2,7 @@
 """check-plugin-changelogs.py — plugin versions have changelog sections (#460).
 
 Checks every plugins/*/.claude-plugin/plugin.json for a matching `## [version]`
-heading in the plugin's CHANGELOG.md, outside backtick-fenced code blocks.
+heading in the plugin's CHANGELOG.md, outside ``` or ~~~ fenced code blocks.
 
 Usage: check-plugin-changelogs.py <repo root>
 Exit: 0 clean, 1 missing changelog file or version section, 2 cannot run.
@@ -20,7 +20,7 @@ CLOSE_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t\r]*$")
 
 
 def changelog_versions(text):
-    """Collect versions from headings outside backtick fences."""
+    """Collect versions from headings outside ``` or ~~~ fences."""
     versions = set()
     fence = ""
     for line in text.split("\n"):
@@ -57,8 +57,16 @@ def main(argv):
         print(f"check-plugin-changelogs.py: cannot run: {plugins} is not a directory", file=sys.stderr)
         return 2
 
+    manifests = sorted(plugins.glob("*/.claude-plugin/plugin.json"))
+    if not manifests:
+        print(
+            f"check-plugin-changelogs.py: cannot run: no plugins/*/.claude-plugin/plugin.json under {argv[1]}",
+            file=sys.stderr,
+        )
+        return 2
+
     problems = []
-    for manifest in sorted(plugins.glob("*/.claude-plugin/plugin.json")):
+    for manifest in manifests:
         try:
             data = json.loads(manifest.read_text(encoding="utf-8"), parse_constant=reject_json_constant)
             version = data.get("version") if isinstance(data, dict) else None

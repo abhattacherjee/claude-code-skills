@@ -90,6 +90,12 @@ fresh; printf '{not json\n' > "$R/plugins/skill-kit/.claude-plugin/plugin.json";
 expect "invalid plugin.json exits 2" 2 "plugins/skill-kit/.claude-plugin/plugin.json:"
 OUT="$(python3 "$R/scripts/check-plugin-changelogs.py" "$R" 2>&1)" && RC=0 || RC=$?
 expect "the changelog checker exits 2 on invalid plugin.json" 2 "plugins/skill-kit/.claude-plugin/plugin.json:"
+fresh; rm "$R/plugins/skill-kit/.claude-plugin/plugin.json"
+OUT="$(python3 "$R/scripts/check-plugin-changelogs.py" "$R" 2>&1)" && RC=0 || RC=$?
+expect "the changelog checker exits 2 when the manifest is removed" 2 'cannot run: no plugins/*/.claude-plugin/plugin.json'
+fresh; mv "$R/plugins/skill-kit" "$R/moved-skill-kit"
+OUT="$(python3 "$R/scripts/check-plugin-changelogs.py" "$R" 2>&1)" && RC=0 || RC=$?
+expect "the changelog checker exits 2 when plugins is empty" 2 'cannot run: no plugins/*/.claude-plugin/plugin.json'
 OUT="$(python3 "$R/scripts/check-plugin-changelogs.py" -h 2>&1)" && RC=0 || RC=$?
 expect "the changelog checker help exits 0" 0 "Usage: check-plugin-changelogs.py <repo root>"
 
