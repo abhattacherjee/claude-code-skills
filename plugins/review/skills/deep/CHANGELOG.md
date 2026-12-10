@@ -4,6 +4,12 @@ All notable changes to the **deep** skill (was `deep-review`) are documented her
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-10
+
+### Added
+
+- `--scope-brief <file>`, off by default (#451). With it, Phase 0 runs `scope_brief.py prep`, T1 gives the four `SCOPE_*` lines to the `review:convention-reviewer` dispatch only, and that reviewer writes a shadow `<RUN_DIR>/scope.json`. Scope items never enter `r1-claude.json`, T2 to T5 or `report.json`, and nothing is posted. The T0 `light` path, the legacy lane and an unreadable brief write `{"status":"not-run",...}`. `SKILL.md` gains two lines; the rest is in `references/scope-brief.md`.
+
 ## [1.10.0] - 2026-12-09
 
 ### Changed

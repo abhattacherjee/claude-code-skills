@@ -4,6 +4,13 @@ All notable changes to the **adversarial** skill (was `adversarial-review`) are 
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-10
+
+### Added
+
+- `scripts/scope_brief.py`: `prep --brief <file> --run-dir <dir>` prints the brief's 12-hex sha256 id and `HEAD` for review:deep's `--scope-brief`, or writes a `not-run` `scope.json` when the brief is missing, unreadable or empty. `not-run --run-dir <dir> --why <text>` writes the file for the light path and the legacy lane (#451).
+- `scripts/fixtures/scope-f2/`: a seeded fixture (a new parser for two optional config fields, with three parser-internal tests) and `build.sh`, for dogfooding the scope check (#451).
+
 ## [1.10.0] - 2026-12-09
 
 ### Changed

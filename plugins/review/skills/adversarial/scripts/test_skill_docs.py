@@ -2459,5 +2459,164 @@ class SignOffEvidenceDocTests(unittest.TestCase):
         self.assertIn("marked `resolved` with no reason (also listed in `pr-audit: no_reason=`)", step26)
 
 
+SCOPE_WORDS = re.compile(r"scope[\s_-]*(?:brief|check)|scope\.json|SCOPE_", re.I)
+SCOPE_PROMPT = (
+    "What can be deleted, reused, or deferred without losing an approved outcome? For each "
+    "proposed removal, name the location, why the behavior still holds, and any evidence needed "
+    "to confirm it. For each significant addition that stays, identify the concrete requirement "
+    "or failure it addresses. If the diff is proportionate, say so rather than manufacturing a "
+    "finding.")
+SCOPE_AGENT_HEADING = "## Scope check (only when a scope brief is given)"
+
+
+def sentences(text):
+    """Split on Markdown block starts, then on sentence ends within each normalized block.
+
+    A sentence ends at `.`, `!` or `?` followed by whitespace. `./references/...` does not end one.
+    """
+    blocks = []
+    block = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        starts_block = (not stripped
+                        or stripped.startswith(("#", "- ", "* ", "+ ", "|", ">", "```", "~~~"))
+                        or re.match(r"^\d+\.\s", stripped))
+        if starts_block and block:
+            blocks.append("\n".join(block))
+            block = []
+        if stripped.startswith("#"):
+            # A heading occupies one line, even when prose follows without a blank line.
+            blocks.append(line)
+        elif stripped:
+            block.append(line)
+    if block:
+        blocks.append("\n".join(block))
+    return [piece for block in blocks for piece in re.split(r"(?<=[.!?])\s+", norm(block).strip())
+            if piece]
+
+
+class ScopeBriefDocTests(unittest.TestCase):
+    """`review:deep --scope-brief <file>` (#451): default off, the convention-reviewer alone gets
+    the brief, and its `scope.json` stays out of every finding path."""
+
+    def setUp(self):
+        self.skill = (DEEP / "SKILL.md").read_text(encoding="utf-8")
+        self.ref = read_deep_ref("scope-brief.md")
+        self.lane = read_deep_ref("tiered-lane.md")
+        self.agent = (PLUGIN / "agents" / "convention-reviewer.md").read_text(encoding="utf-8")
+
+    def agent_section(self):
+        self.assertIn(SCOPE_AGENT_HEADING, self.agent)
+        return section(self.agent, SCOPE_AGENT_HEADING, "\n## ")
+
+    def test_skill_md_mentions_scope_only_under_the_flag(self):
+        lines = [line for line in self.skill.splitlines() if SCOPE_WORDS.search(line)]
+        self.assertEqual(len(lines), 2, lines)
+        for line in lines:
+            with self.subTest(line=line[:60]):
+                self.assertIn("--scope-brief", line)
+        self.assertIn("--scope-brief <file>", section(self.skill, "## Arguments", "## Prerequisites"))
+        self.assertIn("./references/scope-brief.md", section(self.skill, "## Phase 0", "### Phase 0a"))
+
+    def test_dispatch_text_adds_the_brief_only_under_the_flag(self):
+        # Every sentence in a dispatch-step reference that names the scope check also names the
+        # flag, so a no-flag run reads no scope text. Positive control: tiered-lane has two.
+        names = ("tiered-lane.md", "dispatch-contract.md", "composition.md") + DEEP_STEPS
+        hits = {}
+        for name in names:
+            for sentence in sentences(read_deep_ref(name)):
+                if SCOPE_WORDS.search(sentence):
+                    hits[name] = hits.get(name, 0) + 1
+                    with self.subTest(reference=name, sentence=sentence[:60]):
+                        self.assertIn("--scope-brief", sentence)
+        self.assertEqual(hits.get("tiered-lane.md"), 2, hits)
+        t1 = norm(section(self.lane, "### T1", "### T2"))
+        self.assertRegex(t1, r"With `--scope-brief`(?:(?!\. ).)*`review:convention-reviewer` dispatch, "
+                             r"and to no other dispatch")
+
+    def test_reference_routes_the_brief_to_the_convention_reviewer_only(self):
+        t1 = norm(section(self.ref, "## T1 dispatch", "## Shadow isolation"))
+        for value in ("SCOPE_BRIEF=", "SCOPE_BRIEF_ID=", "SCOPE_HEAD=", "SCOPE_OUT="):
+            with self.subTest(value=value):
+                self.assertIn(value, t1)
+        self.assertIn("`review:convention-reviewer` dispatch, and to no other dispatch", t1)
+        self.assertIn("first T1 dispatch only", t1)
+        self.assertIn("never get the brief", t1)
+
+    def test_phase0_unreadable_brief_and_light_path_write_not_run(self):
+        phase0 = norm(section(self.ref, "## Phase 0", "## T0"))
+        self.assertIn('scope_brief.py" prep --brief "<brief file>" --run-dir "<RUN_DIR>"', phase0)
+        self.assertIn('{"status":"not-run","why":"brief unreadable"}', phase0)
+        self.assertIn("Never stop the review", phase0)
+        light = norm(section(self.ref, "## T0", "## T1"))
+        self.assertIn('not-run --run-dir "<RUN_DIR>" --why "light path"', light)
+        lane_light = norm(section(self.lane, "- `light`", "### T1"))
+        self.assertRegex(lane_light, r"With `--scope-brief`(?:(?!\. ).)*light-path `not-run` file(?:(?!\. ).)*"
+                                     r"scope-brief\.md")
+        self.assertTrue((HERE / "scope_brief.py").is_file())
+
+    def test_agent_section_has_prompt_rule1_exemption_and_schema(self):
+        body = self.agent_section()
+        self.assertIn(norm(SCOPE_PROMPT), norm(body))
+        self.assertIn("Rule 1 (observable convention) does not apply to this section. Cite a "
+                      "criterion ID or a non-goal from the brief instead.", norm(body))
+        schema = fenced_code(body)
+        for key in ("brief_id", "reviewed_sha", "verdict", "why_not_assessed", "items", "id",
+                    "location", "action", "reason", "criterion_ids", "confirm_by"):
+            with self.subTest(key=key):
+                self.assertIn('"%s":' % key, schema)
+        self.assertIn("proportionate|reducible|not-assessed", schema)
+        self.assertIn("remove|reuse|defer|keep", schema)
+        self.assertIn("SCOPE_BRIEF", section(self.agent, "## Input", "## Untrusted input"))
+
+    def test_scope_items_stay_out_of_findings(self):
+        self.assertIn("Never put an `S-` item in your findings file", self.agent_section())
+        iso = norm(section(self.ref, "## Shadow isolation", "In the final report"))
+        for text in ("never enter `r1-claude.json`", "never judged in T2 or T3", "never fixed in T4",
+                     "`synthesize.py`, `report.json` and `pr-audit.py` are unchanged"):
+            with self.subTest(text=text):
+                self.assertIn(text, iso)
+
+
+class ScopeHelperTests(unittest.TestCase):
+    def test_scope_words_catch_every_spelling(self):
+        for text in ("scope brief", "scope-brief", "scope_brief", "Scope Check", "scope-check",
+                     "scope_check", "scope.json", "SCOPE_OUT", "--scope-brief"):
+            with self.subTest(text=text):
+                self.assertRegex(text, SCOPE_WORDS)
+
+    def test_scope_words_skip_unrelated_scope(self):
+        for text in ("lane_scope.py", "Phase 0 — Scope", "change scope", "scope of the review"):
+            with self.subTest(text=text):
+                self.assertNotRegex(text, SCOPE_WORDS)
+
+    def test_heading_does_not_merge_into_a_flagged_sentence(self):
+        heading, _ = sentences("## Scope check\n\nWith `--scope-brief`, pass the lines.")
+        self.assertEqual(heading, "## Scope check")
+        self.assertNotIn("--scope-brief", heading)
+
+    def test_list_item_and_table_row_are_their_own_blocks(self):
+        pieces = sentences("- give the scope brief to the bug-hunter\n- With `--scope-brief`, x.")
+        self.assertEqual(pieces[0], "- give the scope brief to the bug-hunter")
+        pieces = sentences("| scope.json | x |\n| With `--scope-brief` | y |")
+        self.assertEqual(len(pieces), 2)
+
+    def test_wrapped_prose_stays_one_sentence(self):
+        pieces = sentences("With `--scope-brief` and a value, add the lines from\n"
+                           "`./references/scope-brief.md` to the dispatch.")
+        self.assertEqual(len(pieces), 1)
+        self.assertIn("--scope-brief", pieces[0])
+        self.assertIn("scope-brief.md", pieces[0])
+
+    def test_planted_unflagged_heading_fails_the_dispatch_rule(self):
+        original = read_deep_ref("tiered-lane.md")
+        anchor = "With `--scope-brief` and a `SCOPE_BRIEF_ID`"
+        planted = original.replace("\n" + anchor, "\n### Scope check\n" + anchor, 1)
+        for text, expected in ((original, False), (planted, True)):
+            with self.subTest(planted=expected):
+                self.assertEqual(any(SCOPE_WORDS.search(piece) and "--scope-brief" not in piece
+                                     for piece in sentences(text)), expected)
+
+
 if __name__ == "__main__":
     unittest.main()

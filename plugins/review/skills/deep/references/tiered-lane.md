@@ -47,6 +47,7 @@ reviewer, so the answer is `full` whatever the script says.
   Claude findings, so write `{"findings":[]}` to `<RUN_DIR>/r1-claude.json` and `{"verdicts":[]}` to
   `<RUN_DIR>/r2-<ADVERSARY>-verdicts.json` before T2: `synthesize.py` stops on a missing file. The
   adversary's findings go through T2 to T4 as usual, and T5 signs off.
+  With `--scope-brief`, also write the light-path `not-run` file, as `./references/scope-brief.md` says.
 
 ### T1 Round 1
 
@@ -75,6 +76,8 @@ and, when it runs, `<RUN_DIR>/r1-tests.json`). Give them the byte-identical diff
 untrusted-input text from Step 2.1. When Phase 0a made them, also pass the
 `<RUN_DIR>/base-instructions` path and the `CHANGED_INSTRUCTION=` list. Merge the Claude files into `<RUN_DIR>/r1-claude.json`
 (`C-001..`) and record the round, as Step 2.1 says.
+With `--scope-brief` and a `SCOPE_BRIEF_ID` from Phase 0, add the four `SCOPE_*` lines from
+`./references/scope-brief.md` to the `review:convention-reviewer` dispatch, and to no other dispatch.
 
 **The test brief.** The general bug-hunter misses tests that cannot fail: on one replay it found
 none of six vacuous-test defects. Give the test-quality pass this brief, and tell it to report

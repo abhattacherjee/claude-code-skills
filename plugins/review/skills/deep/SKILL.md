@@ -2,7 +2,7 @@
 name: deep
 description: "Use when the user wants a thorough, high-assurance review of code changes — phrases like \"review this until it's clean\", \"converge to zero issues\", \"adversarial review\", \"have Codex or Gemini and Claude review\", \"deep review this PR\", or \"make this change ironclad\". Runs TWO phases on a PR or working-tree diff: (1) iterative multi-reviewer review that loops fix->re-review until a round finds zero actionable issues, then (2) a multi-round adversarial cross-examination with Codex, else Gemini, as the opposing model (it finds -> Claude judges -> it counters), fixing every confirmed finding. Repeatable across any project/PR. Use when: (1) the user wants a thorough, high-assurance review that converges to zero actionable issues, (2) the user asks for an adversarial or Gemini-and-Claude cross-examination review of a code diff, (3) deep-reviewing a PR or working-tree diff before merge, (4) the user wants to make a change ironclad. Was the deep-review skill, now review:deep."
 metadata:
-  version: 1.10.0
+  version: 1.11.0
 ---
 
 # Deep Review
@@ -54,6 +54,7 @@ Not for: a quick one-shot look (use `/code-review` alone) or a trivial diff.
 /review:deep --no-post       # keep the audit trail local; post nothing to the PR
 /review:deep --adversary codex|gemini  # force the Phase 2 adversary; stops if it is not usable
 /review:deep --lane tiered|legacy      # tiered: two Sonnet reviewers + the adversary, with an adversary sign-off (see Tiered lane); default tiered
+/review:deep --scope-brief <file>      # default off; the convention-reviewer also writes a shadow <RUN_DIR>/scope.json (./references/scope-brief.md)
 ```
 
 `--recheck-cap N`: before Phase 0, run `python3 "${CLAUDE_PLUGIN_ROOT}/skills/adversarial/scripts/recheck_cap.py" parse <N>` (no `<N>` only when the flag is absent; a bare `--recheck-cap` is a usage error) and keep the `RECHECK_CAP=<N>` it prints. Exit 2 is a usage error: print this block, run nothing. Rules: `./references/recheck-cap.md`.
@@ -87,6 +88,7 @@ for the fallbacks and scripts. Never silently skip a phase.
    wasted cycles re-flagging intentional decisions — but never use it to suppress a real defect.
 5. Record any **environment or toolchain coverage gaps** relevant to the diff, as `./references/coverage-gaps.md` says.
 6. **Start the audit trail.** Run the setup in `./references/audit-trail.md`; keep `RUN_ID`, `RUN_DIR` and the round counter `K`. Each round ends by posting one record: one PR summary comment per round, edited in place on a rerun, and inline threads at the end only for findings still open (`./references/audit-trail.md` says why: GitHub's per-account rate limit).
+7. Only with `--scope-brief <file>`: **read `./references/scope-brief.md` now** and run its Phase 0 step; it also holds the T0, T1 and final-report lines.
 
 ### Phase 0a — Trust check (before any reviewer, test or build)
 
