@@ -187,7 +187,8 @@ fi
 
 # ── Docs drift guard (always runs, --docs-only and --skip-tests too) ──
 # The catalogue must match every plugin.json, and every link, repo path and
-# plugin:skill name in the current docs must exist (#190). It checks what is
+# plugin:skill name in the current docs must exist (#190); see check-docs.sh
+# for the skill-structure (#210) and plugin-changelog (#460) checks. It checks what is
 # being committed: the index, exported to a temp directory, with the
 # check-docs.sh and checkers from that export. A fix left unstaged in the
 # working tree does not hide drift in the commit.
