@@ -6,7 +6,7 @@ All notable changes to the **author** skill (was `skill-authoring`) are document
 
 ### Fixed
 
-- Reference files are now named as `${CLAUDE_SKILL_DIR}/references/<file>`, so the skill reads its own copy, never a same-named `references/` file in your project (#70).
+- Reference files are now named as `${CLAUDE_SKILL_DIR}/references/<file>`, so the skill reads its own copy, never a same-named `references/` file in your project (#70). The quality checklist gains a line for this, and item 5 of "Optimizing an existing skill" teaches the same link form.
 
 ## [1.1.0] - 2026-10-09
 
