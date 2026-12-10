@@ -15,7 +15,7 @@ metadata:
 >
 > Values you only know at run time are `<NAME>` placeholders: write the real value in their place.
 
-**When you write a new skill, do the same, but never copy a path from this file.** Claude Code replaces the skill-directory variable everywhere in a SKILL.md, so any path you see here is already this skill's own absolute path. In the new skill's SKILL.md, call each script as: a double quote, a dollar sign, `{CLAUDE_SKILL_DIR}`, then `/scripts/<name>.sh` and a closing double quote, with no spaces between the parts. `references/skill-templates.md` (section "Script paths") describes the same text with an example. A bare `./scripts/<name>.sh` resolves against the user's project, not the skill, so it fails. A command may not read a shell variable that an earlier block set (each block may run in a fresh shell). The templates in `references/skill-templates.md` and `references/task-tracking-pattern.md`, and the example below, write that prefix as `<SKILL_SCRIPTS>`.
+**When you write a new skill, do the same, but never copy a path from this file.** Claude Code replaces the skill-directory variable everywhere in a SKILL.md, so any path you see here is already this skill's own absolute path. In the new skill's SKILL.md, call each script as: a double quote, a dollar sign, `{CLAUDE_SKILL_DIR}`, then `/scripts/<name>.sh` and a closing double quote, with no spaces between the parts. `${CLAUDE_SKILL_DIR}/references/skill-templates.md` (section "Script paths") describes the same text with an example. A bare `./scripts/<name>.sh` resolves against the user's project, not the skill, so it fails. A command may not read a shell variable that an earlier block set (each block may run in a fresh shell). The templates in `${CLAUDE_SKILL_DIR}/references/skill-templates.md` and `${CLAUDE_SKILL_DIR}/references/task-tracking-pattern.md`, and the example below, write that prefix as `<SKILL_SCRIPTS>`.
 
 ## Core Principles
 
@@ -255,7 +255,7 @@ Example flow: `extract-urls.sh` → 3 parallel verification agents → `apply-fi
 
 ### Agent Teams Orchestration
 
-See [references/agent-teams.md](references/agent-teams.md): teams vs sub-agents, the team pattern, conditional team usage, and the teams variant of the complex template.
+See [`${CLAUDE_SKILL_DIR}/references/agent-teams.md`](references/agent-teams.md): teams vs sub-agents, the team pattern, conditional team usage, and the teams variant of the complex template.
 
 ### Defining Agent Files
 
@@ -305,7 +305,7 @@ Every skill with tracking should include `scripts/task-manifest.sh` — a bash `
 statement that emits a JSON array of tasks per workflow. Each task has `subject`,
 `activeForm`, and `description` fields matching TaskCreate parameters.
 
-See **[references/task-tracking-pattern.md](references/task-tracking-pattern.md)** for
+See **[`${CLAUDE_SKILL_DIR}/references/task-tracking-pattern.md`](references/task-tracking-pattern.md)** for
 the full script template with examples.
 
 **Key rules:**
@@ -337,7 +337,7 @@ the full script template with examples.
 9. **Write task manifest** (if applicable) — `scripts/task-manifest.sh` for each workflow
 10. **Write SKILL.md** — frontmatter + body; reference agents, scripts, and task manifest
 11. **Extract references/** — if lookup material exceeds ~30 lines
-12. **Validate** — run [references/quality-checklist.md](references/quality-checklist.md)
+12. **Validate** — run [`${CLAUDE_SKILL_DIR}/references/quality-checklist.md`](references/quality-checklist.md)
 13. **Dry-run test** — run scripts against real project data (see below)
 14. **Version** — start at `1.0.0`
 
@@ -406,11 +406,11 @@ heading format but project uses another (e.g., `### Sub-Task` vs `### AC1:`).
 
 ## Skill Template
 
-See [references/skill-templates.md](references/skill-templates.md) for the simple (script-only) and complex (orchestrator + parallel agents + scripts + task tracking) templates.
+See [`${CLAUDE_SKILL_DIR}/references/skill-templates.md`](references/skill-templates.md) for the simple (script-only) and complex (orchestrator + parallel agents + scripts + task tracking) templates.
 
 ## Quality Checklist
 
-Before you publish, go through [references/quality-checklist.md](references/quality-checklist.md): decomposition and agents, scripts, progress tracking, teams, frontmatter, structure, cross-references and testing, with commands that check them.
+Before you publish, go through [`${CLAUDE_SKILL_DIR}/references/quality-checklist.md`](references/quality-checklist.md): decomposition and agents, scripts, progress tracking, teams, frontmatter, structure, cross-references and testing, with commands that check them.
 
 ## Anti-Patterns
 
@@ -436,7 +436,7 @@ When a skill exceeds 500 lines, has poor structure, or runs slowly:
 3. **Extract scripts/** — move deterministic procedures out of agent prompts
 4. **Extract references/** — move lookup tables and code examples
 5. **Replace inline content** with links:
-   `See **[references/your-file.md](references/your-file.md)** for the full lookup table.`
+   For `See … for the full lookup table.`, use a bold link. Its text is a code span containing a dollar sign, `{CLAUDE_SKILL_DIR}`, then `/references/your-file.md`, with no spaces between the parts. Keep the target relative as `(references/your-file.md)`. <!-- skill-paths: literal -->
 6. **Validate cross-references** — grep for `references/` and `scripts/` links, verify all exist
 7. **Fix stale cross-references** — search for skill names that no longer exist
 8. **Bump version** — minor for content reorganization, major for agent architecture changes
