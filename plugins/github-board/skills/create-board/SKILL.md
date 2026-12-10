@@ -3,10 +3,12 @@ name: create-board
 description: "Replicates a GitHub ProjectV2 board (Kanban view, Status columns, Milestone swimlanes, custom fields) onto a target repository by copying a known-good template, then verifies the copy and reports the one workflow that must be enabled by hand. Also audits existing boards for drift, read-only. Use when: (1) the user runs `/github-board:create-board <owner/repo>` or /create-gh-board (the old name of this skill), (2) the user asks to create, clone, copy, or replicate a project board across repos, (3) a new repo needs the standard board layout (Status: Todo/Up Next/In Progress/Development Complete/Done) wired up, (4) the user asks which existing boards have drifted or are missing auto-add. The template board comes from the github-board config (`create-board init`)."
 disable-model-invocation: true
 metadata:
-  version: 3.0.3
+  version: 3.0.4
 ---
 
 # create-board
+
+> **Paths:** Each reference file below is written as an absolute path into this skill's directory. Read that exact path; never read a `references/` file from the project directory.
 
 ## Problem
 
@@ -18,7 +20,7 @@ proves the copy landed, and names the single step the API cannot do.
 ## Measured capability model
 
 Everything here was measured on **2026-09-16, gh 2.96.0**, against real boards.
-Do not restate these claims from memory — `references/graphql-snippets.md`
+Do not restate these claims from memory — `${CLAUDE_SKILL_DIR}/references/graphql-snippets.md`
 holds the evidence and a re-check script.
 
 | Board property | Reproducible how |
@@ -263,7 +265,7 @@ One manual step — no API can do this:
 
 ## See Also
 
-- `references/graphql-snippets.md` — every query and mutation, plus the measured
+- `${CLAUDE_SKILL_DIR}/references/graphql-snippets.md` — every query and mutation, plus the measured
   capability table and a re-check script
 - `triage-issues` — labelling and prioritising items once they land
 - `promote-shipped` — moving items to Done after a release

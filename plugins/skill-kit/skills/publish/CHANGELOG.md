@@ -2,6 +2,12 @@
 
 All notable changes to the **publish** skill (was `skill-publishing`) are documented here.
 
+## [1.4.4] - 2026-12-10
+
+### Fixed
+
+- Reference files are now named as `${CLAUDE_SKILL_DIR}/references/<file>`, so the skill reads its own copy, never a same-named `references/` file in your project (#70).
+
 ## [1.4.3] - 2026-11-29
 
 ### Security

@@ -2,7 +2,7 @@
 name: implement
 description: "Implements a previously created and reviewed story spec end-to-end: reads the spec, creates a feature branch, implements all sub-tasks with progress tracking, validates acceptance criteria, updates tracking files, and creates a PR. Optionally delegates to separately-installed brainstorming, frontend-design, and ui-from-requirements skills for complex UI work. Was the spec-implement skill. Use when: (1) user says /spec:implement (was /spec-implement) or 'implement this spec', (2) a story spec has been created and reviewed and is ready for implementation, (3) user provides a spec file path to implement."
 metadata:
-  version: 1.0.2
+  version: 1.0.3
 ---
 
 # Spec Implement
@@ -128,7 +128,7 @@ For each sub-task in the spec:
 - All user-facing strings via `import { t } from '@/i18n'` (never hardcoded)
 - Use `cn()` from `@/lib/utils` for conditional classnames
 
-**Parallelization:** If sub-tasks modify independent files with no shared state, use parallel `Agent` calls to implement 2-3 sub-tasks simultaneously. Only parallelize when files don't overlap. **Verify each dispatched sub-task's claims before advancing (MANDATORY).** A parallel `Agent` narrates its result back to you; that narration is a claim, not evidence. Verify each against ground truth in *your own* context per `./references/delegated-verification.md` — a Write/Edit sub-agent can return "done" without writing the file (`test -f <path> && grep -Fc "<change-unique sentinel>" <path>`), and background agents must be told to SendMessage their result (an idle-completion notification is not a deliverable). Self-implemented sub-tasks don't narrate a claim and are covered by Phase 6's existing verification — do not duplicate this step there.
+**Parallelization:** If sub-tasks modify independent files with no shared state, use parallel `Agent` calls to implement 2-3 sub-tasks simultaneously. Only parallelize when files don't overlap. **Verify each dispatched sub-task's claims before advancing (MANDATORY).** A parallel `Agent` narrates its result back to you; that narration is a claim, not evidence. Verify each against ground truth in *your own* context per `${CLAUDE_SKILL_DIR}/references/delegated-verification.md` — a Write/Edit sub-agent can return "done" without writing the file (`test -f <path> && grep -Fc "<change-unique sentinel>" <path>`), and background agents must be told to SendMessage their result (an idle-completion notification is not a deliverable). Self-implemented sub-tasks don't narrate a claim and are covered by Phase 6's existing verification — do not duplicate this step there.
 
 **TaskUpdate: task 3/4 `completed`**
 

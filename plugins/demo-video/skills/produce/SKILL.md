@@ -2,10 +2,12 @@
 name: produce
 description: "Was the product-video-creation skill (/product-video-creation still works as a phrase). Creates polished, narrated product demo videos using Remotion (React) with AI-crafted storytelling (Opus 4.6), real app screenshots, animated phone mockups, brand-aligned styling, and TTS voiceover (OpenAI or macOS). Use when: (1) user asks to create a product video or demo reel, (2) user wants an Instagram Reel or YouTube video showcasing their app, (3) user has a running web app and wants animated marketing content, (4) user provides brand guidelines to apply to a video project."
 metadata:
-  version: 1.3.0
+  version: 1.3.1
 ---
 
 # Remotion Product Video Generator
+
+> **Paths:** Each reference file below is written as an absolute path into this skill's directory. Read that exact path; never read a `references/` file from the project directory.
 
 ## Problem
 
@@ -200,7 +202,7 @@ const audioDurationFrames = Math.ceil((audioDurationMs / 1000) * fps);
 
 Create scenes using the storyteller's output — **not hardcoded templates**. Each scene's headlines, copy, bullet points, and step descriptions come from the narrative.
 
-See **[references/scene-architecture.md](references/scene-architecture.md)** for:
+See **[`${CLAUDE_SKILL_DIR}/references/scene-architecture.md`](references/scene-architecture.md)** for:
 - Phone mockup components (PhoneMockup, AnimatedPhone, ScrollingPhone)
 - Animation patterns (spring entries, crossfades, scroll easing)
 - Aspect ratio layout rules
@@ -320,4 +322,4 @@ npx --no-install remotion studio  # Opens at http://localhost:3000. Uses the pro
 
 - `remotion-best-practices` — general Remotion coding patterns
 - `demo-video:record` — alternative: record real screen + AI post-processing
-- **[references/scene-architecture.md](references/scene-architecture.md)** — scene templates, animation patterns, phone mockups
+- **[`${CLAUDE_SKILL_DIR}/references/scene-architecture.md`](references/scene-architecture.md)** — scene templates, animation patterns, phone mockups

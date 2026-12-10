@@ -333,6 +333,89 @@ expect "missing directory exits 2" 2 'not a directory' "$TMP/does-not-exist"
 expect "a file instead of a directory exits 2" 2 'not a directory' "$TMP/clean/skills/s/SKILL.md"
 expect "a missing directory after a good one still exits 2" 2 'not a directory' "$TMP/clean" "$TMP/does-not-exist"
 
+# --- skill-relative references ---
+P="$(new_plugin ref-paths)"
+bare_ref_message='resolves against the project directory; write \$\{CLAUDE_SKILL_DIR\}/references/r\.md$'
+link_ref_message='link to references/r\.md must show \$\{CLAUDE_SKILL_DIR\}/references/r\.md as its text$'
+
+printf '# S\n\nRead references/r.md first.\n' > "$P/skills/s/SKILL.md"
+expect "bare reference in prose exits 1" 1 "SKILL.md:3: bare references/r\.md $bare_ref_message" "$P"
+
+printf '# S\n\nRead `./references/r.md` first.\n' > "$P/skills/s/SKILL.md"
+expect "relative reference in an inline span exits 1" 1 "SKILL.md:3: bare \./references/r\.md $bare_ref_message" "$P"
+
+printf '# S\n\n[references/r.md](references/r.md)\n' > "$P/skills/s/SKILL.md"
+expect "reference link with bare path text exits 1" 1 "SKILL.md:3: $link_ref_message" "$P"
+
+printf '# S\n\n[the ref](./references/r.md)\n' > "$P/skills/s/SKILL.md"
+expect "relative reference link with plain text exits 1" 1 "SKILL.md:3: $link_ref_message" "$P"
+
+printf '# S\n\n[`%s/references/r.md`](./references/r.md)\n' '${CLAUDE_SKILL_DIR}' > "$P/skills/s/SKILL.md"
+expect "reference link with skill-relative text exits 0" 0 '^OK: ' "$P"
+
+printf '# S\n\n[`%s/references/r.md`](./references/r.md#sec)\n' '${CLAUDE_SKILL_DIR}' > "$P/skills/s/SKILL.md"
+expect "reference link with a fragment and skill-relative text exits 0" 0 '^OK: ' "$P"
+
+fence_case "bare reference in a bash fence exits 1" 1 "SKILL.md:4: bare references/r\.md $bare_ref_message" '```bash' 'cat references/r.md'
+fence_case "reference in a tree diagram exits 0" 0 '^OK: ' '```text' '├── references/r.md'
+fence_case "bare reference in a sh fence exits 1" 1 "SKILL.md:4: bare references/r\.md $bare_ref_message" '```sh' 'cat references/r.md'
+fence_case "bare reference in a shell fence exits 1" 1 "SKILL.md:4: bare references/r\.md $bare_ref_message" '```shell' 'cat references/r.md'
+fence_case "bare reference in a zsh fence exits 1" 1 "SKILL.md:4: bare references/r\.md $bare_ref_message" '```zsh' 'cat references/r.md'
+fence_case "bare reference in a tilde bash fence exits 1" 1 "SKILL.md:4: bare references/r\.md $bare_ref_message" '~~~bash' 'cat references/r.md'
+fence_case "reference in a python fence exits 0" 0 '^OK: ' '```python' 'open("references/r.md")'
+
+P_FENCE="$(new_plugin ref-after-fence)"
+printf '# S\n\n```bash\necho hi\n```\n\nRead references/r.md.\n' > "$P_FENCE/skills/s/SKILL.md"
+expect "bare reference after a bash fence reports the prose line" 1 'SKILL.md:7: bare references/r\.md' "$P_FENCE"
+
+printf '# S\n\n```python\nopen("references/r.md")\n```\nRead references/r.md.\n' > "$P_FENCE/skills/s/SKILL.md"
+expect "prose immediately after a python fence is still checked" 1 'SKILL.md:6: bare references/r\.md' "$P_FENCE"
+
+printf '%s\n' '---' 'name: s' 'description: "mentions references/r.md"' '---' '# S' > "$P/skills/s/SKILL.md"
+expect "bare reference in frontmatter exits 0" 0 '^OK: ' "$P"
+
+printf '# S\n' > "$P/skills/s/SKILL.md"
+printf '# Other\n\nRead references/r.md first.\n' > "$P/skills/s/references/other.md"
+expect "bare reference in references/other.md exits 0" 0 '^OK: ' "$P"
+
+printf '# S\n\nRead references/r.md first. <!-- skill-paths: literal -->\n' > "$P/skills/s/SKILL.md"
+expect "a literal reference line exits 0 and counts as exempt" 0 '1 line\(s\) exempted from the references rule$' "$P"
+
+printf '# S\n\n```bash\n./scripts/run.sh\n```\n' > "$P/skills/s/SKILL.md"
+expect "--only references skips script command analysis" 0 '^OK: 1 SKILL\.md file\(s\) in 1 plugin\(s\); every references/ path is spelled \$\{CLAUDE_SKILL_DIR\}/references/<file> and exists \(static check\)$' --only references "$P"
+expect "full mode still checks script commands" 1 'SKILL.md:4: script `\./scripts/run\.sh` has no \$\{CLAUDE_\.\.\.\} or <SCRIPTS_DIR> path in front$' "$P"
+
+printf '# S\n\nRead references/r.md first.\n' > "$P/skills/s/SKILL.md"
+expect "--only references reports a bare reference" 1 "SKILL.md:3: bare references/r\.md $bare_ref_message" --only references "$P"
+
+printf '# S\n\nSee ../references/r.md, cross-references/r.md, and ${CLAUDE_PLUGIN_ROOT}/skills/s/references/r.md\n' > "$P/skills/s/SKILL.md"
+expect "other paths containing references/ exit 0" 0 '^OK: ' "$P"
+
+expect "--only bogus exits 2" 2 '^usage: ' --only bogus "$P"
+expect "--only without a value exits 2" 2 '^usage: ' --only
+
+printf '# S\n\nRead ${CLAUDE_SKILL_DIR}/references/missing.md first.\n' > "$P/skills/s/SKILL.md"
+expect "--only references reports a missing skill-relative path" 1 'SKILL.md:3: \$\{CLAUDE_SKILL_DIR\}/references/missing\.md does not exist$' --only references "$P"
+
+printf '# S\n\nRead ${CLAUDE_PLUGIN_ROOT}/skills/s/references/missing.md first.\n' > "$P/skills/s/SKILL.md"
+expect "--only references reports a missing plugin-root path" 1 'SKILL.md:3: \$\{CLAUDE_PLUGIN_ROOT\}/skills/s/references/missing\.md does not exist$' --only references "$P"
+
+printf '# S\n\nSee the references/ directory.\n' > "$P/skills/s/SKILL.md"
+expect "bare references directory mention exits 0" 0 '^OK: ' "$P"
+
+# --- full mode with the references rule skipped ---
+P="$(new_plugin skip-references)"
+printf '\nRead references/r.md first.\nRead references/r.md as written. <!-- skill-paths: literal -->\n' >> "$P/skills/s/SKILL.md"
+expect "--skip references ignores bare references and omits the exemption suffix" 0 '^OK: .*\(static check, nothing was run\)$' --skip references "$P"
+
+printf '# S\n\n```bash\n./scripts/run.sh\n```\n' > "$P/skills/s/SKILL.md"
+expect "--skip references still checks script commands" 1 'SKILL.md:4: script `\./scripts/run\.sh`' --skip references "$P"
+
+expect "--skip bogus exits 2" 2 '^usage: ' --skip bogus "$P"
+expect "--skip without a value exits 2" 2 '^usage: ' --skip
+expect "--only and --skip together exit 2" 2 '^usage: ' --only references --skip references "$P"
+
+
 # --- it checks the real analyzer, not a copy ---
 if grep -q 'def block_problems' "$CHECKER"; then
   bad "checker must import the analyzer, not copy it"

@@ -2,6 +2,12 @@
 
 All notable changes to the **produce** skill (was `product-video-creation`) are documented here.
 
+## [1.3.1] - 2026-12-10
+
+### Fixed
+
+- Reference files are now named as `${CLAUDE_SKILL_DIR}/references/<file>`, so the skill reads its own copy, never a same-named `references/` file in your project (#70). A one-line Paths note under the title says so.
+
 ## [1.3.0] - 2026-11-28
 
 ### Security

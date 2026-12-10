@@ -85,6 +85,7 @@ Pre-publish verification for Claude Code skills. Run through before committing.
 ## Cross-References
 
 - [ ] All `references/` links resolve to existing files
+- [ ] SKILL.md names each reference file as a dollar sign, `{CLAUDE_SKILL_DIR}`, then `/references/<file>` (a link shows that path as its text and keeps a relative target), so the model never reads a same-named file in the user's project. In the skills monorepo, its check-skill-commands script with `--only references` checks it
 - [ ] All `scripts/` references point to existing executables
 - [ ] `See Also` section lists related skills with brief descriptions
 - [ ] No references to renamed/deleted skills (search for stale names)

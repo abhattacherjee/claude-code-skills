@@ -2,6 +2,12 @@
 
 All notable changes to the **demo-video** plugin are documented here.
 
+## [1.3.1] - 2026-12-10
+
+### Fixed
+
+- `produce` 1.3.1 and `record` 1.3.1: Reference files are now named as `${CLAUDE_SKILL_DIR}/references/<file>`, so the skill reads its own copy, never a same-named `references/` file in your project (#70). Each gained a one-line Paths note under its title.
+
 ## [1.3.0] - 2026-11-28
 
 ### Security

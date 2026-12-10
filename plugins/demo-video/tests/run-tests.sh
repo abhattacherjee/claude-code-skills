@@ -277,6 +277,8 @@ echo "SKILL.md never shows the substituted path tokens in prose"
 # real command for this skill's own scripts, which is what we want. Outside one the model would read
 # this skill's absolute path where the text says something else. So outside fenced blocks the token
 # must not appear.
+# One form is allowed: a reference read site, ${CLAUDE_SKILL_DIR}/references/<file>. There the
+# absolute path is the point: the model must read this skill's own file, not one in the project (#70).
 for skill in record produce; do
   hits="$(python3 - "$SKILLS/$skill/SKILL.md" <<'PYEND'
 import re, sys
@@ -292,7 +294,7 @@ for no, line in enumerate(open(sys.argv[1], encoding="utf-8"), 1):
         if tok[0] == fence[0] and len(tok) >= fence[1] and not line.strip()[len(tok):]:
             fence = None
             continue
-    if fence is None and re.search(r'\$\{CLAUDE_(SKILL_DIR|PLUGIN_ROOT)\}', line):
+    if fence is None and re.search(r'\$\{CLAUDE_PLUGIN_ROOT\}|\$\{CLAUDE_SKILL_DIR\}(?!/references/)', line):
         print(f"line {no}: {line.strip()[:100]}")
 if fence is not None:
     print("unclosed code fence")

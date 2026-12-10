@@ -2,20 +2,20 @@
 name: publish
 description: "Was the skill-publishing skill. Publishes Claude Code skills as installable plugins and syncs them to a GitHub monorepo. Plugin-first: every skill with a plugin-manifest.json is auto-assembled and synced as a plugin. Also supports bare skill publishing and individual repos. Use when: (1) user says 'publish', 'share', or 'sync' a skill, (2) a skill needs to be made installable by others, (3) syncing skills/plugins to the monorepo, (4) creating a versioned monorepo release, (5) assembling a plugin from skills + commands, (6) user says 'publish plugin' or 'package plugin'."
 metadata:
-  version: 1.4.3
+  version: 1.4.4
 ---
 
 # Publish Skills & Plugins
 
 > **Paths:** Commands call this skill's scripts as `"${CLAUDE_SKILL_DIR}/scripts/<name>.sh"`. Claude Code fills in this skill's directory before the text reaches you, so the command works from the project directory. Values you only know at run time are `<NAME>` placeholders: write the real value in their place, for example `<MONOREPO_DIR>` (the monorepo checkout), `<SKILL_DIR>`, `<SKILL_NAME>`, `<GITHUB_USER>` and `<MANIFEST_PATH>`.
 
-> **Plugin-only monorepos have their own mode (#190).** A monorepo with `plugins/*/.claude-plugin/plugin.json` and no top-level skill directory (such as `claude-code-skills` itself) is synced by running `validate-plugin.sh` on every plugin (any failure: exit 1, nothing written) and then `scripts/catalogue.py`, which writes the catalogue (and nothing else, except the plugin `--add-plugin` copies): the README plugin table, `marketplace.json` and each plugin README's meta line, all from `plugin.json`. `--dry-run` checks and writes nothing, `--add-plugin` checks the build in a staging copy before it copies it, and `--skills`, `--add` and `--init` are refused. After you change a `plugin.json`, write the catalogue with `"${CLAUDE_SKILL_DIR}/scripts/catalogue.py" "<MONOREPO_DIR>"`, or add `--check` before the directory to report drift without writing (exit 0 clean, 1 drift, 2 cannot run). Modes, `--json` and exit codes: [references/plugin-only-monorepo.md](references/plugin-only-monorepo.md).
+> **Plugin-only monorepos have their own mode (#190).** A monorepo with `plugins/*/.claude-plugin/plugin.json` and no top-level skill directory (such as `claude-code-skills` itself) is synced by running `validate-plugin.sh` on every plugin (any failure: exit 1, nothing written) and then `scripts/catalogue.py`, which writes the catalogue (and nothing else, except the plugin `--add-plugin` copies): the README plugin table, `marketplace.json` and each plugin README's meta line, all from `plugin.json`. `--dry-run` checks and writes nothing, `--add-plugin` checks the build in a staging copy before it copies it, and `--skills`, `--add` and `--init` are refused. After you change a `plugin.json`, write the catalogue with `"${CLAUDE_SKILL_DIR}/scripts/catalogue.py" "<MONOREPO_DIR>"`, or add `--check` before the directory to report drift without writing (exit 0 clean, 1 drift, 2 cannot run). Modes, `--json` and exit codes: [`${CLAUDE_SKILL_DIR}/references/plugin-only-monorepo.md`](references/plugin-only-monorepo.md).
 
 **Plugin-first publishing** for Claude Code skills. Every skill with a `plugin-manifest.json`
 is automatically assembled and synced as an installable plugin. Bare skills (without manifests)
 are synced as standalone directories. Both live in the `claude-code-skills` monorepo.
 
-> **Safety checks (#370, #379).** Manifest sources must sit under the manifest dir, the `SKILLS_HOME` and `MONOREPO_DIR` directories, `~/.claude/commands` or `~/.claude/agents`. Symlinks in what is copied are refused. Secret-like files are left out of every copy, and a published copy that already holds one stops the sync with exit 1, naming each file (#401). `--init` needs `--public`. `install-plugin.sh` touches only skills it installed (`--force` replaces). Details and exit paths: [references/safety-checks.md](references/safety-checks.md).
+> **Safety checks (#370, #379).** Manifest sources must sit under the manifest dir, the `SKILLS_HOME` and `MONOREPO_DIR` directories, `~/.claude/commands` or `~/.claude/agents`. Symlinks in what is copied are refused. Secret-like files are left out of every copy, and a published copy that already holds one stops the sync with exit 1, naming each file (#401). `--init` needs `--public`. `install-plugin.sh` touches only skills it installed (`--force` replaces). Details and exit paths: [`${CLAUDE_SKILL_DIR}/references/safety-checks.md`](references/safety-checks.md).
 
 ## Quick Reference
 
@@ -204,7 +204,7 @@ When Agent Teams are enabled (`CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`) and publ
 "${CLAUDE_SKILL_DIR}/scripts/validate-pre-sync.sh" "<MONOREPO_DIR>"
 ```
 
-**On a plugin-only monorepo** it checks plugins, not CHANGELOGs: every plugin must pass `validate-plugin.sh` and `catalogue.py` with `--check` must find no drift (see [references/plugin-only-monorepo.md](references/plugin-only-monorepo.md)). Fix what it lists, or run `catalogue.py` to write the catalogue.
+**On a plugin-only monorepo** it checks plugins, not CHANGELOGs: every plugin must pass `validate-plugin.sh` and `catalogue.py` with `--check` must find no drift (see [`${CLAUDE_SKILL_DIR}/references/plugin-only-monorepo.md`](references/plugin-only-monorepo.md)). Fix what it lists, or run `catalogue.py` to write the catalogue.
 
 **On any other monorepo, if validation fails (exit code 1):** STOP. Do not proceed to sync. Fix each failing skill:
 1. Open the skill's `CHANGELOG.md`
@@ -343,7 +343,7 @@ After pushing:
 "${CLAUDE_SKILL_DIR}/scripts/sync-monorepo.sh" --init --public --skills my-skill,other-skill "<MONOREPO_DIR>"
 ```
 
-This creates the directory, syncs the skills you name with `--skills` (or `--add`), generates the root README with a catalog table, and creates + pushes the GitHub repo. `--init` needs `--public` (the repo is public) and scans the first commit for secrets first: on a hit it stops, with no override, and you fix or remove the file and run it again ([references/safety-checks.md](references/safety-checks.md)). There is no default skill set: the old one named top-level skills that #167 deleted, so `--init` with no skill named exits 1 before creating anything.
+This creates the directory, syncs the skills you name with `--skills` (or `--add`), generates the root README with a catalog table, and creates + pushes the GitHub repo. `--init` needs `--public` (the repo is public) and scans the first commit for secrets first: on a hit it stops, with no override, and you fix or remove the file and run it again ([`${CLAUDE_SKILL_DIR}/references/safety-checks.md`](references/safety-checks.md)). There is no default skill set: the old one named top-level skills that #167 deleted, so `--init` with no skill named exits 1 before creating anything.
 
 ### Ongoing: Sync Changes
 
