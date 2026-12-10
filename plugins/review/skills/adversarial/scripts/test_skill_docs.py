@@ -83,7 +83,7 @@ STOP_PHRASES = (
     ('references/step-2-6-recheck.md', "After a Gemini sweep (step 2), use only this step's judging and cites check, and never repeat from 1."),
     ('references/step-2-6-recheck.md', '`git -c color.ui=never diff --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ <BASE_REF>...<FIX_SHA> > "<RUN_DIR>/cites-<K>.diff"`, then'),
     ('references/step-2-6-recheck.md', 'do not fix again;'),
-    ('references/step-2-6-recheck.md', 'Stop when the re-check round is clean (every finding `resolved`, `unchecked=0` and no new'),
+    ('references/step-2-6-recheck.md', 'Stop when the re-check round is clean (every in-scope finding `resolved`, `unchecked=0` and no new'),
     ('references/step-2-6-recheck.md', 'apply `./references/redesign-stop.md`, then run the only cap check (never compare by hand) using'),
     ('references/step-2-6-recheck.md', '`stop redesign` or'),
     ('references/step-2-6-recheck.md', "`stop cap` (separate from Phase 1's `--max-rounds`):"),
@@ -845,6 +845,54 @@ def review_commands(text):
         rest = joined[m.start():]
         cmds.append(re.split(r"[`\n]", rest, 1)[0])
     return cmds
+
+
+class ScopedRecheckPriorDocTests(unittest.TestCase):
+    """#458: give the reviewer the scoped prior and keep the full audit record."""
+
+    def test_step_2_6_builds_scoped_prior_before_codex_find(self):
+        step = norm(read_deep_step(6))
+        scope = ('pr-audit.py" scope-prior --record "<RUN_DIR>/round-<FIX_K>.json" '
+                 '--run-dir "<RUN_DIR>" --out "<RUN_DIR>/prior-<FIX_K>.json"')
+        self.assertIn(scope, step)
+        self.assertLess(step.index(scope), step.index('codex-review.sh"'))
+
+    def test_step_2_6_codex_find_uses_scoped_prior(self):
+        commands = review_commands(read_deep_step(6))
+        self.assertTrue(any('codex-review.sh"' in cmd and
+                            '--mode find --prior "<RUN_DIR>/prior-<FIX_K>.json"' in norm(cmd)
+                            for cmd in commands), commands)
+
+    def test_step_2_6_recheck_uses_full_record_and_history(self):
+        step = norm(read_deep_step(6))
+        self.assertIn('pr-audit.py" recheck --prior "<RUN_DIR>/round-<FIX_K>.json" '
+                      '--run-dir "<RUN_DIR>"', step)
+
+    def test_t6_gemini_find_uses_scoped_prior(self):
+        t6 = section(read_deep_ref("tiered-lane.md"), "### T6 Fallbacks", "\n### ")
+        commands = review_commands(fenced_code(t6))
+        self.assertTrue(any('gemini-review.sh" --mode find --prior '
+                            '"<RUN_DIR>/prior-<FIX_K>.json"' in norm(cmd)
+                            for cmd in commands), commands)
+
+    def test_t6_gemini_recheck_uses_full_record_and_history(self):
+        t6 = norm(section(read_deep_ref("tiered-lane.md"), "### T6 Fallbacks", "\n### "))
+        self.assertIn('pr-audit.py" recheck --adversary gemini '
+                      '--prior "<RUN_DIR>/round-<FIX_K>.json" --run-dir "<RUN_DIR>"', t6)
+
+    def test_audit_trail_recheck_uses_history(self):
+        code = norm(fenced_code(read_deep_ref("audit-trail.md")).replace("\\\n", " "))
+        self.assertIn('pr-audit.py" recheck --prior "<RUN_DIR>/round-<FIX_K>.json" '
+                      '--run-dir "<RUN_DIR>"', code)
+
+    def test_deep_refs_never_send_full_fix_record_to_finder(self):
+        for path in sorted((DEEP / "references").rglob("*.md")):
+            with self.subTest(reference=path.relative_to(DEEP)):
+                ref = norm(path.read_text(encoding="utf-8").replace("\\\n", " "))
+                self.assertNotIn('--mode find --prior "<RUN_DIR>/round-', ref)
+                for cmd in review_commands(path.read_text(encoding="utf-8")):
+                    if "--mode find" in norm(cmd):
+                        self.assertNotIn('--prior "<RUN_DIR>/round-', norm(cmd))
 
 
 class RefusalFallbackDocTests(unittest.TestCase):
@@ -2488,7 +2536,7 @@ class SignOffEvidenceDocTests(unittest.TestCase):
         self.assertIn("A `resolved` re-check with no reason is not evidence", t5)
         self.assertIn("`Not signed off: re-check gave no reasons`", t5)
         t6 = norm(section(self.tiered, "### T6 Fallbacks", "\n## "))
-        self.assertIn("every re-checked finding resolved with a reason) is a sign-off", t6)
+        self.assertIn("`unchecked=0`, every in-scope finding resolved with a reason) is a sign-off", t6)
         step26 = norm(read_deep_step(6))
         self.assertIn("marked `resolved` with no reason (also listed in `pr-audit: no_reason=`)", step26)
 

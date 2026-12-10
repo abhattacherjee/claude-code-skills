@@ -215,19 +215,20 @@ more on the fix range.
 Each fallback names a step whose reference you should read again if it is no longer in your context.
 
 - **Codex is unavailable at the start.** Step 2.0 returns `ADVERSARY=gemini`. Gemini then does
-  every adversary job in T1 to T5. For T5, run:
+  every adversary job in T1 to T5. For T5, run Step 2.6's `scope-prior` and diff commands first.
+  Then run:
 
 ```bash
-"<SCRIPTS_DIR>/gemini-review.sh" --mode find --prior "<RUN_DIR>/round-<FIX_K>.json" --id-start <ID_START> --diff "<RUN_DIR>/fix-range-<FIX_K>.diff" --timeout 540 --out "<RUN_DIR>/recheck-<K>.json"
+"<SCRIPTS_DIR>/gemini-review.sh" --mode find --prior "<RUN_DIR>/prior-<FIX_K>.json" --id-start <ID_START> --diff "<RUN_DIR>/fix-range-<FIX_K>.diff" --timeout 540 --out "<RUN_DIR>/recheck-<K>.json"
 ```
 
   Exit 4 (`SECRET_SUSPECTED`): as in Step 2.1. Exit 3 or 1: stop, leave the threads open and name the
   failure; the report's first line says `Not signed off: re-check stopped (Gemini exit <n>)`. On exit 0, build and post the record with
-  `python3 "<SCRIPTS_DIR>/pr-audit.py" recheck --adversary gemini --prior "<RUN_DIR>/round-<FIX_K>.json" --rechecks "<RUN_DIR>/recheck-<K>.json" --round "<K>" --head-sha "<FIX_SHA>" --out "<RUN_DIR>/round-<K>.json"`.
+  `python3 "<SCRIPTS_DIR>/pr-audit.py" recheck --adversary gemini --prior "<RUN_DIR>/round-<FIX_K>.json" --run-dir "<RUN_DIR>" --rechecks "<RUN_DIR>/recheck-<K>.json" --round "<K>" --head-sha "<FIX_SHA>" --out "<RUN_DIR>/round-<K>.json"`.
   Gemini closes resolved threads for findings with `origin` `gemini` or `claude`, the way a Codex
   re-check closes Codex's and Claude's. It never closes a Codex finding: those threads stay open for
   a person to resolve; list them in the final report. A clean Gemini re-check (no new survivors,
-  every re-checked finding resolved with a reason) is a sign-off, and the report names Gemini.
+  `unchecked=0`, every in-scope finding resolved with a reason) is a sign-off, and the report names Gemini.
 - **Codex becomes unavailable during the re-check.** Stop the re-check loop at once, as Step 2.6
   says for any other exit 3, and leave the remaining threads open. Do not retry, and do not switch
   to Gemini mid-loop; the one exception is Step 2.6's own `ADVERSARY_REFUSED:` sweep. Post the
