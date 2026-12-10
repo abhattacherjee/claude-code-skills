@@ -114,7 +114,8 @@ def test_index_hook_never_runs(tmp_path, home, bash):
     repo.mkdir()
     git(repo, "init", "-q", "-b", "trunk", env=env)
     (repo / "a").write_text("one\n")
-    git(repo, "add", "a", env=env)
+    (repo / "b").write_text("k\n")
+    git(repo, "add", "a", "b", env=env)
     git(repo, "commit", "-q", "-m", "i", env=env)
     marker = tmp_path / "HOOK"
     hook = repo / ".git" / "hooks" / "post-index-change"
@@ -122,6 +123,10 @@ def test_index_hook_never_runs(tmp_path, home, bash):
     hook.write_text(f"#!/bin/sh\ntouch '{marker}'\n")
     hook.chmod(0o755)
     (repo / "a").write_text("two\n")
+    # A content edit alone does not always make `git status` rewrite the index
+    # (20 of 800 local runs did not; #468's CI failed once). A stat-only change to
+    # an unchanged tracked file always does (0 of 800), so the repro is reliable.
+    os.utime(repo / "b", (946684800, 946684800))
     subprocess.run(["git", "status"], cwd=str(repo), env=env, capture_output=True)
     assert marker.exists(), "repro is not real"
     marker.unlink()
