@@ -118,6 +118,22 @@ class GuardTiebreakTests(unittest.TestCase):
                 expected = ["C-001"] if direction == "codex_on_claude" else []
                 self.assertEqual(report["summary"]["guard_tiebreak"]["queued"], expected)
 
+    def test_confirmed_finding_in_fired_direction_is_not_queued(self):
+        self.guard_log.write_text(json.dumps({
+            "direction": "codex_on_claude", "judged": 6, "confirm_rate": 0,
+        }) + "\n")
+        self.verdicts[0]["adversary_verdict"] = "confirm"
+        self.findings.append(claude_finding("C-007", "Finding 7"))
+        self.verdicts.append({"id": "C-007", "adversary_verdict": "refute", "reason": "R2 reason"})
+
+        _, report = self.guarded("--guard-log", self.guard_log)
+
+        self.assertEqual(report["summary"]["guard_tiebreak"], {"queued": ["C-007"], "pending": ["C-007"]})
+        finding = by_id(report["findings"])["C-001"]
+        self.assertEqual(finding["status"], "survivor")
+        self.assertNotIn("guard_tiebreak", finding)
+        self.assertNotIn("guard_tiebreak_outcome", finding)
+
     def test_bad_log_lines_warn_individually_and_keep_valid_history(self):
         self.verdicts = self.verdicts[:2]
         self.guard_log.write_bytes(b'bad\n[]\n{}\n{"direction":7}\n\xff\n{"direction":"codex_on_claude"}\n')

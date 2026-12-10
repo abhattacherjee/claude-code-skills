@@ -10,6 +10,8 @@ metadata:
 > **Path convention:** Claude Code fills in `${CLAUDE_SKILL_DIR}` with this skill's directory in
 > reference paths written as `${CLAUDE_SKILL_DIR}/references/…`. Unprefixed paths refer to the
 > **target project** being reviewed.
+> Inside the reference files, `./references/<file>` means a file in this skill's own `references/`
+> directory, the same as `${CLAUDE_SKILL_DIR}/references/<file>`.
 >
 > **Scripts and run values:** the scripts Phase 2 runs live in the sibling `adversarial` skill. The
 > Bash tool keeps no shell variables between calls, so every command spells its script path out in
