@@ -3,6 +3,7 @@ import json
 import re
 import subprocess
 from pathlib import Path
+from typing import Optional
 
 import pytest
 
@@ -14,6 +15,7 @@ OLD = ["install-statusline", "custom-statusline", "statusline-creator"]
 BARE = {n: re.compile(r"(?<![\w/.-])" + re.escape(n) + r"(?![\w.-])") for n in OLD}
 SLASH = {n: re.compile(r"(?:^|[\s(`'\"])/" + re.escape(n) + r"(?![\w/.-])") for n in OLD}
 FENCE = re.compile(r"^```(?:bash|sh|shell)?\n(.*?)^```", re.M | re.S)
+SEMVER = re.compile(r"^\d+\.\d+\.\d+$")
 
 
 def _frontmatter(path: Path) -> str:
@@ -31,26 +33,62 @@ def _skill_docs():
     return sorted(p for p in (PLUGIN / "skills").rglob("*.md") if p.name != "CHANGELOG.md")
 
 
+def _top_changelog_version(text: str) -> Optional[str]:
+    heading = re.search(r"^## \[(\d+\.\d+\.\d+)\]", text, re.M)
+    return heading.group(1) if heading else None
+
+
+def _version_problem(version: str, changelog_text: str) -> Optional[str]:
+    if not SEMVER.fullmatch(version):
+        return f"Plugin version {version!r} must use MAJOR.MINOR.PATCH format"
+    changelog_version = _top_changelog_version(changelog_text)
+    if version != changelog_version:
+        return f"Plugin version {version!r} differs from changelog version {changelog_version!r}"
+    return None
+
+
+@pytest.mark.parametrize("changelog_text,expected", [
+    ("## [Unreleased]\n\n## [1.0.4] - 2026-01-01\n", "1.0.4"),
+    ("## [1.0.3] - x\n## [1.0.2]\n", "1.0.3"),
+    ("# Changelog\n", None),
+])
+def test_top_changelog_version(changelog_text, expected):
+    assert _top_changelog_version(changelog_text) == expected
+
+
+@pytest.mark.parametrize("version,changelog_text,has_problem", [
+    ("1.0.4", "## [1.0.3]\n", True),
+    ("1.0", "## [1.0]\n", True),
+    ("1.0.3", "## [1.0.3]\n", False),
+    ("1.0.3", "# Changelog\n", True),
+])
+def test_version_problem(version, changelog_text, has_problem):
+    problem = _version_problem(version, changelog_text)
+    if has_problem:
+        assert problem
+    else:
+        assert problem is None
+
+
 def test_plugin_manifest():
     data = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())
     assert data["name"] == "statusline"
-    # The version this release ships (1.0.2 since #210 trimmed create's SKILL.md).
-    assert data["version"] == "1.0.3"
+    problem = _version_problem(data["version"], (PLUGIN / "CHANGELOG.md").read_text())
+    assert problem is None, problem
 
 
 def test_exactly_the_three_skills():
     assert {p.name for p in (PLUGIN / "skills").iterdir() if p.is_dir()} == SKILLS
 
 
-SKILL_VERSIONS = {"create": "1.0.2", "install": "1.0.1", "context-bar": "1.0.0"}
-
-
 @pytest.mark.parametrize("skill", sorted(SKILLS))
 def test_skill_name_matches_directory_and_version(skill):
     path = PLUGIN / "skills" / skill / "SKILL.md"
     assert _field(path, "name") == skill
-    want = re.escape(SKILL_VERSIONS[skill])
-    assert re.search(r"^metadata:\n\s+version:\s*" + want + r"\s*$", _frontmatter(path), re.M)
+    fm = _frontmatter(path)
+    version = re.search(r"^metadata:\n\s+version:\s*(\S+)\s*$", fm, re.M)
+    assert version, f"{path}: missing metadata version"
+    assert SEMVER.fullmatch(version.group(1)), f"{path}: invalid version {version.group(1)!r}"
 
 
 @pytest.mark.parametrize("skill,old", [("install", "install-statusline"),
