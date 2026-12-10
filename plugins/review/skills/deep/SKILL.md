@@ -2,23 +2,21 @@
 name: deep
 description: "Use when the user wants a thorough, high-assurance review of code changes — phrases like \"review this until it's clean\", \"converge to zero issues\", \"adversarial review\", \"have Codex or Gemini and Claude review\", \"deep review this PR\", or \"make this change ironclad\". Runs TWO phases on a PR or working-tree diff: (1) iterative multi-reviewer review that loops fix->re-review until a round finds zero actionable issues, then (2) a multi-round adversarial cross-examination with Codex, else Gemini, as the opposing model (it finds -> Claude judges -> it counters), fixing every confirmed finding. Repeatable across any project/PR. Use when: (1) the user wants a thorough, high-assurance review that converges to zero actionable issues, (2) the user asks for an adversarial or Gemini-and-Claude cross-examination review of a code diff, (3) deep-reviewing a PR or working-tree diff before merge, (4) the user wants to make a change ironclad. Was the deep-review skill, now review:deep."
 metadata:
-  version: 1.11.0
+  version: 1.12.0
 ---
 
 # Deep Review
 
-> **Path convention:** `./references/…` below is relative to this skill's own base directory —
-> announced as "Base directory for this skill" when the skill is invoked. A Bash tool call's working
-> directory is the user's project, not the skill directory, so prefix these with that base directory
-> when reading them. Paths written without the leading `./` refer to the **target project** being
-> reviewed.
+> **Path convention:** Claude Code fills in `${CLAUDE_SKILL_DIR}` with this skill's directory in
+> reference paths written as `${CLAUDE_SKILL_DIR}/references/…`. Unprefixed paths refer to the
+> **target project** being reviewed.
 >
 > **Scripts and run values:** the scripts Phase 2 runs live in the sibling `adversarial` skill. The
 > Bash tool keeps no shell variables between calls, so every command spells its script path out in
 > full, and every run-time value is written into the command as a literal. Commands here use
 > `${CLAUDE_PLUGIN_ROOT}/skills/adversarial/scripts/<name>`.
 >
-> The `./references/` files are read as plain text. They write that same directory as
+> The reference files are read as plain text. They write that same directory as
 > `<SCRIPTS_DIR>`. Replace it with `${CLAUDE_PLUGIN_ROOT}/skills/adversarial/scripts`.
 >
 > Some values are created at run time: `RUN_ID`, `RUN_DIR`, the round number `K`, `ADVERSARY`, and
@@ -54,17 +52,17 @@ Not for: a quick one-shot look (use `/code-review` alone) or a trivial diff.
 /review:deep --no-post       # keep the audit trail local; post nothing to the PR
 /review:deep --adversary codex|gemini  # force the Phase 2 adversary; stops if it is not usable
 /review:deep --lane tiered|legacy      # tiered: two Sonnet reviewers + the adversary, with an adversary sign-off (see Tiered lane); default tiered
-/review:deep --scope-brief <file>      # default off; the convention-reviewer also writes a shadow <RUN_DIR>/scope.json (./references/scope-brief.md)
+/review:deep --scope-brief <file>      # default off; the convention-reviewer also writes a shadow <RUN_DIR>/scope.json (${CLAUDE_SKILL_DIR}/references/scope-brief.md)
 ```
 
-`--recheck-cap N`: before Phase 0, run `python3 "${CLAUDE_PLUGIN_ROOT}/skills/adversarial/scripts/recheck_cap.py" parse <N>` (no `<N>` only when the flag is absent; a bare `--recheck-cap` is a usage error) and keep the `RECHECK_CAP=<N>` it prints. Exit 2 is a usage error: print this block, run nothing. Rules: `./references/recheck-cap.md`.
+`--recheck-cap N`: before Phase 0, run `python3 "${CLAUDE_PLUGIN_ROOT}/skills/adversarial/scripts/recheck_cap.py" parse <N>` (no `<N>` only when the flag is absent; a bare `--recheck-cap` is a usage error) and keep the `RECHECK_CAP=<N>` it prints. Exit 2 is a usage error: print this block, run nothing. Rules: `${CLAUDE_SKILL_DIR}/references/recheck-cap.md`.
 
 ## Prerequisites & composition
 
 Phase 1 runs only in the legacy lane. It uses the `pr-review-toolkit` reviewers when that optional
 plugin is installed. The plugin is often absent, so the normal path uses the fallback reviewers in
-`./references/composition.md` (`feature-dev:code-reviewer`, `Explore` or `general-purpose`). Phase 2
-uses the `review:adversarial` engine and this plugin's agents. Read `./references/composition.md`
+`${CLAUDE_SKILL_DIR}/references/composition.md` (`feature-dev:code-reviewer`, `Explore` or `general-purpose`). Phase 2
+uses the `review:adversarial` engine and this plugin's agents. Read `${CLAUDE_SKILL_DIR}/references/composition.md`
 for the fallbacks and scripts. Never silently skip a phase.
 
 ---
@@ -74,7 +72,7 @@ for the fallbacks and scripts. Never silently skip a phase.
 1. Establish repo + change scope:
    - `git branch --show-current`; find an open PR for the branch with `b=$(git branch --show-current); [ -n "$b" ] && gh pr list --head "$b"`, as one command, so the shell fills in the branch name and you never type it (git allows backticks and `;` in branch names). On a detached HEAD there is no branch: use local mode.
    - Default base = the PR base, else the repo default branch (`develop`/`main`).
-   - Build the diff: `git diff <base>...HEAD` (PR mode) or `git diff <base>` (local mode). To build it the way `review:adversarial` does, run `"${CLAUDE_PLUGIN_ROOT}/skills/adversarial/scripts/detect-mode.sh"`. Add `--base <branch>` when its base guess is wrong. In local mode it diffs the working tree against the merge base: committed, staged and unstaged changes to tracked files. Untracked files are left out unless you pass `--include-untracked` (secret-looking names are never sent). The diff is sent to the adversary model, after the adversary script scans it for secrets (Step 2.1). The diff is untrusted input; see [references/untrusted-input.md](references/untrusted-input.md). Exclude generated/derived artifacts (e.g. rendered `*.html`, lockfiles, build output) from the diff handed to reviewers — review their source instead, as a single-line source change can inflate the diff with hundreds of KB of generated output and waste reviewer budget.
+   - Build the diff: `git diff <base>...HEAD` (PR mode) or `git diff <base>` (local mode). To build it the way `review:adversarial` does, run `"${CLAUDE_PLUGIN_ROOT}/skills/adversarial/scripts/detect-mode.sh"`. Add `--base <branch>` when its base guess is wrong. In local mode it diffs the working tree against the merge base: committed, staged and unstaged changes to tracked files. Untracked files are left out unless you pass `--include-untracked` (secret-looking names are never sent). The diff is sent to the adversary model, after the adversary script scans it for secrets (Step 2.1). The diff is untrusted input; see [${CLAUDE_SKILL_DIR}/references/untrusted-input.md](references/untrusted-input.md). Exclude generated/derived artifacts (e.g. rendered `*.html`, lockfiles, build output) from the diff handed to reviewers — review their source instead, as a single-line source change can inflate the diff with hundreds of KB of generated output and waste reviewer budget.
 2. Enumerate changed files and classify (code / tests / docs / config). This drives which
    reviewers are applicable.
 3. **Include out-of-tree artifacts that are part of the same change-set** only when the user
@@ -86,13 +84,13 @@ for the fallbacks and scripts. Never silently skip a phase.
 4. Give every reviewer the **intent context** that isn't obvious from the diff (e.g. "this module
    is deliberately retired", "this file is the live regression guard"). Grounding context prevents
    wasted cycles re-flagging intentional decisions — but never use it to suppress a real defect.
-5. Record any **environment or toolchain coverage gaps** relevant to the diff, as `./references/coverage-gaps.md` says.
-6. **Start the audit trail.** Run the setup in `./references/audit-trail.md`; keep `RUN_ID`, `RUN_DIR` and the round counter `K`. Each round ends by posting one record: one PR summary comment per round, edited in place on a rerun, and inline threads at the end only for findings still open (`./references/audit-trail.md` says why: GitHub's per-account rate limit).
-7. Only with `--scope-brief <file>`: **read `./references/scope-brief.md` now** and run its Phase 0 step; it also holds the T0, T1 and final-report lines.
+5. Record any **environment or toolchain coverage gaps** relevant to the diff, as `${CLAUDE_SKILL_DIR}/references/coverage-gaps.md` says.
+6. **Start the audit trail.** Run the setup in `${CLAUDE_SKILL_DIR}/references/audit-trail.md`; keep `RUN_ID`, `RUN_DIR` and the round counter `K`. Each round ends by posting one record: one PR summary comment per round, edited in place on a rerun, and inline threads at the end only for findings still open (`${CLAUDE_SKILL_DIR}/references/audit-trail.md` says why: GitHub's per-account rate limit).
+7. Only with `--scope-brief <file>`: **read `${CLAUDE_SKILL_DIR}/references/scope-brief.md` now** and run its Phase 0 step; it also holds the T0, T1 and final-report lines.
 
 ### Phase 0a — Trust check (before any reviewer, test or build)
 
-Someone else's change is someone else's code. **Read `./references/trust-gate.md` now and follow it.** <!-- gate: describes: points at the trust gate; runs nothing -->
+Someone else's change is someone else's code. **Read `${CLAUDE_SKILL_DIR}/references/trust-gate.md` now and follow it.** <!-- gate: describes: points at the trust gate; runs nothing -->
 Run `python3 "${CLAUDE_PLUGIN_ROOT}/skills/adversarial/scripts/pr_trust.py" author --pr <PR>` (local:
 `author --local --base <BASE>`). Exit 0 sets `RUN_CODE=yes`; **any other exit sets `RUN_CODE=no`**:
 report-only until the user says yes (tiered T0 to T3 and the report; no implementer, Phase 1,
@@ -104,7 +102,7 @@ base ref. First line: `Not signed off: report only (<PR_AUTHOR>'s change, no cod
 ## Phase 1 — Iterative review to convergence (legacy lane only)
 
 Phase 1 runs only with `--lane legacy` or `--phase1-only`; the default tiered lane never runs it,
-and `--phase2-only` skips it. When it runs, **read `./references/phase1-legacy.md` now** and follow
+and `--phase2-only` skips it. When it runs, **read `${CLAUDE_SKILL_DIR}/references/phase1-legacy.md` now** and follow
 it: the rounds, the convergence rule and the Phase 1 commit. Never silently skip it when one of
 those flags is set.
 
@@ -119,19 +117,19 @@ adversary, is Codex, else Gemini, else a second independent Claude agent.
 Each step lives in its own reference. Read a step's reference in full at the point the table
 names, before you act on that step. After a compaction, read it again: the re-attached SKILL.md
 does not hold the steps. The legacy lane (`--lane legacy` or `--phase2-only`) reads them in
-order; the tiered lane reads them where `./references/tiered-lane.md` says. The steps also send
-you to `./references/delegated-verification.md` (check a fixer's claims in your own context) and
-`./references/redesign-stop.md` (stop patching when your own fix caused the next finding).
+order; the tiered lane reads them where `${CLAUDE_SKILL_DIR}/references/tiered-lane.md` says. The steps also send
+you to `${CLAUDE_SKILL_DIR}/references/delegated-verification.md` (check a fixer's claims in your own context) and
+`${CLAUDE_SKILL_DIR}/references/redesign-stop.md` (stop patching when your own fix caused the next finding).
 
 | Step | Reference | Tiered lane reads it at | Legacy lane reads it at |
 |---|---|---|---|
-| 2.0 Pick the adversary | `./references/step-2-0-pick-adversary.md` | lane start, before T0 | Phase 2 start |
-| 2.1 R1: blind parallel discovery | `./references/step-2-1-r1-discovery.md` | T0 `light` path; T1 | R1 |
-| 2.2 R2: symmetric cross-examination | `./references/step-2-2-r2-cross-examination.md` | T2 | R2 |
-| 2.3 R3: counter-round | `./references/step-2-3-r3-counter.md` | T3 | R3 |
-| 2.4 Converge (survivor rule) | `./references/step-2-4-converge.md` | T0 `light` path; T2 | after R2 |
-| 2.5 Fix survivors and finalize | `./references/step-2-5-fix-and-finalize.md` | T4 | after R3 |
-| 2.6 Adversary re-check rounds | `./references/step-2-6-recheck.md` | T4; read again at T5 | after the fix |
+| 2.0 Pick the adversary | `${CLAUDE_SKILL_DIR}/references/step-2-0-pick-adversary.md` | lane start, before T0 | Phase 2 start |
+| 2.1 R1: blind parallel discovery | `${CLAUDE_SKILL_DIR}/references/step-2-1-r1-discovery.md` | T0 `light` path; T1 | R1 |
+| 2.2 R2: symmetric cross-examination | `${CLAUDE_SKILL_DIR}/references/step-2-2-r2-cross-examination.md` | T2 | R2 |
+| 2.3 R3: counter-round | `${CLAUDE_SKILL_DIR}/references/step-2-3-r3-counter.md` | T3 | R3 |
+| 2.4 Converge (survivor rule) | `${CLAUDE_SKILL_DIR}/references/step-2-4-converge.md` | T0 `light` path; T2 | after R2 |
+| 2.5 Fix survivors and finalize | `${CLAUDE_SKILL_DIR}/references/step-2-5-fix-and-finalize.md` | T4 | after R3 |
+| 2.6 Adversary re-check rounds | `${CLAUDE_SKILL_DIR}/references/step-2-6-recheck.md` | T4; read again at T5 | after the fix |
 
 ---
 
@@ -143,7 +141,7 @@ tiered lane runs. Check the flags before Phase 0. A `--lane` value other than `t
 is a usage error. `--lane` together with `--phase1-only` or `--phase2-only` is a usage
 error. On either, stop, print the Arguments block, and run nothing.
 
-Otherwise run Phase 0, then follow `./references/tiered-lane.md` in place of Phase 1 and Phase 2's
+Otherwise run Phase 0, then follow `${CLAUDE_SKILL_DIR}/references/tiered-lane.md` in place of Phase 1 and Phase 2's
 R1 to R3. Its steps are T0 size gate, T1 round 1, T2 judge, T3 tiebreak, T4 fix, T5 re-check and
 sign-off, and T6 fallbacks. Two Sonnet reviewers (plus a test-quality pass when tests or guards change) and the adversary look once, a Sonnet judge rules, Opus only breaks ties, and
 an adversary re-check of the fix range is the sign-off.
@@ -152,19 +150,19 @@ an adversary re-check of the fix range is the sign-off.
 
 ## Final report
 
-**Open threads.** In PR mode, unless `--no-post`, run `open-threads` once with every round record (`./references/audit-trail.md`, "Open threads at the end of the run"), then list any `not opened` ids in the report.
+**Open threads.** In PR mode, unless `--no-post`, run `open-threads` once with every round record (`${CLAUDE_SKILL_DIR}/references/audit-trail.md`, "Open threads at the end of the run"), then list any `not opened` ids in the report.
 
-**Unsigned reason.** After a `Not signed off:` first line, print the output of `python3 "${CLAUDE_PLUGIN_ROOT}/skills/adversarial/scripts/recheck_cap.py" reason < "<RUN_DIR>/first-line.txt"` (write that file with the Write tool) (`Unsigned reason: cap|claude-only|stopped|other`) as the second line, unchanged (`./references/recheck-cap.md`).
+**Unsigned reason.** After a `Not signed off:` first line, print the output of `python3 "${CLAUDE_PLUGIN_ROOT}/skills/adversarial/scripts/recheck_cap.py" reason < "<RUN_DIR>/first-line.txt"` (write that file with the Write tool) (`Unsigned reason: cap|claude-only|stopped|other`) as the second line, unchanged (`${CLAUDE_SKILL_DIR}/references/recheck-cap.md`).
 
 Summarize for the user:
-- Trust: Phase 0a's `TRUST`, `REASON`, `CHECK` and `RUN_CODE` (report-only: `./references/trust-gate.md`).
+- Trust: Phase 0a's `TRUST`, `REASON`, `CHECK` and `RUN_CODE` (report-only: `${CLAUDE_SKILL_DIR}/references/trust-gate.md`).
 - Phase 1: rounds run, count + classes of issues found and fixed, convergence confirmation.
 - Phase 2: R1 counts, what survived cross-examination, what was dismissed and why, any unresolved
   judgment call escalated to them. Name each finding that reached T3 through the confirm-rate guard
   (`report.json` `summary.guard_tiebreak`) and its outcome.
 - Verification evidence (test results, exit codes), commits/SHAs, push + CI status.
 - Coverage gaps: every `NO REPORT` and `PARTIAL` dispatch, with phase, round, dimension and what
-  was tried (`./references/dispatch-contract.md`). Never fold one into "converged".
+  was tried (`${CLAUDE_SKILL_DIR}/references/dispatch-contract.md`). Never fold one into "converged".
 - Portability concerns that were not executable locally: for each, either the exact CI/toolchain
   coverage it was deferred to, or an explicit **UNCOVERED** marker when no CI job covers that
   environment — plus any concrete command recommended for pre-CI reproduction.
@@ -179,7 +177,7 @@ Summarize for the user:
   current tree, in a round that ran *after* the fixes.
 - **Trust a finding-resolved claim without checking the diff.** Re-review verifies against source,
   not memory. Likewise, a reviewer judging stale findings must read the *current* file.
-- **Accept a vacuous guard test.** A test that cannot fail, a control that re-implements the assertion, an "expect nothing" check with no positive control, or a fixture that cannot reach the failing branch: see `./references/vacuous-tests.md`. Prove each new guard fails first.
+- **Accept a vacuous guard test.** A test that cannot fail, a control that re-implements the assertion, an "expect nothing" check with no positive control, or a fixture that cannot reach the failing branch: see `${CLAUDE_SKILL_DIR}/references/vacuous-tests.md`. Prove each new guard fails first.
 - **Let the adversarial pass rubber-stamp.** The point is the *opposing* model. If running
   Claude-only, use a genuinely independent second agent and say cross-model confirmation was
   skipped.
@@ -202,13 +200,13 @@ Summarize for the user:
 - **Hand a fix to re-review without self-checking it.** A new guard needs its planted-regression in the *same* edit; retiring/disabling/renaming code needs a sweep of *every* descriptor string (manifest, README tagline, comments), not just the banner — don't let the next round be the first to catch your fix's new gap.
 - **Treat agent silence as a clean verdict.** No results file is `NO REPORT`, a coverage gap you
   list in the final report. Chase at most twice, then switch mechanism
-  (`./references/dispatch-contract.md`).
+  (`${CLAUDE_SKILL_DIR}/references/dispatch-contract.md`).
 - **Call a tiered run signed off without an adversary re-check of the fix range.** Only a clean Codex or Gemini re-check signs off. Claude-only, a stopped re-check and a hit cap do not, and Gemini never closes a Codex thread.
 - **Report "waiting on a reviewer" without checking whether it is idle.** An idle teammate is not woken when its own background job ends; check its process or output before telling the user you're waiting on it.
 
 ## Integration
 
 - `pr-review-toolkit:review-pr` is optional. Phase 1 (legacy lane only) uses its per-dimension
-  reviewers when the plugin is installed. Otherwise, use the fallbacks in `./references/composition.md`.
+  reviewers when the plugin is installed. Otherwise, use the fallbacks in `${CLAUDE_SKILL_DIR}/references/composition.md`.
 - `review:adversarial` — the Claude-versus-adversary engine (Codex or Gemini) Phase 2 drives, and `pr-audit.py` for the audit trail.
 - Repo `CLAUDE.md`, as of the base ref (`<RUN_DIR>/base-instructions`, Phase 0a) — commit/branch/preflight discipline and any "keep X in sync" mandates. <!-- gate: describes: lists where conventions come from -->

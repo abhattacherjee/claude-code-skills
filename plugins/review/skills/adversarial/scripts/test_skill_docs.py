@@ -158,7 +158,7 @@ class DeepSplitTest(unittest.TestCase):
 
     def test_every_reference_the_body_names_exists(self):
         refs = DEEP / "references"
-        plain_ref = re.compile(r"\./references/([A-Za-z0-9_.-]+\.md)")
+        plain_ref = re.compile(r"(?:\./|\$\{CLAUDE_SKILL_DIR\}/)references/([A-Za-z0-9_.-]+\.md)")
         link_target = r"(?:<([^>\n]+)>|([^\s<>)]+))"
         inline_link = re.compile(r"\]\(\s*" + link_target)
         link_definition = re.compile(r"^ {0,3}\[[^\]\n]+\]:\s*" + link_target, re.M)
@@ -231,7 +231,7 @@ class DeepSplitTest(unittest.TestCase):
 
     def test_skill_md_points_legacy_runs_at_phase1_reference(self):
         phase1 = section(self.skill, "## Phase 1", "## Phase 2")
-        for text in ("./references/phase1-legacy.md", "--lane legacy", "--phase1-only",
+        for text in ("${CLAUDE_SKILL_DIR}/references/phase1-legacy.md", "--lane legacy", "--phase1-only",
                      "--phase2-only"):
             self.assertIn(text, phase1)
         self.assertRegex(phase1, r"\b[Rr]ead\b")
@@ -241,13 +241,13 @@ class DeepSplitTest(unittest.TestCase):
         phase2 = section(self.skill, "## Phase 2", "## Tiered lane")
         for name in DEEP_STEPS:
             with self.subTest(reference=name):
-                self.assertIn(name, phase2)
+                self.assertIn(f"${{CLAUDE_SKILL_DIR}}/references/{name}", phase2)
 
     def test_deep_names_no_disabled_quick_look_command(self):
         self.assertNotIn("/pr-review-toolkit:review-pr", self.skill)
         self.assertIn("/code-review", section(self.skill, "## When to use", "## Arguments"))
         prerequisites = section(self.skill, "## Prerequisites", "## Phase 0")
-        for text in ("composition.md", "optional", "feature-dev:code-reviewer"):
+        for text in ("${CLAUDE_SKILL_DIR}/references/composition.md", "optional", "feature-dev:code-reviewer"):
             self.assertIn(text, prerequisites)
 
 
@@ -711,7 +711,7 @@ class DeepReviewDocTests(unittest.TestCase):
     def test_coverage_gaps_moved_unchanged_to_its_reference(self):
         # #440 moved Phase 0 step 5 out of SKILL.md to keep the body under 500 lines.
         step0 = norm(section(self.read("SKILL.md"), "## Phase 0", "### Phase 0a"))
-        self.assertIn("./references/coverage-gaps.md", step0)
+        self.assertIn("${CLAUDE_SKILL_DIR}/references/coverage-gaps.md", step0)
         ref = norm(self.read("references/coverage-gaps.md"))
         for phrase in ("not executed locally", "deferred to CI", "UNCOVERED"):
             self.assertIn(phrase, ref)
@@ -1300,7 +1300,8 @@ class UntrustedInputDocTests(unittest.TestCase):
         self.assertNotIn("gemini -p ...", PLUGIN_README.read_text(encoding="utf-8"))
 
     def test_the_reference_is_linked_and_has_contents(self):
-        self.assertIn("references/untrusted-input.md", self.deep)
+        self.assertIn("[${CLAUDE_SKILL_DIR}/references/untrusted-input.md](references/untrusted-input.md)",
+                      self.deep)
         if len(self.ref.splitlines()) > 100:
             self.assertIn("## Contents", "\n".join(self.ref.splitlines()[:30]))
 
@@ -1410,10 +1411,11 @@ class DispatchContractTests(unittest.TestCase):
         self.assertIn("r2-claude-verdicts.json", names)
 
     def test_the_skills_name_the_contract_file(self):
-        self.assertIn("references/dispatch-contract.md", (DEEP / "SKILL.md").read_text(encoding="utf-8"))
+        self.assertIn("${CLAUDE_SKILL_DIR}/references/dispatch-contract.md",
+                      (DEEP / "SKILL.md").read_text(encoding="utf-8"))
         adv = norm(SKILL.read_text(encoding="utf-8"))
-        self.assertIn("`../deep/references/dispatch-contract.md`", adv)
-        self.assertTrue((SKILL.parent / "../deep/references/dispatch-contract.md").is_file())
+        self.assertIn("`${CLAUDE_PLUGIN_ROOT}/skills/deep/references/dispatch-contract.md`", adv)
+        self.assertTrue((DEEP / "references" / "dispatch-contract.md").is_file())
 
     def test_adversarial_dispatches_name_their_results_files(self):
         adv = SKILL.read_text(encoding="utf-8")
@@ -1660,7 +1662,7 @@ class TieredLaneDocTests(unittest.TestCase):
 
     def test_skill_points_at_the_reference_and_defaults_to_tiered(self):
         n = norm(self.stub)
-        self.assertIn("./references/tiered-lane.md", n)
+        self.assertIn("${CLAUDE_SKILL_DIR}/references/tiered-lane.md", n)
         self.assertRegex(n, r"Otherwise, with or without `--lane tiered`, the tiered lane runs")
         self.assertIn("With `--lane legacy`, `--phase1-only` or `--phase2-only`, skip this section", n)
         for step in ("T0", "T1", "T2", "T3", "T4", "T5", "T6"):
@@ -1670,7 +1672,7 @@ class TieredLaneDocTests(unittest.TestCase):
     def test_vacuous_test_red_flags_moved_to_a_reference(self):
         ref = norm((DEEP / "references" / "vacuous-tests.md").read_text(encoding="utf-8"))
         flags = norm(section(self.text, "## Red Flags", "## Integration"))
-        self.assertIn("./references/vacuous-tests.md", flags)
+        self.assertIn("${CLAUDE_SKILL_DIR}/references/vacuous-tests.md", flags)
         for phrase in ("planted-regression", "negative control", "expect nothing", "Fixture reachability"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, ref)
@@ -1829,7 +1831,7 @@ class TieredLaneDocTests(unittest.TestCase):
         self.assertIn("guard behind a Critical", n)
 
     def test_existing_phase2_tests_still_slice(self):
-        i2 = self.text.index("./references/" + DEEP_STEPS[6])
+        i2 = self.text.index("${CLAUDE_SKILL_DIR}/references/" + DEEP_STEPS[6])
         it = self.text.index("## Tiered lane")
         ifr = self.text.index("## Final report")
         self.assertLess(i2, it)
@@ -2202,7 +2204,7 @@ class TrustGateDocTests(unittest.TestCase):
 
     def test_skill_md_summary_points_at_the_reference_and_keeps_the_rule(self):
         n = norm(self.p0a_short)
-        self.assertIn("**Read `./references/trust-gate.md` now and follow it.**", n)
+        self.assertIn("**Read `${CLAUDE_SKILL_DIR}/references/trust-gate.md` now and follow it.**", n)
         self.assertIn('skills/adversarial/scripts/pr_trust.py" author --pr <PR>', n)
         self.assertIn("**any other exit sets `RUN_CODE=no`**", n)
         self.assertIn(self.REPORT_LINE, self.p0a_short)
@@ -2259,7 +2261,7 @@ class TrustGateDocTests(unittest.TestCase):
         self.assertIn(self.REPORT_LINE, self.p0a)
         self.assertIn(self.REPORT_LINE, section(self.tiered, "### T4 Fix", "### T5"))
         final = norm(section(self.skill, "## Final report", "## Red Flags"))
-        self.assertIn("(report-only: `./references/trust-gate.md`)", final)
+        self.assertIn("(report-only: `${CLAUDE_SKILL_DIR}/references/trust-gate.md`)", final)
         self.assertIn("**The report-only final report** lists the survivors with no fixes", norm(self.p0a))
 
     def test_each_code_running_site_is_gated(self):
@@ -2598,7 +2600,7 @@ class ScopeBriefDocTests(unittest.TestCase):
             with self.subTest(line=line[:60]):
                 self.assertIn("--scope-brief", line)
         self.assertIn("--scope-brief <file>", section(self.skill, "## Arguments", "## Prerequisites"))
-        self.assertIn("./references/scope-brief.md", section(self.skill, "## Phase 0", "### Phase 0a"))
+        self.assertIn("${CLAUDE_SKILL_DIR}/references/scope-brief.md", section(self.skill, "## Phase 0", "### Phase 0a"))
 
     def test_dispatch_text_adds_the_brief_only_under_the_flag(self):
         # Every sentence in a dispatch-step reference that names the scope check also names the
