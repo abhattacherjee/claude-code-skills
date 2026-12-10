@@ -276,7 +276,8 @@ jobs:
       # The README plugin table, marketplace.json and plugin README meta lines must
       # match every plugin.json, every link, repo path and plugin:skill name in
       # the current docs must exist, and every plugin skill must follow the layout
-      # rules in check-skill-structure.py (#210).
+      # rules in check-skill-structure.py (#210). Every plugin.json version must
+      # have a "## [<version>]" section in its plugin CHANGELOG.md (#460).
       - name: Docs drift guard
         run: ./scripts/check-docs.sh
 
