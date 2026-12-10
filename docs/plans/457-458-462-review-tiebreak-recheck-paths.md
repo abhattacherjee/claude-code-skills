@@ -24,6 +24,12 @@ the R2 verdict, not the status after `--decisions`, so a re-run with decisions k
 - `report.md`: a "Reached T3 through the confirm-rate guard" section listing each queued finding and
   its outcome (survivor, rejected, or pending).
 - Minor refuted findings are unchanged: rejected unless a manual defence is decided in T3.
+- **Opt-in (advisor, Phase 4):** all of the above runs only with `--guard-tiebreak`. The tiered
+  lane passes it; `review:adversarial` Step 4 and the legacy lane do not, so their output is unchanged.
+- **Only the tiebreak clears a queued id:** `--tiebreak <RUN_DIR>/r3-tiebreak.json` (the Opus
+  cross-examiner's `{"decisions":[{"id","status","reason"}]}`). A queued id takes its status from
+  that file. A `--decisions` entry for a queued id the tiebreak file does not name is ignored with
+  a warning, and the finding stays `pending`, so a concession in Step 2.3 cannot clear it.
 
 Docs: `tiered-lane.md` T3 sends every queued id (from `report.json` `summary.guard_tiebreak.queued`)
 to the one Opus dispatch with the refutation as the counter-text, even with no defence; a
@@ -33,11 +39,15 @@ concession does not apply to a queued finding. T5: `pending` non-empty -> first 
 
 **#458.** `pr-audit.py scope-prior --record round-<FIX_K>.json [--run-dir <RUN_DIR>] --out prior-<FIX_K>.json`.
 The record must be phase `phase2-fix` (else exit 2). Scope = findings with a `resolution` event
-`fixed` in that record, plus, with `--run-dir`, survivors that `findings_still_open` over the
-run's `round-*.json` records with round < the fix record's round (sorted by `round` field, not file
-name) still shows open and that this record does not fix. Without `--run-dir`, every survivor with
-no `fixed` event in this record stays in scope (fail closed: an unfixed survivor is never dropped).
-Rejected findings with no `fixed` event are always out. Stderr: `pr-audit: scope=<n> (<ids>) out=<n>`.
+`fixed` in that record, plus, with `--run-dir`, every finding not *verified* in history that is a
+survivor or was ever fixed. History: files named exactly `round-<digits>.json` in `--run-dir` with
+`round` < the fix record's round, in `round` order (not file-name order); a duplicate `round`, a
+name/`round` mismatch or an invalid record exits 2. Walking history in order, a finding becomes
+verified on a `recheck` `resolved` event that `ar.should_resolve` accepts, and stops being verified
+on a later `fixed` resolution or a non-`resolved` recheck. (Not `findings_still_open`: it treats a
+`fixed` event as closed, so a fix never re-checked would drop out.) Without `--run-dir`, every
+survivor stays in scope (fail closed). Rejected findings never fixed are always out.
+Stderr: `pr-audit: scope=<n> (<ids>) out=<n>`.
 
 `recheck` with a `phase2-fix` prior and the same optional `--run-dir` applies the same scope:
 an out-of-scope finding is carried over unchanged with no events, any re-check event for it is
@@ -104,7 +114,10 @@ Files: `deep/references/step-2-6-recheck.md`, `deep/references/tiered-lane.md`, 
 
 ## Task 5: #462 SKILL.md reference paths
 Delegate: codex — two SKILL.md files and their doc-test pins; `Check:` is the references checker plus the doc tests.
-Files: `deep/SKILL.md`, `adversarial/SKILL.md`, `test_skill_docs.py`.
+Files: `deep/SKILL.md`, `adversarial/SKILL.md`, `test_skill_docs.py`, `test_skill_paths.py`.
+A trial respell showed `test_skill_paths.py::DocCoverage::test_a_command_started_by_an_env_path_is_executable`
+reads a backticked `${CLAUDE_SKILL_DIR}/references/x.md` as a command and fails ("not executable"):
+exempt a `references/*.md` read there, and plant a bogus name to prove the references scan still bites.
 
 ## Task 6: #462 CI step
 Delegate: claude — `.github/` is a guarded path `cx apply` refuses.
