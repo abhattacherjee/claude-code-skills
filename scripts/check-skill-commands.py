@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Statically check the commands written in a plugin's skill text.
 
-Usage: check-skill-commands.py <plugin-dir>...
+Usage: check-skill-commands.py [--only references] <plugin-dir>...
 
 This reads the text only. It does not run any command. For each
 skills/*/SKILL.md and skills/*/references/*.md under each plugin dir it checks:
@@ -12,6 +12,9 @@ skills/*/SKILL.md and skills/*/references/*.md under each plugin dir it checks:
     `./scripts/x.sh` fails), a `$VAR` read in a block that did not set it, `$0`;
   - every `${CLAUDE_SKILL_DIR}/...` path exists under that skill's directory, and
     every `${CLAUDE_PLUGIN_ROOT}/...` path under the plugin directory;
+  - SKILL.md reference paths use `${CLAUDE_SKILL_DIR}/references/<file>` in prose,
+    link text, and bash, sh, shell, and zsh fences. Frontmatter and other fences
+    are skipped, and `<!-- skill-paths: literal -->` exempts its line;
   - a command whose first word is such a path points at an executable file;
   - a `cd` or `pushd` into one of those directories is an error: it would move the
     user's shell into the skill directory;
@@ -28,10 +31,13 @@ skills/*/SKILL.md and skills/*/references/*.md under each plugin dir it checks:
 
 There is one analyzer. It lives in plugins/review/skills/adversarial/scripts/
 test_skill_paths.py and is imported from there by path, not copied.
+With --only references, check reference spelling and `${CLAUDE_SKILL_DIR}/...`
+path existence in SKILL.md files without loading the analyzer.
 
 Exit 0 when clean. Exit 1 with one line per problem: `file:line: message`, or
 `dir: message` for a plugin with no SKILL.md. Exit 2 on a usage error: no
-argument, a missing directory, or an analyzer that is missing or fails to load.
+argument, an invalid --only option, a missing directory, or an analyzer that is
+missing or fails to load.
 """
 import importlib.util
 import os
@@ -43,6 +49,7 @@ sys.dont_write_bytecode = True  # do not leave __pycache__ next to the analyzer
 
 REPO = Path(__file__).resolve().parent.parent
 ANALYZER = REPO / "plugins" / "review" / "skills" / "adversarial" / "scripts" / "test_skill_paths.py"
+USAGE = "usage: check-skill-commands.py [--only references] <plugin-dir>..."
 
 FENCE = re.compile(r"^(\s*)(`{3,}|~{3,})\s*([^\s`]*)")
 PROMPT = re.compile(r"^\s*\$\s+(.*)$")
@@ -57,6 +64,8 @@ CD_ENV = re.compile(r"^(?:cd|pushd)\b.*\$\{CLAUDE_(?:SKILL_DIR|PLUGIN_ROOT)\}")
 SCRIPTS_DIR_USE = re.compile(r"<SCRIPTS_DIR>/([A-Za-z0-9_.-]+)")
 SCRIPTS_DIR_BARE = re.compile(r"<SCRIPTS_DIR>(?!/)")
 ENV_PATH_TEXT = re.compile(r"\$\{CLAUDE_(SKILL_DIR|PLUGIN_ROOT)\}/([A-Za-z0-9_./-]*)")
+LINK = re.compile(r"\[([^\]]*)\]\(\s*(?:\./)?(references/[^)\s#]+)(#[^)\s]*)?\s*\)")
+BARE_REF = re.compile(r"(?<![A-Za-z0-9_.}/-])(?:\./)?references/[A-Za-z0-9_.-]+")
 
 
 def load_analyzer():
@@ -113,6 +122,42 @@ def prose_only(text, fences):
             if i - 1 < len(lines):
                 lines[i - 1] = ""
     return "\n".join(lines)
+
+
+def reference_problems(text):
+    """Return (line, message) problems and the count of exempt SKILL.md lines."""
+    lines = text.splitlines()
+    if lines and lines[0] == "---" and "---" in lines[1:]:
+        end = lines.index("---", 1) + 1
+        lines[:end] = [""] * end
+
+    for lang, start, content, first, last in parse_fences("\n".join(lines)):
+        if lang in {"bash", "sh", "shell", "zsh"}:
+            lines[first - 1] = ""
+            if last == start + len(content):
+                lines[last - 1] = ""
+        else:
+            lines[first - 1:last] = [""] * (last - first + 1)
+
+    found, exempt_count = [], 0
+    for n, line in enumerate(lines, 1):
+        if "<!-- skill-paths: literal -->" in line:
+            exempt_count += 1
+            continue
+
+        def check_link(match):
+            label, target = match.group(1, 2)
+            full_path = "${CLAUDE_SKILL_DIR}/" + target
+            if full_path not in label:
+                found.append((n, "link to %s must show %s as its text" % (target, full_path)))
+            return "[%s]" % label
+
+        for match in BARE_REF.finditer(LINK.sub(check_link, line)):
+            path = match.group(0)
+            filename = path.rsplit("/", 1)[1]
+            found.append((n, "bare %s resolves against the project directory; "
+                             "write ${CLAUDE_SKILL_DIR}/references/%s" % (path, filename)))
+    return found, exempt_count
 
 
 ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -217,9 +262,7 @@ def other_fence_problems(a, lang, start, lines):
     return found
 
 
-def check_doc(a, path, skill_dir, plugin_dir, is_reference, scripts_dir):
-    """Return the problems for one markdown file as (line, message) pairs."""
-    text = path.read_text(encoding="utf-8")
+def command_problems(a, text, skill_dir, plugin_dir, scripts_dir):
     fences = parse_fences(text)
     found = []
 
@@ -243,7 +286,17 @@ def check_doc(a, path, skill_dir, plugin_dir, is_reference, scripts_dir):
         for w in command_words(a, span):
             found.extend(env_exec_problem(a, w, n, skill_dir, plugin_dir, scripts_dir))
         found.extend(cd_problems(a, span, n))
+    return found
 
+
+def check_doc(a, path, skill_dir, plugin_dir, is_reference, scripts_dir, only_references=False):
+    """Return (line, message) problems and the count of exempt lines for one document."""
+    text = path.read_text(encoding="utf-8")
+    found = [] if only_references else command_problems(a, text, skill_dir, plugin_dir, scripts_dir)
+    exempt_count = 0
+    if not is_reference:
+        ref_problems, exempt_count = reference_problems(text)
+        found.extend(ref_problems)
     for n, line in enumerate(text.splitlines(), 1):
         # 3. A reference is read as plain text: no ${CLAUDE_...} is ever substituted.
         if is_reference and "${CLAUDE_" in line:
@@ -255,13 +308,15 @@ def check_doc(a, path, skill_dir, plugin_dir, is_reference, scripts_dir):
             rel = m.group(2).rstrip(".,;:)")
             if not (root / rel).exists():
                 found.append((n, "${CLAUDE_%s}/%s does not exist" % (m.group(1), rel)))
+        if only_references:
+            continue
         # 5. <SCRIPTS_DIR>/name must be a file in the directory SKILL.md defines.
         for name in SCRIPTS_DIR_USE.findall(line):
             if scripts_dir is None:
                 found.append((n, "uses <SCRIPTS_DIR>/%s but SKILL.md has no definition line for <SCRIPTS_DIR>" % name))
             elif not (scripts_dir / name).is_file():
                 found.append((n, "<SCRIPTS_DIR>/%s does not exist in %s" % (name, scripts_dir)))
-    return found
+    return found, exempt_count
 
 
 def scripts_dir_definition(a, skill_md_text, skill_dir, plugin_dir):
@@ -279,39 +334,53 @@ def scripts_dir_definition(a, skill_md_text, skill_dir, plugin_dir):
     return None
 
 
-def check_plugin(a, plugin_dir):
-    problems, files = [], 0
+def check_plugin(a, plugin_dir, only_references=False):
+    problems, files, exempt_count = [], 0, 0
     skill_mds = sorted(plugin_dir.glob("skills/*/SKILL.md"))
     if not skill_mds:
         # Zero files checked must not read as a pass.
-        return ["%s: no skills/*/SKILL.md found, nothing to check" % shown(plugin_dir)], 0
+        return ["%s: no skills/*/SKILL.md found, nothing to check" % shown(plugin_dir)], 0, 0
     for skill_md in skill_mds:
         skill_dir = skill_md.parent
-        docs = [skill_md] + sorted((skill_dir / "references").glob("*.md"))
-        try:
-            skill_text = skill_md.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            problems.append("%s:1: cannot read file: %s" % (shown(skill_md), exc))
-            files += 1
-            continue
-        scripts_dir = scripts_dir_definition(a, skill_text, skill_dir, plugin_dir)
+        docs = [skill_md]
+        scripts_dir = None
+        if not only_references:
+            try:
+                skill_text = skill_md.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                problems.append("%s:1: cannot read file: %s" % (shown(skill_md), exc))
+                files += 1
+                continue
+            scripts_dir = scripts_dir_definition(a, skill_text, skill_dir, plugin_dir)
+            docs.extend(sorted((skill_dir / "references").glob("*.md")))
         for doc in docs:
             files += 1
             try:
-                for line, msg in check_doc(a, doc, skill_dir, plugin_dir, doc != skill_md, scripts_dir):
+                doc_problems, doc_exempt_count = check_doc(
+                    a, doc, skill_dir, plugin_dir, doc != skill_md, scripts_dir, only_references
+                )
+                exempt_count += doc_exempt_count
+                for line, msg in doc_problems:
                     problems.append("%s:%d: %s" % (shown(doc), line, msg))
             except (OSError, UnicodeDecodeError) as exc:
                 # Exit 1 means "problems found". Say so, rather than dying with a traceback.
                 problems.append("%s:1: cannot read file: %s" % (shown(doc), exc))
-    return problems, files
+    return problems, files, exempt_count
 
 
 def main(argv):
     if argv and argv[0] in ("-h", "--help"):
-        print("usage: check-skill-commands.py <plugin-dir>...")
+        print(USAGE)
+        print("  --only references  Check reference spelling and ${CLAUDE_SKILL_DIR}/... path existence in SKILL.md.")
         return 0
-    if not argv:
-        sys.stderr.write("usage: check-skill-commands.py <plugin-dir>...\n")
+    only_references = bool(argv and argv[0] == "--only")
+    if only_references:
+        if len(argv) < 2 or argv[1] != "references":
+            print(USAGE, file=sys.stderr)
+            return 2
+        argv = argv[2:]
+    if not argv or "--only" in argv:
+        print(USAGE, file=sys.stderr)
         return 2
     dirs = []
     for arg in argv:
@@ -320,17 +389,24 @@ def main(argv):
             sys.stderr.write("error: not a directory: %s\n" % arg)
             return 2
         dirs.append(d.resolve())
-    a = load_analyzer()
-    problems, files = [], 0
+    a = None if only_references else load_analyzer()
+    problems, files, exempt_count = [], 0, 0
     for d in dirs:
-        p, n = check_plugin(a, d)
+        p, n, count = check_plugin(a, d, only_references)
         problems.extend(p)
         files += n
+        exempt_count += count
     if problems:
         print("\n".join(problems))
         return 1
-    print("OK: %d file(s) in %d plugin(s); every script path exists and is executable, and no command "
-          "reads a variable it did not set (static check, nothing was run)" % (files, len(dirs)))
+    if only_references:
+        summary = ("OK: %d SKILL.md file(s) in %d plugin(s); every references/ path is spelled "
+                   "${CLAUDE_SKILL_DIR}/references/<file> and exists (static check)")
+    else:
+        summary = ("OK: %d file(s) in %d plugin(s); every script path exists and is executable, and no command "
+                   "reads a variable it did not set (static check, nothing was run)")
+    suffix = ", %d line(s) exempted from the references rule" % exempt_count if exempt_count else ""
+    print(summary % (files, len(dirs)) + suffix)
     return 0
 
 
