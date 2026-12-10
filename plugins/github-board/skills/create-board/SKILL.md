@@ -8,6 +8,8 @@ metadata:
 
 # create-board
 
+> **Paths:** Each reference file below is written as an absolute path into this skill's directory. Read that exact path; never read a `references/` file from the project directory.
+
 ## Problem
 
 Setting up a ProjectV2 by hand is tedious and drifts between repos: Status
@@ -18,7 +20,7 @@ proves the copy landed, and names the single step the API cannot do.
 ## Measured capability model
 
 Everything here was measured on **2026-09-16, gh 2.96.0**, against real boards.
-Do not restate these claims from memory — `references/graphql-snippets.md`
+Do not restate these claims from memory — `${CLAUDE_SKILL_DIR}/references/graphql-snippets.md`
 holds the evidence and a re-check script.
 
 | Board property | Reproducible how |
@@ -263,7 +265,7 @@ One manual step — no API can do this:
 
 ## See Also
 
-- `references/graphql-snippets.md` — every query and mutation, plus the measured
+- `${CLAUDE_SKILL_DIR}/references/graphql-snippets.md` — every query and mutation, plus the measured
   capability table and a re-check script
 - `triage-issues` — labelling and prioritising items once they land
 - `promote-shipped` — moving items to Done after a release

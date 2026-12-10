@@ -7,6 +7,8 @@ metadata:
 
 # Record a Demo Video
 
+> **Paths:** Each reference file below is written as an absolute path into this skill's directory. Read that exact path; never read a `references/` file from the project directory.
+
 AI-driven demo video production from raw screen recordings. Records your screen,
 then uses Claude's vision to analyze the recording, identify narrative moments,
 create a zoom script targeting actual UI elements, generate voiceover, and produce
@@ -198,7 +200,7 @@ Launch the **Demo Director** agent (a Senior Product Demo Director) with
 Pass the user's product description and the narrative brief as context.
 The agent must read ALL extracted frames and produce `zoom-script.json` + `voiceover-script.json`.
 
-It writes them in the formats in [references/file-formats.md](references/file-formats.md),
+It writes them in the formats in [`${CLAUDE_SKILL_DIR}/references/file-formats.md`](references/file-formats.md),
 which the scripts read. In short: zoom `events` with `start`, `end`, `target_box`,
 `target_element`, `transition_in` and `transition_out`; `hold_frames` in zoom-script.json;
 and voiceover `segments` that each need an `id`. All times are seconds on the trimmed
@@ -268,7 +270,7 @@ rebuild) the timeline.
 **This is the core of v4.0.** Instead of overlaying audio on a continuously-playing
 video, build an **integrated timeline** that interleaves PLAY and HOLD segments.
 `build-timeline.py` writes `integrated-timeline.json` (format in
-[references/file-formats.md](references/file-formats.md)): a `timeline` list of `play` and
+[`${CLAUDE_SKILL_DIR}/references/file-formats.md`](references/file-formats.md)): a `timeline` list of `play` and
 `hold_narrate` segments, and a `tts_placement` list of `{file, output_time, duration}`.
 
 **How `build-timeline.py` builds it:**

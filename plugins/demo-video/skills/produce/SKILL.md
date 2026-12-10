@@ -7,6 +7,8 @@ metadata:
 
 # Remotion Product Video Generator
 
+> **Paths:** Each reference file below is written as an absolute path into this skill's directory. Read that exact path; never read a `references/` file from the project directory.
+
 ## Problem
 
 Creating a compelling product demo video requires storytelling, visual design, voiceover narration, and video editing — typically spread across After Effects, script writers, and voice talent. This skill generates broadcast-quality narrated product videos entirely in code, using AI reasoning for storytelling and TTS for voiceover.
@@ -200,7 +202,7 @@ const audioDurationFrames = Math.ceil((audioDurationMs / 1000) * fps);
 
 Create scenes using the storyteller's output — **not hardcoded templates**. Each scene's headlines, copy, bullet points, and step descriptions come from the narrative.
 
-See **[references/scene-architecture.md](references/scene-architecture.md)** for:
+See **[`${CLAUDE_SKILL_DIR}/references/scene-architecture.md`](references/scene-architecture.md)** for:
 - Phone mockup components (PhoneMockup, AnimatedPhone, ScrollingPhone)
 - Animation patterns (spring entries, crossfades, scroll easing)
 - Aspect ratio layout rules
@@ -320,4 +322,4 @@ npx --no-install remotion studio  # Opens at http://localhost:3000. Uses the pro
 
 - `remotion-best-practices` — general Remotion coding patterns
 - `demo-video:record` — alternative: record real screen + AI post-processing
-- **[references/scene-architecture.md](references/scene-architecture.md)** — scene templates, animation patterns, phone mockups
+- **[`${CLAUDE_SKILL_DIR}/references/scene-architecture.md`](references/scene-architecture.md)** — scene templates, animation patterns, phone mockups

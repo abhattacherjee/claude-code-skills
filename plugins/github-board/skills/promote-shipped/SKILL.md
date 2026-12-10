@@ -7,6 +7,8 @@ metadata:
 
 # GitHub Release Board Promote
 
+> **Paths:** Each reference file below is written as an absolute path into this skill's directory. Read that exact path; never read a `references/` file from the project directory.
+
 ## Problem
 
 After a release or hotfix merges to main and the GitHub Release is published, the
@@ -448,5 +450,5 @@ markdown table.
   completes a release or hotfix and the GitHub Release is published.
 - `triage-issues` — different goal (audit + label open issues), but shares the
   closed-issue-with-merged-PR primitive.
-- `references/projects-v2-graphql-snippets.md` — raw GraphQL queries for debugging
+- `${CLAUDE_SKILL_DIR}/references/projects-v2-graphql-snippets.md` — raw GraphQL queries for debugging
   outside the scripts.

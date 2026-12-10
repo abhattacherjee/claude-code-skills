@@ -7,6 +7,8 @@ metadata:
 
 # GitHub Issue Triage
 
+> **Paths:** Each reference file below is written as an absolute path into this skill's directory. Read that exact path; never read a `references/` file from the project directory.
+
 ## Problem
 
 GitHub issues accumulate stale entries over time: resolved issues stay open because no single commit formally "fixes" them, duplicates fragment discussion, and descriptions reference outdated file paths or line numbers. Manual review is slow because each issue requires cross-referencing the current codebase to determine if work has been done.
@@ -49,7 +51,7 @@ Record each duplicate as a planned close row for Phase 2b. After approval, close
 
 This is the most important phase. Launch parallel sub-agents to verify each issue against the codebase. Group issues by area for efficient searching. Sub-agents are read-only and return verdicts with evidence as described in Safety rules.
 
-**Verification patterns:** for the search commands and verdict criteria per issue type (tests, dependency updates, security/config, refactoring, docs, performance), read [references/verification-patterns.md](references/verification-patterns.md) and pass the matching section to each sub-agent. For a feature or bug issue, find the function the issue names, or read the code it points at, and compare it with the issue's description.
+**Verification patterns:** for the search commands and verdict criteria per issue type (tests, dependency updates, security/config, refactoring, docs, performance), read [`${CLAUDE_SKILL_DIR}/references/verification-patterns.md`](references/verification-patterns.md) and pass the matching section to each sub-agent. For a feature or bug issue, find the function the issue names, or read the code it points at, and compare it with the issue's description.
 
 **Key principle: Evidence-based closure only.** For each issue, find the exact file, line number, and code that proves it's resolved. Never close based on "I think this was done."
 

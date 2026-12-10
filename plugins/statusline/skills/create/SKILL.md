@@ -7,6 +7,8 @@ metadata:
 
 # Create a statusline
 
+> **Paths:** Each reference file below is written as an absolute path into this skill's directory. Read that exact path; never read a `references/` file from the project directory.
+
 Creates Claude Code statusline scripts from composable items with full JSON schema awareness.
 
 ## Quick Generate
@@ -49,9 +51,9 @@ echo '{"model":{"display_name":"Opus"},"workspace":{"current_dir":"/tmp/test"},"
 
 ## Writing Custom Items
 
-If the generator doesn't cover your use case, write items manually. See **[references/item-recipes.md](references/item-recipes.md)** for copy-paste bash snippets for each item.
+If the generator doesn't cover your use case, write items manually. See **[`${CLAUDE_SKILL_DIR}/references/item-recipes.md`](references/item-recipes.md)** for copy-paste bash snippets for each item.
 
-For the complete JSON schema with all available fields, see **[references/json-schema.md](references/json-schema.md)**.
+For the complete JSON schema with all available fields, see **[`${CLAUDE_SKILL_DIR}/references/json-schema.md`](references/json-schema.md)**.
 
 ### Key patterns:
 - Always handle null: `jq -r '.field // 0'` or `jq -r '.field // empty'`

@@ -7,6 +7,8 @@ metadata:
 
 # GitHub Milestone Planning
 
+> **Paths:** Each reference file below is written as an absolute path into this skill's directory. Read that exact path; never read a `references/` file from the project directory.
+
 ## Problem
 
 Milestones grow because new issues land in whichever one is open. The scoping cohort
@@ -211,14 +213,14 @@ reword the description. A milestone that is paused on purpose and says so in its
 not flagged.
 
 A worked example is in
-**[references/release-focus-example.md](references/release-focus-example.md)**.
+**[`${CLAUDE_SKILL_DIR}/references/release-focus-example.md`](references/release-focus-example.md)**.
 
 ### 3. Establish the theme
 
 A milestone with no description cannot be triaged, because membership has no criterion.
 Write one with the user before judging anything. A usable theme names a **failure mode or
 class of change**, not a component or a quarter — see
-**[references/triage-criteria.md](references/triage-criteria.md)** for the weak-vs-usable
+**[`${CLAUDE_SKILL_DIR}/references/triage-criteria.md`](references/triage-criteria.md)** for the weak-vs-usable
 table and the one-breath test.
 
 The deferral target needs its own theme too. "Backlog" and "future" are dumping grounds
@@ -419,7 +421,7 @@ subcommand; create via `gh api ... -X POST -f title= -f description=`. Rename an
 through the plan's `rename_milestones` and `close_milestones` keys, not hand-run
 `gh api -X PATCH`. GitHub rejects a duplicate milestone title even when one of the two is
 closed, so rename the holder of a title first. Full list in
-**[references/triage-criteria.md](references/triage-criteria.md)**.
+**[`${CLAUDE_SKILL_DIR}/references/triage-criteria.md`](references/triage-criteria.md)**.
 
 ## See Also
 - `triage-issues` — decides whether an issue is still *valid* (close, update, label).
