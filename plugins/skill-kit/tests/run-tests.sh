@@ -924,6 +924,8 @@ echo "author and extract never show the substituted path tokens in prose"
 # real command for this skill's own scripts, which is what we want. Outside one it is usually advice
 # about what to write in a NEW skill, and the model would read (and copy) this skill's absolute path.
 # So outside fenced blocks these two skills (the ones that write skills) must not contain the token.
+# One form is allowed: a reference read site, ${CLAUDE_SKILL_DIR}/references/<file>. There the
+# absolute path is the point: the model must read this skill's own file, not one in the project (#70).
 for skill in author extract; do
   hits="$(python3 - "$SKILLS/$skill/SKILL.md" <<'EOF'
 import re, sys
@@ -939,7 +941,7 @@ for no, line in enumerate(open(sys.argv[1], encoding="utf-8"), 1):
         if tok[0] == fence[0] and len(tok) >= fence[1] and not line.strip()[len(tok):]:
             fence = None
             continue
-    if fence is None and re.search(r'\$\{CLAUDE_(SKILL_DIR|PLUGIN_ROOT)\}', line):
+    if fence is None and re.search(r'\$\{CLAUDE_PLUGIN_ROOT\}|\$\{CLAUDE_SKILL_DIR\}(?!/references/)', line):
         print(f"line {no}: {line.strip()[:100]}")
 if fence is not None:
     print("unclosed code fence")

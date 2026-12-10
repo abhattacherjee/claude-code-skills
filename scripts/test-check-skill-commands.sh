@@ -358,6 +358,18 @@ expect "reference link with a fragment and skill-relative text exits 0" 0 '^OK: 
 
 fence_case "bare reference in a bash fence exits 1" 1 "SKILL.md:4: bare references/r\.md $bare_ref_message" '```bash' 'cat references/r.md'
 fence_case "reference in a tree diagram exits 0" 0 '^OK: ' '```text' '├── references/r.md'
+fence_case "bare reference in a sh fence exits 1" 1 "SKILL.md:4: bare references/r\.md $bare_ref_message" '```sh' 'cat references/r.md'
+fence_case "bare reference in a shell fence exits 1" 1 "SKILL.md:4: bare references/r\.md $bare_ref_message" '```shell' 'cat references/r.md'
+fence_case "bare reference in a zsh fence exits 1" 1 "SKILL.md:4: bare references/r\.md $bare_ref_message" '```zsh' 'cat references/r.md'
+fence_case "bare reference in a tilde bash fence exits 1" 1 "SKILL.md:4: bare references/r\.md $bare_ref_message" '~~~bash' 'cat references/r.md'
+fence_case "reference in a python fence exits 0" 0 '^OK: ' '```python' 'open("references/r.md")'
+
+P_FENCE="$(new_plugin ref-after-fence)"
+printf '# S\n\n```bash\necho hi\n```\n\nRead references/r.md.\n' > "$P_FENCE/skills/s/SKILL.md"
+expect "bare reference after a bash fence reports the prose line" 1 'SKILL.md:7: bare references/r\.md' "$P_FENCE"
+
+printf '# S\n\n```python\nopen("references/r.md")\n```\nRead references/r.md.\n' > "$P_FENCE/skills/s/SKILL.md"
+expect "prose immediately after a python fence is still checked" 1 'SKILL.md:6: bare references/r\.md' "$P_FENCE"
 
 printf '%s\n' '---' 'name: s' 'description: "mentions references/r.md"' '---' '# S' > "$P/skills/s/SKILL.md"
 expect "bare reference in frontmatter exits 0" 0 '^OK: ' "$P"
@@ -390,6 +402,18 @@ expect "--only references reports a missing plugin-root path" 1 'SKILL.md:3: \$\
 
 printf '# S\n\nSee the references/ directory.\n' > "$P/skills/s/SKILL.md"
 expect "bare references directory mention exits 0" 0 '^OK: ' "$P"
+
+# --- full mode with the references rule skipped ---
+P="$(new_plugin skip-references)"
+printf '\nRead references/r.md first.\nRead references/r.md as written. <!-- skill-paths: literal -->\n' >> "$P/skills/s/SKILL.md"
+expect "--skip references ignores bare references and omits the exemption suffix" 0 '^OK: .*\(static check, nothing was run\)$' --skip references "$P"
+
+printf '# S\n\n```bash\n./scripts/run.sh\n```\n' > "$P/skills/s/SKILL.md"
+expect "--skip references still checks script commands" 1 'SKILL.md:4: script `\./scripts/run\.sh`' --skip references "$P"
+
+expect "--skip bogus exits 2" 2 '^usage: ' --skip bogus "$P"
+expect "--skip without a value exits 2" 2 '^usage: ' --skip
+expect "--only and --skip together exit 2" 2 '^usage: ' --only references --skip references "$P"
 
 
 # --- it checks the real analyzer, not a copy ---

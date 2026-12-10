@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Statically check the commands written in a plugin's skill text.
 
-Usage: check-skill-commands.py [--only references] <plugin-dir>...
+Usage: check-skill-commands.py [--only references | --skip references] <plugin-dir>...
 
 This reads the text only. It does not run any command. For each
 skills/*/SKILL.md and skills/*/references/*.md under each plugin dir it checks:
@@ -33,11 +33,13 @@ There is one analyzer. It lives in plugins/review/skills/adversarial/scripts/
 test_skill_paths.py and is imported from there by path, not copied.
 With --only references, check reference spelling and `${CLAUDE_SKILL_DIR}/...`
 path existence in SKILL.md files without loading the analyzer.
+Use --skip references to run the other checks on a plugin whose reference
+sites still need fixes, such as plugins/review (#462).
 
 Exit 0 when clean. Exit 1 with one line per problem: `file:line: message`, or
 `dir: message` for a plugin with no SKILL.md. Exit 2 on a usage error: no
-argument, an invalid --only option, a missing directory, or an analyzer that is
-missing or fails to load.
+argument, invalid or combined --only and --skip options, a missing directory,
+or an analyzer that is missing or fails to load.
 """
 import importlib.util
 import os
@@ -49,7 +51,7 @@ sys.dont_write_bytecode = True  # do not leave __pycache__ next to the analyzer
 
 REPO = Path(__file__).resolve().parent.parent
 ANALYZER = REPO / "plugins" / "review" / "skills" / "adversarial" / "scripts" / "test_skill_paths.py"
-USAGE = "usage: check-skill-commands.py [--only references] <plugin-dir>..."
+USAGE = "usage: check-skill-commands.py [--only references | --skip references] <plugin-dir>..."
 
 FENCE = re.compile(r"^(\s*)(`{3,}|~{3,})\s*([^\s`]*)")
 PROMPT = re.compile(r"^\s*\$\s+(.*)$")
@@ -289,12 +291,12 @@ def command_problems(a, text, skill_dir, plugin_dir, scripts_dir):
     return found
 
 
-def check_doc(a, path, skill_dir, plugin_dir, is_reference, scripts_dir, only_references=False):
+def check_doc(a, path, skill_dir, plugin_dir, is_reference, scripts_dir, only_references=False, *, skip_references=False):
     """Return (line, message) problems and the count of exempt lines for one document."""
     text = path.read_text(encoding="utf-8")
     found = [] if only_references else command_problems(a, text, skill_dir, plugin_dir, scripts_dir)
     exempt_count = 0
-    if not is_reference:
+    if not is_reference and not skip_references:
         ref_problems, exempt_count = reference_problems(text)
         found.extend(ref_problems)
     for n, line in enumerate(text.splitlines(), 1):
@@ -334,7 +336,7 @@ def scripts_dir_definition(a, skill_md_text, skill_dir, plugin_dir):
     return None
 
 
-def check_plugin(a, plugin_dir, only_references=False):
+def check_plugin(a, plugin_dir, only_references=False, *, skip_references=False):
     problems, files, exempt_count = [], 0, 0
     skill_mds = sorted(plugin_dir.glob("skills/*/SKILL.md"))
     if not skill_mds:
@@ -357,7 +359,8 @@ def check_plugin(a, plugin_dir, only_references=False):
             files += 1
             try:
                 doc_problems, doc_exempt_count = check_doc(
-                    a, doc, skill_dir, plugin_dir, doc != skill_md, scripts_dir, only_references
+                    a, doc, skill_dir, plugin_dir, doc != skill_md, scripts_dir, only_references,
+                    skip_references=skip_references,
                 )
                 exempt_count += doc_exempt_count
                 for line, msg in doc_problems:
@@ -372,14 +375,16 @@ def main(argv):
     if argv and argv[0] in ("-h", "--help"):
         print(USAGE)
         print("  --only references  Check reference spelling and ${CLAUDE_SKILL_DIR}/... path existence in SKILL.md.")
+        print("  --skip references  Run the other checks on a plugin whose reference sites still need fixes,"
+              " such as plugins/review (#462).")
         return 0
-    only_references = bool(argv and argv[0] == "--only")
-    if only_references:
+    mode = argv[0] if argv and argv[0] in ("--only", "--skip") else None
+    if mode:
         if len(argv) < 2 or argv[1] != "references":
             print(USAGE, file=sys.stderr)
             return 2
         argv = argv[2:]
-    if not argv or "--only" in argv:
+    if not argv or "--only" in argv or "--skip" in argv:
         print(USAGE, file=sys.stderr)
         return 2
     dirs = []
@@ -389,10 +394,11 @@ def main(argv):
             sys.stderr.write("error: not a directory: %s\n" % arg)
             return 2
         dirs.append(d.resolve())
+    only_references = mode == "--only"
     a = None if only_references else load_analyzer()
     problems, files, exempt_count = [], 0, 0
     for d in dirs:
-        p, n, count = check_plugin(a, d, only_references)
+        p, n, count = check_plugin(a, d, only_references, skip_references=mode == "--skip")
         problems.extend(p)
         files += n
         exempt_count += count
