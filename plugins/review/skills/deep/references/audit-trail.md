@@ -44,8 +44,8 @@ Keep these values in your notes for the whole run:
 
 For every Gemini review command, prefix the invocation with
 `REVIEW_RUN_ID="<RUN_ID>"`. When ship starts the review, use the ID from its
-`ship_event.py start` event as `REVIEW_RUN_ID` for the whole review. Reuse
-a `REVIEW_RUN_ID` already provided by that caller. Add `--pr <PR>`
+start event for the whole review. Reuse a `REVIEW_RUN_ID` already provided
+by that caller. Add `--pr <PR>`
 in PR mode and `--lane light` on the light path. In local mode omit `--pr`.
 The other paths use the wrapper's default `full` lane.
 
