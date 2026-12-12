@@ -115,6 +115,40 @@ class UsageLogTests(unittest.TestCase):
     def usage(self, h):
         return Path(h.env["HOME"]) / ".claude" / "review" / "gemini-usage.jsonl"
 
+    def test_linked_worktree_logs_owner_and_repo_from_origin(self):
+        for origin in ("https://" + "test-user:fake-password" + "@example.invalid/example-owner/project.git",
+                       "git@example.invalid:example-owner/project.git",
+                       "ssh://git@example.invalid:2222/example-owner/project.git"):
+            with self.subTest(origin=origin):
+                h = GeminiHarness(self, [FOUND])
+                repo = h.dir / "main-checkout"
+                worktree = h.dir / "linked-checkout"
+                subprocess.run(["git", "init", "-q", str(repo)], env=h.env, check=True)
+                git = ["git", "-C", str(repo)]
+                subprocess.run(git + ["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                      "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty",
+                                      "--no-gpg-sign", "-qm", "Fixture"], env=h.env, check=True)
+                subprocess.run(git + ["remote", "add", "origin", origin], env=h.env, check=True)
+                subprocess.run(git + ["worktree", "add", "-q", "--detach", str(worktree)], env=h.env, check=True)
+                res = h.run("--diff", h.diff, "--mode", "find", cwd=worktree)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                raw = self.usage(h).read_text()
+                line, = map(json.loads, raw.splitlines())
+                self.assertEqual(line["repo"], "example-owner/project")
+                self.assertNotIn("fake-password", raw)
+                self.assertNotIn("example.invalid", raw)
+
+    def test_local_origin_does_not_log_a_checkout_or_remote_path(self):
+        h = GeminiHarness(self, [FOUND])
+        repo = h.dir / "main-checkout"
+        subprocess.run(["git", "init", "-q", str(repo)], env=h.env, check=True)
+        subprocess.run(["git", "-C", str(repo), "remote", "add", "origin",
+                        "/private/path/remote-repo.git"], env=h.env, check=True)
+        res = h.run("--diff", h.diff, "--mode", "find", cwd=repo)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        line, = map(json.loads, self.usage(h).read_text().splitlines())
+        self.assertIsNone(line["repo"])
+
     def test_logs_only_metadata_for_two_models(self):
         tokens = {"input": 9, "prompt": 12, "candidates": 5, "thoughts": 2, "cached": 3, "tool": 1}
         api = {"totalRequests": 1, "totalErrors": 0, "totalLatencyMs": 18}

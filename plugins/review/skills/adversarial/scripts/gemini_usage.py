@@ -5,14 +5,18 @@ import math
 import os
 import re
 import stat
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 TOKEN_FIELDS = ("prompt", "candidates", "thoughts", "cached", "input", "tool")
 API_FIELDS = ("totalRequests", "totalErrors", "totalLatencyMs")
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}")
+SCP_REMOTE = re.compile(r"(?:[^/@:\s]+@)?(?:[A-Za-z0-9_.-]+|\[[0-9a-fA-F:]+\]):([^:]+)")
+REPO_PART = re.compile(r"[A-Za-z0-9_.-]+")
 
 
 def counters(value, fields):
@@ -68,6 +72,41 @@ def utc_stamp(epoch_ns):
     return datetime.fromtimestamp(epoch_ns / 1_000_000_000, timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def repository_name(toplevel_name):
+    if not toplevel_name:
+        return None
+    git_options = dict(stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2,
+                       encoding="utf-8", errors="replace")
+    try:
+        origin = subprocess.run(["git", "remote", "get-url", "origin"], **git_options)
+        if origin.returncode == 2:
+            remotes = subprocess.run(["git", "remote"], **git_options)
+            return toplevel_name if remotes.returncode == 0 and not remotes.stdout.strip() else None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if origin.returncode:
+        return None
+
+    remote = origin.stdout.strip()
+    if "://" in remote:
+        try:
+            url = urlsplit(remote)
+        except ValueError:
+            return None
+        if url.scheme not in ("http", "https", "ssh", "git") or not url.hostname:
+            return None
+        path = url.path
+    else:
+        match = SCP_REMOTE.fullmatch(remote)
+        if not match:
+            return None
+        path = match[1]
+    parts = path.strip("/").removesuffix(".git").rsplit("/", 2)[-2:]
+    if len(parts) == 2 and all(REPO_PART.fullmatch(part) and part not in (".", "..") for part in parts):
+        return "/".join(parts)
+    return None
+
+
 def append_line(record):
     directory = Path.home() / ".claude" / "review"
     os.umask(0o077)
@@ -90,7 +129,7 @@ def append_line(record):
 
 
 def main(argv):
-    raw_path, requested_model, repo, exit_code, usage_started = argv
+    raw_path, requested_model, toplevel_name, exit_code, usage_started = argv
     finished_wall, finished_monotonic = time.time_ns(), time.monotonic_ns()
     started_wall, started_monotonic = map(int, usage_started.split())
     session_id, models = envelope_metadata(raw_path)
@@ -103,7 +142,7 @@ def main(argv):
         "ts": utc_stamp(finished_wall),
         "started_at": utc_stamp(started_wall),
         "duration_ms": (finished_monotonic - started_monotonic) // 1_000_000,
-        "repo": repo or None,
+        "repo": repository_name(toplevel_name),
         "pr": pr_number or None,
         "run_id": os.environ.get("REVIEW_RUN_ID") or None,
         "requested_model": requested_model,

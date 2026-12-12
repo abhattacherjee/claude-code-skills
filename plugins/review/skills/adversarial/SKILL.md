@@ -29,6 +29,8 @@ Gemini review calls append one metadata line per attempt to
 names in CLI stats, which are requested names in Gemini CLI 0.46. Set
 `REVIEW_RUN_ID` to link calls in a review or ship run, and pass `--pr` and
 `--lane` when available.
+The `repo` field uses `owner/name` from the Git origin URL, including in a
+linked worktree. A repository with no remotes uses its Git toplevel name.
 
 One `codex-review.sh` call can run Codex up to three times: the canary on a new Codex version, the review, and one retry after an answer that fails the output schema. Each Codex call is bounded by `--timeout` (540 s in every command below); `gemini-review.sh` takes the same flag (`GEMINI_REVIEW_TIMEOUT`) and kills Gemini's process group the same way. Do not wrap either script in `timeout`: macOS has none, so the wrapper fails with exit 127 before the review starts. The scripts bound themselves. A whole script run (up to three Codex runs, or two Gemini calls) can still pass the Bash tool's 600 s cap, so run the adversary script (`codex-review.sh` or `gemini-review.sh`) with the Bash tool's `run_in_background`. When you do, do not go idle waiting on it: check its output or process within about 10 minutes (`ps -axo pid,etime,command | grep codex` or `grep gemini`, or the run directory's output file), and ping or re-check it if it looks stuck. Never tell the user you're "waiting on" the adversary script without having looked at it. Unlike a reviewer that goes quiet on its own background job, your background Bash call here does notify you when it finishes — but a turn that ends without acting on that notification, or without checking in the meantime, leaves the same gap, so still check within about 10 minutes.
 
