@@ -149,6 +149,29 @@ class UsageLogTests(unittest.TestCase):
         line, = map(json.loads, self.usage(h).read_text().splitlines())
         self.assertIsNone(line["repo"])
 
+    def test_missing_origin_falls_back_only_if_there_are_no_remotes(self):
+        for with_upstream in (False, True):
+            with self.subTest(with_upstream=with_upstream):
+                h = GeminiHarness(self, [FOUND])
+                repo = h.dir / "main-checkout"
+                git = shutil.which("git", path=h.env["PATH"])
+                subprocess.run([git, "init", "-q", str(repo)], env=h.env, check=True)
+                if with_upstream:
+                    subprocess.run([git, "-C", str(repo), "remote", "add", "upstream",
+                                    "git@example.invalid:example-owner/project.git"], env=h.env, check=True)
+                # Older Git exits 128 when get-url cannot find the named remote.
+                shim = h.bin / "git"
+                shim.write_text(f'#!{sys.executable}\n'
+                                'import os, sys\n'
+                                'if sys.argv[1:] == ["remote", "get-url", "origin"]:\n'
+                                '    sys.exit(128)\n'
+                                f'os.execv({git!r}, sys.argv)\n')
+                shim.chmod(0o755)
+                res = h.run("--diff", h.diff, "--mode", "find", cwd=repo)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                line, = map(json.loads, self.usage(h).read_text().splitlines())
+                self.assertEqual(line["repo"], None if with_upstream else "main-checkout")
+
     def test_logs_only_metadata_for_two_models(self):
         tokens = {"input": 9, "prompt": 12, "candidates": 5, "thoughts": 2, "cached": 3, "tool": 1}
         api = {"totalRequests": 1, "totalErrors": 0, "totalLatencyMs": 18}

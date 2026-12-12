@@ -79,14 +79,11 @@ def repository_name(toplevel_name):
                        encoding="utf-8", errors="replace")
     try:
         origin = subprocess.run(["git", "remote", "get-url", "origin"], **git_options)
-        if origin.returncode == 2:
+        if origin.returncode:
             remotes = subprocess.run(["git", "remote"], **git_options)
             return toplevel_name if remotes.returncode == 0 and not remotes.stdout.strip() else None
     except (OSError, subprocess.TimeoutExpired):
         return None
-    if origin.returncode:
-        return None
-
     remote = origin.stdout.strip()
     if "://" in remote:
         try:
