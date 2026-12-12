@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -70,14 +71,25 @@ class GeminiHarness:
         test.addCleanup(shutil.rmtree, str(self.dir), True)
         self.bin = self.dir / "bin"
         self.bin.mkdir()
+        home = self.dir / "isolated-home"
+        home.mkdir()
         stub = self.bin / "gemini"
         stub.write_text(STUB % {"py": sys.executable})
         stub.chmod(0o755)
+        utilities = self.dir / "utilities"
+        utilities.mkdir()
+        (utilities / "python3").symlink_to(sys.executable)
+        # A failed stub exec must never fall through to a real Gemini binary.
+        remaining = [part for part in os.environ["PATH"].split(os.pathsep)
+                     if not (Path(part) / "gemini").is_file()]
         self.log = self.dir / "calls.json"
-        self.env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ["PATH"],
+        self.env = dict(os.environ, HOME=str(home), PATH=os.pathsep.join([str(self.bin), str(utilities), *remaining]),
                         GEMINI_STUB_LOG=str(self.log), PYTHONDONTWRITEBYTECODE="1",
                         GEMINI_STUB_REPLIES=json.dumps([json.dumps(r) if not isinstance(r, str) else r
                                                         for r in replies]))
+        for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI",
+                     "GOOGLE_APPLICATION_CREDENTIALS"):
+            self.env.pop(name, None)
         self.diff = self.put("change.diff", DIFF)
         self.findings = self.put("r1-claude.json", json.dumps(FINDINGS))
 
@@ -97,6 +109,91 @@ class GeminiHarness:
 
     def calls(self):
         return json.loads(self.log.read_text()) if self.log.exists() else []
+
+
+class UsageLogTests(unittest.TestCase):
+    def usage(self, h):
+        return Path(h.env["HOME"]) / ".claude" / "review" / "gemini-usage.jsonl"
+
+    def test_logs_only_metadata_for_two_models(self):
+        tokens = {"input": 9, "prompt": 12, "candidates": 5, "thoughts": 2, "cached": 3, "tool": 1}
+        api = {"totalRequests": 1, "totalErrors": 0, "totalLatencyMs": 18}
+        roles = {"main": {**api, "tokens": {**tokens, "total": 19}},
+                 "utility_summarizer": {**api, "tokens": {**tokens, "total": 19}}}
+        response = json.dumps({"findings": [], "private": "REPLY-ONLY-CONTENT"})
+        envelope = {"session_id": "session-123", "response": response, "stats": {"models": {
+            "gemini-2.5-pro": {"tokens": {**tokens, "private": FAKE_AWS}, "api": api, "roles": roles},
+            "gemini-2.5-flash": {"tokens": {**tokens, "prompt": 10}, "api": api},
+        }}}
+        h = GeminiHarness(self, [envelope])
+        h.env.update(REVIEW_RUN_ID="ship-471-test", GEMINI_API_KEY=FAKE_AWS)
+        repo = h.dir / "example-repo"
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        original_umask = os.umask(0)
+        try:
+            res = h.run("--diff", h.diff, "--mode", "find", "--lane", "light", "--pr", "42", cwd=repo)
+        finally:
+            os.umask(original_umask)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        log = self.usage(h)
+        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(log.parent.stat().st_mode & 0o777, 0o700)
+        raw = log.read_text()
+        for private in (DIFF_MARK, "REPLY-ONLY-CONTENT", FAKE_AWS):
+            self.assertNotIn(private, raw)
+        line, = map(json.loads, raw.splitlines())
+        self.assertEqual(line.pop("models"), {
+            "gemini-2.5-pro": {"tokens": tokens, "api": api, "roles": roles},
+            "gemini-2.5-flash": {"tokens": {**tokens, "prompt": 10}, "api": api, "roles": None},
+        })
+        for field in ("ts", "started_at"):
+            stamp = line.pop(field)
+            self.assertTrue(stamp.endswith("Z"))
+            datetime.fromisoformat(stamp[:-1] + "+00:00")
+        self.assertGreaterEqual(line.pop("duration_ms"), 0)
+        self.assertEqual(line, {"repo": "example-repo", "pr": 42, "run_id": "ship-471-test",
+                                "requested_model": "gemini-2.5-pro", "attempt": 1, "exit_code": 0,
+                                "cli_session_id": "session-123", "mode": "find", "lane": "light",
+                                "thinking_budget": None})
+
+    def test_null_stats_and_second_attempt_leave_review_result_intact(self):
+        h = GeminiHarness(self, ["invalid JSON", {"response": json.dumps(FOUND), "stats": {"models": []}}])
+        h.env.pop("REVIEW_RUN_ID", None)
+        res = h.run("--diff", h.diff, "--mode", "find", cwd=h.dir)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(res.stdout), FOUND)
+        first, retry = map(json.loads, self.usage(h).read_text().splitlines())
+        for number, line in enumerate((first, retry), 1):
+            self.assertEqual(line["attempt"], number)
+            self.assertEqual(line["exit_code"], 0)
+            for key in ("models", "run_id", "repo", "pr"):
+                self.assertIsNone(line[key])
+
+    def test_unwritable_log_does_not_change_review_output(self):
+        h = GeminiHarness(self, [FOUND])
+        log = self.usage(h)
+        log.parent.mkdir(parents=True)
+        log.mkdir()
+        res = h.run("--diff", h.diff, "--mode", "find")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stderr, "")
+        self.assertEqual(json.loads(res.stdout), FOUND)
+
+    def test_failed_cli_records_cli_status_without_replacing_review_status(self):
+        h = GeminiHarness(self, [FOUND])
+        h.env["GEMINI_STUB_EXIT"] = "17"
+        res = h.run("--diff", h.diff, "--mode", "find")
+        self.assertEqual(res.returncode, 3, res.stderr)
+        line, = map(json.loads, self.usage(h).read_text().splitlines())
+        self.assertEqual(line["exit_code"], 17)
+        self.assertIsNone(line["models"])
+
+    def test_cli_that_cannot_start_leaves_no_usage_line(self):
+        h = GeminiHarness(self, [FOUND])
+        (h.bin / "gemini").write_text("#!/missing-gemini-test-interpreter\n")
+        res = h.run("--diff", h.diff, "--mode", "find")
+        self.assertEqual(res.returncode, 3, res.stderr)
+        self.assertFalse(self.usage(h).exists())
 
 
 def nonce_of(stdin, name):
@@ -151,7 +248,8 @@ class ArgvAndStdinTests(unittest.TestCase):
     def test_each_attempt_runs_in_a_fresh_empty_directory(self):
         h = GeminiHarness(self, ["retry", VERDICTS])
         repo = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], cwd=HERE, text=True).strip()
-        caller = h.dir.resolve()
+        caller = h.dir.resolve() / "caller"
+        caller.mkdir()
         res = h.run("--diff", h.diff, "--findings", h.findings, "--mode", "judge", cwd=caller)
         self.assertEqual(res.returncode, 0, res.stderr)
         first, retry = h.calls()

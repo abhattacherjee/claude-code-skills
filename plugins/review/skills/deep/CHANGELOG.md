@@ -4,6 +4,10 @@ All notable changes to the **deep** skill (was `deep-review`) are documented her
 
 ## [Unreleased]
 
+### Added
+
+- Gemini calls carry the review or ship run ID, PR number when available, and light or full lane for usage logging (#471).
+
 ## [1.12.0] - 2026-12-10
 
 ### Added

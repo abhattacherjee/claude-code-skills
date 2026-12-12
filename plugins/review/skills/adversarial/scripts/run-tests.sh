@@ -153,6 +153,8 @@ section() {
 
 TMP_DIR="$(mktemp -d /tmp/adversarial-test.XXXXXX)"
 trap 'rm -rf "$TMP_DIR"' EXIT
+export HOME="$TMP_DIR/home"
+mkdir -p "$HOME"
 
 # ====================================================================
 # SECTION 1: synthesize.py — symmetric classification partition

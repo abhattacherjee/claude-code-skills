@@ -30,6 +30,8 @@ DIFF_FILE=""
 FINDINGS_FILE=""
 PRIOR_FILE=""
 MODE="judge"
+LANE="full"
+PR=""
 MODEL="${GEMINI_MODEL:-gemini-2.5-pro}"
 OUT_FILE=""
 FORCE_STRICT=false
@@ -78,6 +80,8 @@ Options:
   --diff <file>       Path to the shared diff artifact (required)
   --findings <file>   Path to peer findings JSON list (required for judge mode)
   --mode <mode>       find or judge (default: judge)
+  --lane <lane>       light or full for usage logging (default: full)
+  --pr <number>       Pull request number for usage logging
   --prior <file>      find mode only: earlier round JSON findings to re-check
   --model <model>     Gemini model to use (default: gemini-2.5-pro,
                       or \$GEMINI_MODEL env var)
@@ -183,6 +187,15 @@ while [[ $# -gt 0 ]]; do
     --mode)
       [[ $# -lt 2 ]] && { echo "Error: --mode requires an argument" >&2; exit 2; }
       MODE="$2"; shift 2 ;;
+    --lane)
+      case "${2:-}" in
+        light|full) LANE="$2"; shift 2 ;;
+        *) echo "Error: --lane requires light or full" >&2; exit 2 ;;
+      esac ;;
+    --pr)
+      PR="$(positive_int "${2:-}")"
+      [[ -n "$PR" ]] || { echo "Error: --pr requires a positive integer" >&2; exit 2; }
+      shift 2 ;;
     --model)
       [[ $# -lt 2 ]] && { echo "Error: --model requires an argument" >&2; exit 2; }
       MODEL="$2"; shift 2 ;;
@@ -720,6 +733,7 @@ trap 'on_signal 129' HUP
 if [[ "$MODE" == "judge" ]]; then FINDINGS_FILE="$SENT_FINDINGS_FILE"; else FINDINGS_FILE=""; fi
 
 call_gemini() {
+  local attempt="$2"
   local strict="$1"
   # call_gemini runs inside `if !`, so set -e is off here: check each step.
   if ! build_prompt "$strict" >"$BRIEF_FILE" || ! build_stdin "$BRIEF_FILE" "$COMBINED_INPUT_FILE"; then
@@ -774,6 +788,7 @@ call_gemini() {
   # outside the checkout with a minimal environment, and passes the runner's exit
   # code and the timeout marker through. It is the one child this script waits on.
   RUNNER_STARTING=1
+  REVIEW_GEMINI_MODE="$MODE" REVIEW_GEMINI_LANE="$LANE" REVIEW_GEMINI_PR="$PR" REVIEW_GEMINI_ATTEMPT="$attempt" \
   bash "$LAUNCHER" "$TIMEOUT" "$COMBINED_INPUT_FILE" "$RAW_OUTPUT_FILE" "$GEMINI_STDERR_FILE" \
     "$TIMEOUT_MARKER_FILE" "$MODEL" "$GEMINI_P_CONSTANT" 2>"$LAUNCH_ERR_FILE" &
   RUNNER_PID=$!
@@ -818,10 +833,10 @@ call_gemini() {
 }
 
 # First attempt: use FORCE_STRICT if --strict was passed, otherwise non-strict
-if ! call_gemini "$FORCE_STRICT"; then
+if ! call_gemini "$FORCE_STRICT" 1; then
   # Retry with strict prompt (always true on retry)
   echo "Warning: Failed to parse Gemini output, retrying with stricter prompt..." >&2
-  if ! call_gemini "true"; then
+  if ! call_gemini "true" 2; then
     echo "ADVERSARY_UNAVAILABLE: Could not extract valid JSON from Gemini output after retry" >&2
     exit 3
   fi

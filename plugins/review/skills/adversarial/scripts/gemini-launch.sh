@@ -82,7 +82,18 @@ check_lockdown || exit 1
 
 EMPTY_DIR=""
 RUNNER_PID=""
+USAGE_MARKER=""
+finish_usage() {
+  local code="$1" usage_started
+  if [[ -n "$USAGE_MARKER" && -s "$USAGE_MARKER" ]] && usage_started="$(cat "$USAGE_MARKER" 2>/dev/null)"; then
+    rm -f "$USAGE_MARKER" 2>/dev/null || true
+    USAGE_MARKER=""
+    "$PY" -I "$SCRIPT_DIR/gemini_usage.py" "$RAW_OUT" "$MODEL" "${repo_top##*/}" \
+      "$code" "$usage_started" >/dev/null 2>&1 || true
+  fi
+}
 cleanup() {
+  [[ -n "$USAGE_MARKER" ]] && rm -f "$USAGE_MARKER" 2>/dev/null
   [[ -n "$EMPTY_DIR" ]] && rm -rf "$EMPTY_DIR"
   return 0
 }
@@ -99,6 +110,7 @@ on_signal() {
     kill -TERM "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
   fi
+  finish_usage "$code"
   exit "$code"
 }
 trap 'on_signal 143' TERM
@@ -121,6 +133,8 @@ if repo_top="$(git rev-parse --show-toplevel 2>/dev/null)"; then
 fi
 
 PY="$(command -v python3)" || { echo "gemini-review: python3 not found" >&2; exit 1; }
+# The runner fills this only after Gemini starts. Keep it outside the empty cwd.
+USAGE_MARKER="$(mktemp /tmp/adversarial-gemini-usage.XXXXXX 2>/dev/null)" || USAGE_MARKER=""
 # Drop every exported variable and function that is not on the allowlist, inside the
 # subshell, then exec the runner. No value is passed as an argument, so an API key
 # never shows in a process listing (argv); an `env -i NAME=value` call would.
@@ -149,7 +163,7 @@ PY="$(command -v python3)" || { echo "gemini-review: python3 not found" >&2; exi
     if [[ -n "${!name+x}" ]]; then export "$name"; fi
   done
   export GEMINI_CLI_SYSTEM_SETTINGS_PATH="$REVIEW_SETTINGS"
-  exec "$PY" "$SCRIPT_DIR/run_bounded.py" "$TIMEOUT" \
+  REVIEW_GEMINI_STARTED_FILE="$USAGE_MARKER" exec "$PY" "$SCRIPT_DIR/run_bounded.py" "$TIMEOUT" \
     "$INPUT_FILE" "$RAW_OUT" "$STDERR_OUT" "$MARKER_FILE" \
     gemini --approval-mode plan --admin-policy "$REVIEW_POLICY" \
       --allowed-mcp-server-names "review-no-mcp-${EMPTY_DIR##*.}" \
@@ -159,4 +173,7 @@ RUNNER_PID=$!
 rc=0
 wait "$RUNNER_PID" || rc=$?
 RUNNER_PID=""
+# The logger runs in the caller's environment, after the bounded call. A
+# missing helper or an unwritable log must leave the review output alone.
+finish_usage "$rc"
 exit "$rc"
