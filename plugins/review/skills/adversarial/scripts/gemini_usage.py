@@ -94,13 +94,17 @@ def main(argv):
     finished_wall, finished_monotonic = time.time_ns(), time.monotonic_ns()
     started_wall, started_monotonic = map(int, usage_started.split())
     session_id, models = envelope_metadata(raw_path)
-    pr = os.environ.get("REVIEW_GEMINI_PR")
+    pr = os.environ.get("REVIEW_GEMINI_PR", "")
+    try:
+        pr_number = int(pr) if pr.isascii() and pr.isdecimal() else 0
+    except ValueError:
+        pr_number = 0
     append_line({
         "ts": utc_stamp(finished_wall),
         "started_at": utc_stamp(started_wall),
         "duration_ms": (finished_monotonic - started_monotonic) // 1_000_000,
         "repo": repo or None,
-        "pr": int(pr) if pr else None,
+        "pr": pr_number or None,
         "run_id": os.environ.get("REVIEW_RUN_ID") or None,
         "requested_model": requested_model,
         "models": models,

@@ -195,6 +195,18 @@ class UsageLogTests(unittest.TestCase):
         self.assertEqual(res.returncode, 3, res.stderr)
         self.assertFalse(self.usage(h).exists())
 
+    def test_direct_launcher_logs_with_invalid_pr_metadata(self):
+        h = GeminiHarness(self, [FOUND])
+        h.env["REVIEW_GEMINI_PR"] = "<PR>"
+        raw = h.dir / "raw.json"
+        res = h.run("5", h.diff, raw, h.dir / "gemini.stderr", h.put("timeout", ""),
+                    "gemini-2.5-pro", "review prompt", script=LAUNCHER, cwd=h.dir)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(raw.read_text()), FOUND)
+        line, = map(json.loads, self.usage(h).read_text().splitlines())
+        self.assertIsNone(line["pr"])
+        self.assertEqual(line["exit_code"], 0)
+
 
 def nonce_of(stdin, name):
     m = re.search(r"<%s-([0-9a-f]{8})>" % name, stdin)

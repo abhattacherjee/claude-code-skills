@@ -42,12 +42,12 @@ Keep these values in your notes for the whole run:
 - `PR`: the PR number in PR mode; none in local mode.
 - `NO_POST`: true when the user asked not to post to the PR.
 
-For every Gemini review command, prefix the invocation with
-`REVIEW_RUN_ID="<RUN_ID>"`. When ship starts the review, use the ID from its
-start event for the whole review. Reuse a `REVIEW_RUN_ID` already provided
-by that caller. Add `--pr <PR>`
-in PR mode and `--lane light` on the light path. In local mode omit `--pr`.
-The other paths use the wrapper's default `full` lane.
+For Gemini usage logging, set `USAGE_RUN_ID` to the ship start event ID when
+ship starts the review, or to the review's `RUN_ID` otherwise. Reuse a
+`REVIEW_RUN_ID` already provided by ship. Prefix each Gemini command with
+`REVIEW_RUN_ID="<USAGE_RUN_ID>"`. Add `--pr <PR>` in PR mode and omit it in
+local mode. Add `--lane light` on the light path. The other paths use the
+wrapper's default `full` lane.
 
 ## After each round
 
