@@ -825,6 +825,7 @@ class DeepReviewDocTests(unittest.TestCase):
 # policy and settings, uses a minimal env and bounds the call with run_bounded.py (#53, #363).
 FALLBACK_LINE = (
     'set -e; RC=0; MARK="$(mktemp /tmp/deep-gemini-timeout.XXXXXX)"; trap \'rm -f "$MARK"\' EXIT; '
+    'REVIEW_RUN_ID="<USAGE_RUN_ID>" REVIEW_GEMINI_PR="<PR>" '
     '"<SCRIPTS_DIR>/gemini-launch.sh" 540 "<RUN_DIR>/r2-gemini-prompt.txt" "<RUN_DIR>/r2-gemini-raw.json" '
     '"<RUN_DIR>/r2-gemini-stderr.txt" "$MARK" gemini-2.5-pro '
     '"Follow the instructions block at the start of this input." || RC=$?; '

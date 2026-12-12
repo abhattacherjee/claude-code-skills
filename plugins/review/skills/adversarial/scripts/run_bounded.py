@@ -25,6 +25,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 
 EXIT_TIMEOUT, EXIT_USAGE, EXIT_NOEXEC = 124, 125, 127
 POST_KILL_WAIT = 10
@@ -68,6 +69,8 @@ def main(argv):
     secs = int(argv[1])
     in_path, out_path, err_path, marker = argv[2:6]
     cmd = argv[6:]
+    # This is launcher bookkeeping. Remove it before starting the child.
+    started_file = os.environ.pop("REVIEW_GEMINI_STARTED_FILE", "")
     started = {}
     pending = []
 
@@ -89,15 +92,25 @@ def main(argv):
     for sig in STOP_SIGNALS:
         signal.signal(sig, stop)
     with open(in_path, "rb") as fin, open(out_path, "wb") as fout, open(err_path, "wb") as ferr:
+        started_wall, started_monotonic = time.time_ns(), time.monotonic_ns()
         try:
-            started["proc"] = subprocess.Popen(cmd, stdin=fin, stdout=fout, stderr=ferr,
-                                               start_new_session=True)
+            proc = subprocess.Popen(cmd, stdin=fin, stdout=fout, stderr=ferr,
+                                    start_new_session=True)
         except OSError as exc:
             ferr.write(("run_bounded: cannot run %s: %s\n" % (cmd[0], exc)).encode("utf-8", "replace"))
             if pending:
                 return 128 + pending[0]
             return EXIT_NOEXEC
-        proc = started["proc"]
+        if started_file:
+            try:
+                fd = os.open(started_file, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                try:
+                    os.write(fd, f"{started_wall} {started_monotonic}\n".encode("ascii"))
+                finally:
+                    os.close(fd)
+            except OSError:
+                pass
+        started["proc"] = proc
         if pending:
             stop(pending[0], None)
         try:
