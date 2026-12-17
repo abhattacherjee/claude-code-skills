@@ -1334,6 +1334,8 @@ class DispatchContractTests(unittest.TestCase):
         self.assertIn("Do not write to running services' APIs or databases", block)
         self.assertIn("propose it in <RESULTS_FILE> for the orchestrator to approve", block)
         self.assertIn("Never run the proposed probe yourself", block)
+        self.assertIn("IMPLEMENTER TEST SETUP (implementers only: agents that change code)", block)
+        self.assertIn("Reviewers and judges: this does not apply to you.", block)
         self.assertIn("only isolated local test services that you create for this task", block)
         self.assertIn("Keep shared and pre-existing services unchanged", block)
         self.assertIn("The read-only rule above still applies to live probes", block)
