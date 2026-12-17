@@ -3,8 +3,9 @@
 One test per exec vector found in the sweep (see the README "Security" table). Each runs
 the 3-tier statusline and a generated statusline with every git item, and asserts a marker
 file the repo's code would create never appears. Each setup first proves, with a plain git
-call, that the vector is real.
+call, that the vector is real. The hook test checks Git's effective configuration.
 """
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -108,7 +109,8 @@ def test_textconv_and_external_diff_never_run(tmp_path, home, bash):
     assert not marker.exists()
 
 
-def test_index_hook_never_runs(tmp_path, home, bash):
+@pytest.mark.parametrize("variant", ["reference", "generated"])
+def test_index_hooks_disabled(tmp_path, home, bash, variant):
     env = git_env(home)
     repo = tmp_path / "r"
     repo.mkdir()
@@ -117,22 +119,30 @@ def test_index_hook_never_runs(tmp_path, home, bash):
     (repo / "b").write_text("k\n")
     git(repo, "add", "a", "b", env=env)
     git(repo, "commit", "-q", "-m", "i", env=env)
-    marker = tmp_path / "HOOK"
-    hook = repo / ".git" / "hooks" / "post-index-change"
-    hook.parent.mkdir(exist_ok=True)
-    hook.write_text(f"#!/bin/sh\ntouch '{marker}'\n")
-    hook.chmod(0o755)
+    hooks = tmp_path / "empty-hooks"
+    hooks.mkdir()
+    git(repo, "config", "core.hooksPath", str(hooks), env=env)
     (repo / "a").write_text("two\n")
-    # A content edit alone does not always make `git status` rewrite the index
-    # (20 of 800 local runs did not; #468's CI failed once). A stat-only change to
-    # an unchanged tracked file always does (0 of 800), so the repro is reliable.
     os.utime(repo / "b", (946684800, 946684800))
-    subprocess.run(["git", "status"], cwd=str(repo), env=env, capture_output=True)
-    assert marker.exists(), "repro is not real"
-    marker.unlink()
-    for r in run_both(tmp_path, home, repo, env, bash):
-        assert r.returncode == 0
-    assert not marker.exists()
+
+    trace = tmp_path / "git-trace.jsonl"
+    script = REFERENCE if variant == "reference" else generated(tmp_path, home, "git", bash)
+    env["GIT_TRACE2_EVENT"] = str(trace)
+    env["GIT_TRACE2_CONFIG_PARAMS"] = "core.hooksPath"
+    result = run_script(script, payload(), repo, env, 200, bash)
+    assert result.returncode == 0 and "trunk" in result.stdout, result.stderr
+
+    events = [json.loads(line) for line in trace.read_text().splitlines()]
+    calls = [event for event in events if event["event"] == "start"]
+    command = "status" if variant == "reference" else "diff"
+    assert any(command in event["argv"] for event in calls)
+    hooks_paths = {
+        event["sid"]: event["value"]
+        for event in events
+        if event["event"] == "def_param" and event["param"].lower() == "core.hookspath"
+    }
+    for call in calls:
+        assert hooks_paths.get(call["sid"]) == "/dev/null", call["argv"]
 
 
 def test_ext_remote_url_never_runs(tmp_path, home, bash):

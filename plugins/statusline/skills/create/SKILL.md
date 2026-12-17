@@ -2,7 +2,7 @@
 name: create
 description: "Creates and customizes Claude Code statusline scripts from 20 composable items (model, dir, git, git-sync, context-bar, cost, duration and more). Use when: (1) user wants to add or change their statusline, (2) user asks to show cost, git, context, or other info in the status bar, (3) user says 'customize my statusline' or 'add X to my statusline', (4) user wants to create a statusline from scratch, (5) debugging statusline display issues, (6) statusline-creator (the old name of this skill)."
 metadata:
-  version: 1.0.2
+  version: 1.0.3
 ---
 
 # Create a statusline
@@ -61,7 +61,7 @@ For the complete JSON schema with all available fields, see **[`${CLAUDE_SKILL_D
 - OSC 8 links: `\033]8;;URL\aText\033]8;;\a` (iTerm2, Kitty, WezTerm only), for http(s) URLs only
 - Cache expensive ops: git results in `${XDG_CACHE_HOME:-~/.cache}/claude-statusline/` (mode 700, one file per directory, never through a symlink) with a 5s TTL, not in a shared temp dir
 - Treat names as untrusted: strip control characters and backslashes before `echo -e` or `printf '%b'`, keep values out of printf format strings (`printf '%s'`), and pass numbers through a digits-only filter before `$(( ))`
-- Run git as `git -c core.fsmonitor=false -c core.untrackedCache=false --no-optional-locks ...` so a repo's config cannot run a program on every prompt
+- Run git as `git -c core.fsmonitor=false -c core.untrackedCache=false -c core.hooksPath=/dev/null --no-optional-locks ...` so a repo's config cannot run a program on every prompt
 - The recipes file starts with `clean`, `num`, `_git` and `unsafe_repo` helpers; every recipe below uses them, and a recipe you write yourself must too
 
 ## Presets
