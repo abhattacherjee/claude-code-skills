@@ -61,7 +61,7 @@ def write_marker(marker, secs):
         os.close(fd)
 
 
-def main(argv):
+def main(argv, popen_failed=None):
     if len(argv) < 7 or not argv[1].isdigit() or int(argv[1]) < 1:
         print("usage: run_bounded.py <secs> <stdin> <stdout> <stderr> <timeout-marker> <cmd> [args...]",
               file=sys.stderr)
@@ -97,6 +97,8 @@ def main(argv):
             proc = subprocess.Popen(cmd, stdin=fin, stdout=fout, stderr=ferr,
                                     start_new_session=True)
         except OSError as exc:
+            if popen_failed is not None:
+                popen_failed()
             ferr.write(("run_bounded: cannot run %s: %s\n" % (cmd[0], exc)).encode("utf-8", "replace"))
             if pending:
                 return 128 + pending[0]

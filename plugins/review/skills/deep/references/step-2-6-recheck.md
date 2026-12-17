@@ -37,8 +37,18 @@ after writing the `phase2-fix` record, note these values and write them into the
      for new defects. With `ADVERSARY_FLAG=codex` or `GEMINI_AUTHED` not `yes`, stop as for any
      other exit 3 (next bullet) and name the refusal in the round summary. In auto mode (no
      `ADVERSARY_FLAG`) with `GEMINI_AUTHED=yes`, sweep once:
-     (a) `"<SCRIPTS_DIR>/gemini-review.sh" --diff "<RUN_DIR>/fix-range-<FIX_K>.diff" --mode find --id-start <ID_START> --timeout 540 --out "<RUN_DIR>/recheck-<K>-gemini.json"`
-     (exit 4: as in Step 2.1; exit 3 or 1: stop, threads open, name both failures).
+
+     (a) Run:
+
+     ```bash
+     REVIEW_RUN_ID="<USAGE_RUN_ID>" REVIEW_GEMINI_MAX_CALLS="<REVIEW_GEMINI_MAX_CALLS>" \
+       "<SCRIPTS_DIR>/gemini-review.sh" --diff "<RUN_DIR>/fix-range-<FIX_K>.diff" --mode find --id-start "<ID_START>" --timeout 540 --out "<RUN_DIR>/recheck-<K>-gemini.json"
+     ```
+
+     Apply the Gemini [budget-denial rule](gemini-call-budget.md) first, before generic stderr or
+     exit 3 handling and before reporting the Codex refusal outcome. On that branch, leave the
+     remaining threads open and end the review before (b).
+     (exit 4: as in Step 2.1; any other exit 3 or exit 1: stop, threads open, name both failures).
      (b) In place of step 3's command, run and post (exit 2: as in step 3)
      `python3 "<SCRIPTS_DIR>/pr-audit.py" recheck --gemini-sweep --prior "<RUN_DIR>/round-<FIX_K>.json" --rechecks "<RUN_DIR>/recheck-<K>-gemini.json" --round "<K>" --head-sha "<FIX_SHA>" --out "<RUN_DIR>/round-<K>.json"`.
      Every earlier finding (Codex's and Claude's) stays open, and the `G-` findings are added

@@ -116,6 +116,10 @@ Goal: cross-model confirmation. A finding only "survives" when the *opposing* mo
 single-model findings are retained as UNCONFIRMED, never silently dropped. The opposing model, the
 adversary, is Codex, else Gemini, else a second independent Claude agent.
 
+**Read `${CLAUDE_SKILL_DIR}/references/gemini-call-budget.md` before the first Gemini invocation.**
+It applies in every lane and thread. Apply its outcome before any step's exit handling, retry,
+or fallback.
+
 Each step lives in its own reference. Read a step's reference in full at the point the table
 names, before you act on that step. After a compaction, read it again: the re-attached SKILL.md
 does not hold the steps. The legacy lane (`--lane legacy` or `--phase2-only`) reads them in

@@ -35,13 +35,17 @@ This is the only cap check. Never compare the numbers by hand. Exit 2 means a ba
 
 ## First lines when Step 2.6 or T5 ends without a sign-off
 
+Apply the Gemini [budget-denial rule](gemini-call-budget.md) before selecting any other outcome,
+including when Gemini was called because Codex refused.
+
 | How it ended | First line |
 |--------------|------------|
 | `stop cap` | `Not signed off: re-check cap reached (<RECHECK_CAP> rounds)` |
 | `stop redesign` | `Not signed off: redesign needed (<rule>)` |
 | `codex-review.sh` exit 3, `ADVERSARY_UNAVAILABLE:` | `Not signed off: Codex unavailable during the re-check (<reason>)` |
-| `codex-review.sh` exit 3, `ADVERSARY_REFUSED:` (with or without the Gemini sweep) | `Not signed off: Codex refused the re-check` |
-| `codex-review.sh` exit 1, `pr-audit.py` exit 2, a Gemini re-check exit 3 or 1 | `Not signed off: re-check stopped (<what stopped it>)` |
+| Gemini [budget-denial rule](gemini-call-budget.md), including during a sweep | `Not signed off: call budget` |
+| `codex-review.sh` exit 3, `ADVERSARY_REFUSED:` (with or without a Gemini sweep outside the budget-denial rule) | `Not signed off: Codex refused the re-check` |
+| `codex-review.sh` exit 1, `pr-audit.py` exit 2, or a Gemini re-check exit 1 or exit 3 outside the budget-denial rule | `Not signed off: re-check stopped (<what stopped it>)` |
 
 ## The unsigned reason
 
@@ -55,6 +59,6 @@ unchanged. Callers such as `/ship-issue` read it. It prints `Unsigned reason: <t
 | `cap` | `Not signed off: re-check cap reached` |
 | `claude-only` | `Not signed off: no cross-model pass` |
 | `stopped` | `Not signed off: redesign needed`, `Codex unavailable during the re-check`, `Codex refused the re-check` or `re-check stopped` |
-| `other` | any other `Not signed off:` line, such as `report only` or `re-check gave no reasons` |
+| `other` | any other `Not signed off:` line, including `call budget`, `report only` and `re-check gave no reasons` |
 
 A signed-off first line gets no reason line: `reason` prints nothing and exits 3.

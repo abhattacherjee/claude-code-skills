@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -19,6 +20,7 @@ import launch_guard  # noqa: E402
 
 SCRIPT = HERE / "gemini-review.sh"
 LAUNCHER = HERE / "gemini-launch.sh"
+PICKER = HERE / "pick-adversary.sh"
 FAKE_AWS = "AKIA" + "EXAMPLEEXAMPLE12"
 ESC_KEY = "\\u0041KIA" + "EXAMPLEEXAMPLE12"
 NOT_STRICT = [
@@ -40,9 +42,15 @@ FOUND = {"findings": [{"id": "G-001", "path": "src/a.css", "line": 2, "severity"
 
 STUB = r'''#!%(py)s
 import json, os, sys
+if sys.argv[1:] == ["--version"]:
+    print("0.46.0")
+    sys.exit(0)
 # The launcher runs gemini with a minimal environment, so the stub reads its settings from a file
 # next to it, which GeminiHarness.run() writes from h.env before each run.
 cfg = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "stub.json")))
+if cfg.get("GEMINI_STUB_STARTS"):
+    with open(cfg["GEMINI_STUB_STARTS"], "a") as fh:
+        fh.write("started\n")
 log = cfg["GEMINI_STUB_LOG"]
 calls = json.load(open(log)) if os.path.exists(log) else []
 calls.append({"argv": sys.argv[1:], "stdin": sys.stdin.read(),
@@ -265,6 +273,311 @@ class UsageLogTests(unittest.TestCase):
         self.assertEqual(line["exit_code"], 0)
 
 
+BUDGET_DENIED = "ADVERSARY_UNAVAILABLE: call budget reached\n"
+
+
+class LiveCheckOptionTests(unittest.TestCase):
+    def test_live_check_help(self):
+        result = subprocess.run(["bash", str(PICKER), "--live-check", "--help"],
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for option in ("--live-check", "--pr", "REVIEW_GEMINI_MAX_CALLS", "REVIEW_RUN_ID"):
+            self.assertIn(option, result.stdout)
+
+    def test_live_check_invalid_pr(self):
+        for args in (["--pr"], ["--pr", "0"], ["--pr", "３"], ["--pr", "--help"]):
+            with self.subTest(args=args):
+                result = subprocess.run(["bash", str(PICKER), "--live-check", *args],
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("--pr requires a positive ASCII decimal", result.stderr)
+                self.assertFalse(result.stdout)
+
+
+class LiveCheckTests(unittest.TestCase):
+    def setUp(self):
+        self.h = GeminiHarness(self, [FOUND])
+        self.starts = self.h.dir / "starts"
+        self.log = Path(self.h.env["HOME"]) / ".claude" / "review" / "gemini-usage.jsonl"
+        self.h.env.update(GEMINI_API_KEY="stub-key", GEMINI_STUB_STARTS=str(self.starts),
+                          CODEX_APP_BIN=str(self.h.dir / "no-codex-app"),
+                          CODEX_HOME=str(self.h.dir / "no-codex-home"),
+                          TMPDIR=str(self.h.dir),
+                          REVIEW_RUN_ID="probe-run", REVIEW_GEMINI_MAX_CALLS="1")
+        self.h.env["PATH"] = os.pathsep.join(
+            part for part in self.h.env["PATH"].split(os.pathsep)
+            if not (Path(part) / "codex").is_file()
+        )
+
+    def pick(self, *flags):
+        return self.h.run(*flags, cwd=self.h.dir, script=PICKER)
+
+    def review(self):
+        return self.h.run("--diff", self.h.diff, "--mode", "find", cwd=self.h.dir)
+
+    def assert_usage(self, expected):
+        starts = self.starts.read_text().splitlines() if self.starts.exists() else []
+        rows = [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+        self.assertEqual(len(rows), len(starts))
+        self.assertEqual([(row["mode"], row["pr"], row["run_id"]) for row in rows], expected)
+
+    def test_live_check_default_picker_spends_zero(self):
+        result = self.pick()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ADVERSARY='gemini'\n", result.stdout)
+        self.assert_usage([])
+        self.assertEqual(self.review().returncode, 0)
+        self.assert_usage([("find", None, "probe-run")])
+
+    def test_live_check_probe_shares_cap_with_review(self):
+        default = self.pick()
+        result = self.pick("--live-check", "--pr", "478")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, default.stdout)
+        call, = self.h.calls()
+        self.assertEqual(call["stdin"], "")
+        self.assertEqual(call["argv"][-2:], ["-p", "Reply with OK."])
+        self.assertEqual(call["cwd_entries"], [])
+        review = self.review()
+        self.assertEqual((review.returncode, review.stderr), (3, BUDGET_DENIED))
+        self.assert_usage([("probe", 478, "probe-run")])
+
+    def test_live_check_exhausted_probe_spends_zero(self):
+        self.assertEqual(self.review().returncode, 0)
+        result = self.pick("--live-check")
+        self.assertEqual((result.returncode, result.stderr), (3, BUDGET_DENIED))
+        self.assertNotIn("ADVERSARY=", result.stdout)
+        self.assert_usage([("find", None, "probe-run")])
+
+    def test_live_check_requires_explicit_budget_and_run_id(self):
+        for cap, run_id, diagnostic in (
+            (None, "probe-run", "REVIEW_GEMINI_MAX_CALLS"),
+            ("invalid", "probe-run", "REVIEW_GEMINI_MAX_CALLS"),
+            ("1", "", "REVIEW_RUN_ID"),
+        ):
+            with self.subTest(cap=cap, run_id=run_id):
+                self.h.env.pop("REVIEW_GEMINI_MAX_CALLS", None)
+                if cap is not None:
+                    self.h.env["REVIEW_GEMINI_MAX_CALLS"] = cap
+                self.h.env["REVIEW_RUN_ID"] = run_id
+                result = self.pick("--live-check")
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertIn(diagnostic, result.stderr)
+                self.assertNotIn("ADVERSARY=", result.stdout)
+                self.assert_usage([])
+
+    def test_live_check_skips_unusable_gemini_in_auto(self):
+        del self.h.env["GEMINI_API_KEY"]
+        del self.h.env["REVIEW_GEMINI_MAX_CALLS"]
+        result = self.pick("--live-check")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ADVERSARY='claude-only'\n", result.stdout)
+        self.assert_usage([])
+
+    def test_live_check_failed_local_probe_is_logged_once(self):
+        self.h.env.update(GEMINI_STUB_EXIT="3", REVIEW_GEMINI_PR="999")
+        result = self.pick("--live-check")
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("ADVERSARY_UNAVAILABLE: Gemini live check failed", result.stderr)
+        self.assertNotIn("ADVERSARY=", result.stdout)
+        self.assert_usage([("probe", None, "probe-run")])
+        row = json.loads(self.log.read_text())
+        self.assertEqual(row["exit_code"], 3)
+
+
+class BudgetOptionTests(unittest.TestCase):
+    def test_invalid_limits_are_usage_errors(self):
+        for args in (["--max-calls"], ["--max-calls", ""], ["--max-calls", "３"]):
+            with self.subTest(args=args):
+                res = subprocess.run(["bash", str(SCRIPT), *args], capture_output=True, text=True)
+                self.assertEqual(res.returncode, 2)
+                self.assertIn("--max-calls", res.stderr)
+                self.assertNotIn("unknown argument", res.stderr)
+
+
+class BudgetReviewTests(unittest.TestCase):
+    def setUp(self):
+        self.h = GeminiHarness(self, ["malformed output", FOUND])
+        self.h.env.pop("REVIEW_GEMINI_MAX_CALLS", None)
+        self.h.env.pop("REVIEW_RUN_ID", None)
+        self.log = Path(self.h.env["HOME"]) / ".claude" / "review" / "gemini-usage.jsonl"
+
+    def review(self, *flags):
+        return self.h.run("--diff", self.h.diff, "--mode", "find", *flags, cwd=self.h.dir)
+
+    def launch(self):
+        h = self.h
+        return h.run("5", h.diff, h.dir / "raw", h.dir / "stderr", h.put("marker", ""),
+                     "test-model", "review", script=LAUNCHER, cwd=h.dir)
+
+    def denied(self, result):
+        self.assertEqual((result.returncode, result.stderr), (3, BUDGET_DENIED))
+
+    def rows(self):
+        return [json.loads(row) for row in self.log.read_text().splitlines()] if self.log.exists() else []
+
+    def test_standalone_malformed_retry_uses_one_slot(self):
+        self.denied(self.review("--max-calls", "1"))
+        self.assertEqual(len(self.h.calls()), 1)
+        row, = self.rows()
+        self.assertTrue(row["run_id"])
+        self.assertEqual((row["attempt"], row["exit_code"]), (1, 0))
+
+    def test_shared_budget_and_increase_after_cli_exit_three(self):
+        self.h.env.update(REVIEW_RUN_ID="shared", REVIEW_GEMINI_MAX_CALLS="01", GEMINI_STUB_EXIT="3")
+        failed = self.review()
+        self.assertEqual(failed.returncode, 3)
+        self.assertIn("Gemini CLI returned non-zero exit", failed.stderr)
+        self.denied(self.review("--max-calls", "20"))
+        self.denied(self.launch())
+        self.h.env.update(REVIEW_GEMINI_MAX_CALLS="02")
+        del self.h.env["GEMINI_STUB_EXIT"]
+        self.assertEqual(self.launch().returncode, 0)
+        self.denied(self.launch())
+        calls = self.h.calls()
+        self.assertEqual(len(calls), 2)
+        for call in calls:
+            self.assertNotIn("REVIEW_GEMINI_MAX_CALLS", call["env"])
+            self.assertNotIn("REVIEW_RUN_ID", call["env"])
+        self.assertEqual([(r["run_id"], r["exit_code"]) for r in self.rows()], [("shared", 3), ("shared", 0)])
+
+    def test_invalid_config_cannot_be_replaced_by_standalone_flag(self):
+        self.h.env["REVIEW_GEMINI_MAX_CALLS"] = "2"
+        self.assertIn("REVIEW_RUN_ID", self.launch().stderr)
+        missing_id = self.review("--max-calls", "1")
+        self.assertNotEqual(missing_id.returncode, 0)
+        self.assertIn("REVIEW_RUN_ID", missing_id.stderr)
+        self.h.env.update(REVIEW_RUN_ID="shared", REVIEW_GEMINI_MAX_CALLS="invalid")
+        self.assertIn("REVIEW_GEMINI_MAX_CALLS", self.launch().stderr)
+        invalid_limit = self.review("--max-calls", "1")
+        self.assertNotEqual(invalid_limit.returncode, 0)
+        self.assertIn("REVIEW_GEMINI_MAX_CALLS", invalid_limit.stderr)
+        self.assertEqual(self.h.calls(), [])
+        self.assertEqual(self.rows(), [])
+
+    def test_flag_can_lower_inherited_budget_to_zero(self):
+        self.h.env.update(REVIEW_RUN_ID="shared", REVIEW_GEMINI_MAX_CALLS="4")
+        self.h.diff.write_text(DIFF.replace("src/a.css", "GEMINI.md"))
+        self.denied(self.review("--max-calls", "000"))
+        self.assertEqual(self.h.calls(), [])
+        self.assertEqual(self.rows(), [])
+
+    def test_allowed_retry_uses_same_generated_id(self):
+        result = self.review("--max-calls", "2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.h.calls()), 2)
+        first, second = self.rows()
+        self.assertTrue(first["run_id"])
+        self.assertEqual(first["run_id"], second["run_id"])
+        self.assertEqual([first["attempt"], second["attempt"]], [1, 2])
+
+    def test_concurrent_launchers_log_only_the_winner(self):
+        h = self.h
+        starts = h.dir / "starts"
+        h.env.update(REVIEW_RUN_ID="shared", REVIEW_GEMINI_MAX_CALLS="1",
+                     GEMINI_STUB_STARTS=str(starts), GEMINI_STUB_SLEEP="0.3")
+        h.write_stub_config()
+
+        def launch(index):
+            args = ["bash", str(LAUNCHER), "5", h.diff, h.dir / f"{index}.out",
+                    h.dir / f"{index}.err", h.put(f"{index}.marker", ""), "test-model", "review"]
+            return subprocess.run(args, env=h.env, cwd=h.dir, capture_output=True, text=True, timeout=15)
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            results = list(pool.map(launch, range(3)))
+        self.assertCountEqual([(r.returncode, r.stderr) for r in results], [(0, "")] + [(3, BUDGET_DENIED)] * 2)
+        self.assertEqual(starts.read_text().splitlines(), ["started"])
+        row, = self.rows()
+        self.assertEqual((row["run_id"], row["exit_code"]), ("shared", 0))
+
+    def test_timeout_is_logged_and_spends_the_slot(self):
+        self.h.env.update(REVIEW_RUN_ID="shared", REVIEW_GEMINI_MAX_CALLS="1", GEMINI_STUB_SLEEP="30")
+        result = self.review("--timeout", "1")
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("timed out", result.stderr)
+        self.denied(self.launch())
+        self.assertEqual(len(self.h.calls()), 1)
+        row, = self.rows()
+        self.assertEqual((row["attempt"], row["exit_code"]), (1, 124))
+
+
+class BudgetRunnerTests(unittest.TestCase):
+    """Exercise the launcher's budgeted runner with an independently counted stub."""
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.home = Path(self.temp.name)
+        self.starts = self.home / "starts"
+        self.starts.touch()
+        self.env = dict(os.environ, HOME=str(self.home), REVIEW_RUN_ID="shared/with/slashes",
+                        REVIEW_GEMINI_MAX_CALLS="1")
+        self.stub = [sys.executable, "-c", "import sys; open(sys.argv[1], 'a').write('started\\n')",
+                     str(self.starts)]
+
+    def invoke(self, cmd=None, label="call", timeout="5"):
+        return subprocess.run([sys.executable, "-I", "-B", str(HERE / "gemini_budget.py"), timeout,
+                               os.devnull, str(self.home / (label + ".out")), str(self.home / (label + ".err")),
+                               str(self.home / (label + ".timeout")), *(self.stub if cmd is None else cmd)],
+                              capture_output=True, text=True, env=self.env, timeout=15)
+
+    def test_parallel_last_slot(self):
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda i: self.invoke(label=str(i)), range(4)))
+        self.assertCountEqual([(r.returncode, r.stderr) for r in results], [(0, "")] + [(3, BUDGET_DENIED)] * 3)
+        self.assertEqual(self.starts.read_text().splitlines(), ["started"])
+
+    def test_only_proven_spawn_failure_refunds(self):
+        self.assertEqual(self.invoke([str(self.home / "missing")]).returncode, 127)
+        self.assertEqual(self.invoke().returncode, 0)
+        self.assertEqual(self.invoke().stderr, BUDGET_DENIED)
+        self.assertEqual(self.starts.read_text().splitlines(), ["started"])
+
+    def test_invalid_budget_config_and_zero(self):
+        for limit in ("", "١", "+1", " 2", "-1", "1.0", "1\n"):
+            with self.subTest(limit=limit):
+                self.env["REVIEW_GEMINI_MAX_CALLS"] = limit
+                res = self.invoke()
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("REVIEW_GEMINI_MAX_CALLS", res.stderr)
+        self.env["REVIEW_GEMINI_MAX_CALLS"] = "000"
+        self.assertEqual(self.invoke().stderr, BUDGET_DENIED)
+        del self.env["REVIEW_RUN_ID"]
+        self.assertIn("REVIEW_RUN_ID", self.invoke().stderr)
+        self.assertEqual(self.starts.read_text(), "")
+
+    def test_damaged_state_prevents_another_start(self):
+        self.env["REVIEW_GEMINI_MAX_CALLS"] = "2"
+        self.assertEqual(self.invoke().returncode, 0)
+        state, = (self.home / ".claude" / "review").glob("*.count")
+        self.assertEqual(state.stat().st_mode & 0o777, 0o600)
+        state.write_text("damaged")
+        self.assertEqual(self.invoke().returncode, 1)
+        self.assertEqual(self.starts.read_text().splitlines(), ["started"])
+
+    def test_budget_directory_must_be_writable_state(self):
+        claude = self.home / ".claude"
+        claude.mkdir()
+        (claude / "review").write_text("occupied")
+        self.assertEqual(self.invoke().returncode, 1)
+        self.assertEqual(self.starts.read_text(), "")
+
+    def test_unknown_startup_keeps_reservation(self):
+        # No Popen outcome when the bounded runner cannot open its streams.
+        self.assertNotEqual(self.invoke(label="missing/stream").returncode, 0)
+        self.assertEqual(self.invoke().stderr, BUDGET_DENIED)
+        self.assertEqual(self.starts.read_text(), "")
+
+    def test_cli_exit_127_and_timeout_still_spend_their_slots(self):
+        self.env["REVIEW_GEMINI_MAX_CALLS"] = "2"
+        start = self.stub[2]
+        self.stub[2] = start + "; sys.exit(127)"
+        self.assertEqual(self.invoke().returncode, 127)
+        self.stub[2] = start + "; import time; time.sleep(30)"
+        self.assertEqual(self.invoke(timeout="1").returncode, 124)
+        self.assertEqual(self.invoke().stderr, BUDGET_DENIED)
+        self.assertEqual(self.starts.read_text().splitlines(), ["started", "started"])
+
+
 def nonce_of(stdin, name):
     m = re.search(r"<%s-([0-9a-f]{8})>" % name, stdin)
     return m.group(1) if m else None
@@ -408,8 +721,8 @@ class ArgvAndStdinTests(unittest.TestCase):
         self.assertEqual(json.loads(res.stdout), {"verdicts": []})
 
 
-COPIED_HELPERS = ("secret_scan.py", "audit_record.py", "run_bounded.py", "gemini-review-policy.toml",
-                  "gemini-review-settings.json")
+COPIED_HELPERS = ("secret_scan.py", "audit_record.py", "run_bounded.py", "gemini_budget.py",
+                  "gemini_usage.py", "gemini-review-policy.toml", "gemini-review-settings.json")
 
 
 def patched_copy(test, h, edits, launcher_edits=()):
@@ -813,7 +1126,7 @@ def copy_with_runner(test, h, runner_source):
     replaced by runner_source, or left out when it is None."""
     d = h.dir / "copy"
     d.mkdir()
-    for name in ("secret_scan.py", "audit_record.py", "gemini-review.sh", "gemini-launch.sh",
+    for name in ("secret_scan.py", "audit_record.py", "gemini-review.sh", "gemini-launch.sh", "gemini_budget.py",
                  "gemini-review-policy.toml", "gemini-review-settings.json"):
         shutil.copy(str(HERE / name), str(d / name))
     if runner_source is not None:
@@ -1027,7 +1340,7 @@ class LauncherTests(unittest.TestCase):
     def launch_copy(self, h):
         d = h.dir / "lcopy"
         d.mkdir()
-        for name in ("gemini-launch.sh", "run_bounded.py", "gemini-review-policy.toml",
+        for name in ("gemini-launch.sh", "run_bounded.py", "gemini_budget.py", "gemini-review-policy.toml",
                      "gemini-review-settings.json"):
             shutil.copy(str(HERE / name), str(d / name))
         return d

@@ -685,6 +685,7 @@ class DeepReviewDocTests(unittest.TestCase):
             lines.update(re.findall(r"`(Not signed off: [^`]*)`", norm(text)))
         self.assertGreaterEqual(len(lines), 7, sorted(lines))
         expected_tokens = {
+            "call budget": "other",
             "re-check cap reached": "cap",
             "no cross-model pass": "claude-only",
             "redesign needed": "stopped",
@@ -825,11 +826,187 @@ class DeepReviewDocTests(unittest.TestCase):
 # policy and settings, uses a minimal env and bounds the call with run_bounded.py (#53, #363).
 FALLBACK_LINE = (
     'set -e; RC=0; MARK="$(mktemp /tmp/deep-gemini-timeout.XXXXXX)"; trap \'rm -f "$MARK"\' EXIT; '
-    'REVIEW_RUN_ID="<USAGE_RUN_ID>" REVIEW_GEMINI_PR="<PR>" '
+    'REVIEW_RUN_ID="<USAGE_RUN_ID>" REVIEW_GEMINI_MAX_CALLS="<REVIEW_GEMINI_MAX_CALLS>" '
+    'REVIEW_GEMINI_PR="<PR>" '
     '"<SCRIPTS_DIR>/gemini-launch.sh" 540 "<RUN_DIR>/r2-gemini-prompt.txt" "<RUN_DIR>/r2-gemini-raw.json" '
     '"<RUN_DIR>/r2-gemini-stderr.txt" "$MARK" gemini-2.5-pro '
     '"Follow the instructions block at the start of this input." || RC=$?; '
     'echo "exit=$RC marker=$(cat "$MARK")"; exit "$RC"')
+
+
+class GeminiCallBudgetDocTests(unittest.TestCase):
+    def test_deep_gemini_examples_prefix_both_budget_variables(self):
+        prefix = ('REVIEW_RUN_ID="<USAGE_RUN_ID>" '
+                  'REVIEW_GEMINI_MAX_CALLS="<REVIEW_GEMINI_MAX_CALLS>" '
+                  '"<SCRIPTS_DIR>/gemini-review.sh" ')
+        expected_examples = {
+            DEEP_STEPS[1]: 1,
+            DEEP_STEPS[2]: 1,
+            DEEP_STEPS[6]: 1,
+            "tiered-lane.md": 2,
+        }
+        for path in sorted((DEEP / "references").rglob("*.md")):
+            code = fenced_code(path.read_text(encoding="utf-8"))
+            examples = [norm(line).strip() for line in code.replace("\\\n", " ").splitlines()
+                        if "gemini-review.sh" in line]
+            with self.subTest(reference=path.relative_to(DEEP)):
+                self.assertGreaterEqual(len(examples), expected_examples.get(path.name, 0))
+                for example in examples:
+                    self.assertTrue(example.startswith(prefix), example)
+                    self.assertEqual(example.count("gemini-review.sh"), 1, example)
+
+    def test_adversarial_gemini_examples_prefix_both_budget_variables(self):
+        skill = SKILL.read_text(encoding="utf-8")
+        code = fenced_code(skill).replace("\\\n", " ")
+        commands = [norm(line).strip() for line in code.splitlines()
+                    if "gemini-review.sh" in line and "→" not in line]
+        self.assertEqual(len(commands), 3, commands)
+        env_prefix = ('REVIEW_RUN_ID="<USAGE_RUN_ID>" '
+                      'REVIEW_GEMINI_MAX_CALLS="<REVIEW_GEMINI_MAX_CALLS>" ')
+        invocation_prefix = env_prefix + '"${CLAUDE_SKILL_DIR}/scripts/gemini-review.sh" '
+        modes = []
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertTrue(command.startswith(invocation_prefix), command)
+                self.assertEqual(command.count("gemini-review.sh"), 1, command)
+                mode = re.search(r" --mode (find|judge)\b", command)
+                self.assertIsNotNone(mode, command)
+                modes.append((mode.group(1), "--strict" in command.split()))
+        self.assertCountEqual(modes, [("find", False), ("judge", False), ("judge", True)])
+        self.assertCountEqual(
+            [norm(command).strip() for command in review_commands(skill)
+             if "gemini-review.sh" in command],
+            [command.removeprefix(env_prefix) for command in commands],
+        )
+
+    def test_deep_budget_denial_precedes_generic_failure_paths(self):
+        rule = "[budget-denial rule](gemini-call-budget.md)"
+        denial = f"| Gemini {rule}, including during a sweep | `Not signed off: call budget` |"
+        cases = (
+            ("tiered-lane.md", "T1 finder",
+             "For Gemini in either the light or full path",
+             "before Step 2.1's generic exit 3 handling", rule),
+            ("tiered-lane.md", "T2 judge",
+             "The adversary judges every Claude finding",
+             "before Step 2.2's generic exit 3 or missing-verdict handling", rule),
+            ("tiered-lane.md", "T5 re-check setup",
+             "With Gemini, T6 gives the command.",
+             "before any re-check failure or loop decision", rule),
+            ("tiered-lane.md", "T6 Gemini result",
+             '--out "<RUN_DIR>/recheck-<K>.json"',
+             "On any other exit 3 or on exit 1", rule),
+            ("tiered-lane.md", "T6 Codex-refusal sweep",
+             "Step 2.6's own `ADVERSARY_REFUSED:` sweep",
+             "refusal outcome.", rule),
+            ("untrusted-input.md", "before direct fallback",
+             "When Step 2.2 permits a direct fallback",
+             "considering this fallback.", rule),
+            ("untrusted-input.md", "after launch",
+             'echo "exit=$RC marker=$(cat "$MARK")"; exit "$RC"',
+             "Exit 124 with a marker", rule),
+            (DEEP_STEPS[1], "finder exit",
+             'It emits `{"findings":[...]}`',
+             "**For any other exit 3**", rule),
+            (DEEP_STEPS[2], "judge exit",
+             "Both scripts write the verdict under the key `adversary_verdict`",
+             "**For any other exit 3**", rule),
+            (DEEP_STEPS[2], "direct call result",
+             "run it through `gemini-launch.sh` exactly as that file shows",
+             "failed call.", rule),
+            (DEEP_STEPS[6], "Codex-refusal sweep result",
+             '--out "<RUN_DIR>/recheck-<K>-gemini.json"',
+             "any other exit 3 or exit 1", rule),
+            ("recheck-cap.md", "outcome precedence",
+             "## First lines when Step 2.6 or T5 ends without a sign-off",
+             "before selecting any other outcome", rule),
+            ("recheck-cap.md", "first-line table row",
+             "| How it ended | First line |",
+             "`Not signed off: re-check stopped ", denial),
+        )
+        for name, branch, start, end, expected in cases:
+            with self.subTest(reference=name, branch=branch):
+                _, start_found, rest = norm(read_deep_ref(name)).partition(start)
+                self.assertTrue(start_found, f"Missing branch start: {start!r}")
+                before_end, end_found, _ = rest.partition(end)
+                self.assertTrue(end_found, f"Missing branch end: {end!r}")
+                self.assertIn(expected, before_end)
+
+    def test_expected_calls_are_disclosed_separately_from_extras(self):
+        text = norm(read_deep_ref("gemini-call-budget.md"))
+        for rule in (
+            "Standalone adversarial, deep legacy, and deep tiered full each expect two calls, "
+            "one for find and one for judge",
+            "A tiered sign-off adds one call for the first re-check",
+            "Deep tiered light expects one find and one re-check if signing off. It skips the Gemini judge",
+            "A Codex refusal sweep costs one Gemini find call",
+            "Explain extra spend separately. Count one call for each strict judge, further judge "
+            "or re-check, or alternate direct launcher fallback",
+        ):
+            self.assertIn(rule, text)
+
+    def test_both_skills_read_the_shared_contract_and_apply_its_outcome(self):
+        for skill, path in (
+            (DEEP / "SKILL.md", "${CLAUDE_SKILL_DIR}/references/gemini-call-budget.md"),
+            (SKILL, "${CLAUDE_PLUGIN_ROOT}/skills/deep/references/gemini-call-budget.md"),
+        ):
+            with self.subTest(skill=skill.parent.name):
+                text = norm(skill.read_text(encoding="utf-8"))
+                self.assertIn(f"Read `{path}` before the first Gemini invocation", text)
+                self.assertIn("Apply its outcome before any step's exit handling, retry, or fallback", text)
+
+    def test_shared_contract_requires_one_approved_budget_across_gemini_paths(self):
+        text = norm(read_deep_ref("gemini-call-budget.md"))
+        for rule in (
+            "Before the first Gemini invocation",
+            "explicit consent to use Gemini and approval of a total call cap",
+            "when Gemini is forced",
+            "auto switch",
+            "caller's existing `REVIEW_RUN_ID`",
+            "ship start event ID",
+            "deep's `RUN_ID`",
+            "unique `RUN_DIR` for standalone adversarial review",
+            "zero permits no calls",
+            'REVIEW_RUN_ID="<USAGE_RUN_ID>" REVIEW_GEMINI_MAX_CALLS="<REVIEW_GEMINI_MAX_CALLS>"',
+            "find, judge, strict judge, all re-checks, direct launcher fallback, probes, and any auto switch",
+            "The wrapper's parse retry inherits both values",
+            "one additional call for a parse retry inside the wrapper",
+            "liveness probe costs one call",
+            "applies within the re-check round cap",
+            "Ask before higher spend",
+            "After an explicit increase to the total cap, replace only the cap, using the original "
+            "run ID and retaining all previous consumption",
+        ):
+            self.assertIn(rule, text)
+
+    def test_budget_denial_requires_exact_trusted_marker_and_stops_all_lanes(self):
+        text = norm(read_deep_ref("gemini-call-budget.md"))
+        for rule in (
+            "Budget denial takes precedence over every step's exit handling",
+            "requires both exit 3 and the exact line `ADVERSARY_UNAVAILABLE: call budget reached` "
+            "on trusted stderr",
+            "match the entire stderr after removing trailing newlines",
+            "Exit 3 alone follows the step's ordinary exit handling",
+            "halt the entire review across all lanes and threads before any retry or fallback, "
+            "including Claude-only degradation",
+            "Leave unresolved threads open",
+            "first report line to `Not signed off: call budget`",
+            "resume only after the user explicitly approves an increase under the same run ID",
+        ):
+            self.assertIn(rule, text)
+
+    def test_default_selection_is_local_and_opt_in_probe_is_counted(self):
+        text = norm(read_deep_ref("gemini-call-budget.md"))
+        self.assertIn("Default adversary selection is local and uses no Gemini call", text)
+        self.assertIn("Leave the liveness probe off by default", text)
+        self.assertIn("`<SCRIPTS_DIR>/pick-adversary.sh --live-check` with the same environment "
+                      "and add `--pr <PR>` in PR mode", text)
+        for doc in (read_deep_step(0), SKILL.read_text(encoding="utf-8")):
+            defaults = [line for line in fenced_code(doc).splitlines()
+                        if "pick-adversary.sh" in line]
+            self.assertEqual(len(defaults), 1)
+            self.assertTrue(defaults[0].endswith('/pick-adversary.sh"'), defaults)
+
+
 PERL_ALARM = "perl -e 'alarm 540; exec @ARGV' "
 REVIEW_SCRIPT_CALL = re.compile(
     r'"(?:\$\{CLAUDE_(?:SKILL_DIR|PLUGIN_ROOT)\}[^"]*|<SCRIPTS_DIR>)/(?:codex|gemini)-review\.sh"'
@@ -946,7 +1123,7 @@ class RefusalFallbackDocTests(unittest.TestCase):
 
     def test_both_id_starts_use_one_placeholder(self):
         # comments S10.
-        ids = re.findall(r"--id-start (<[^>]*>)", self.step)
+        ids = re.findall(r'--id-start "?([^"\s]+)', self.step)
         self.assertEqual(ids, ["<ID_START>", "<ID_START>"])
         self.assertIn("`ID_START`", self.step)
         self.assertNotIn("highest X number", self.step)
@@ -1021,13 +1198,13 @@ class TimeoutFlagDocTests(unittest.TestCase):
     reach for `timeout`, which macOS does not have (exit 127 before the review)."""
 
     # Exact counts (tests I5): a command that drops out of the extractor's view fails.
-    DOCS = (("adversarial", SKILL, 4), ("deep", DEEP / "SKILL.md", 0))
+    DOCS = (("adversarial", SKILL, 7), ("deep", DEEP / "SKILL.md", 0))
     REF_COUNTS = {
-        "step-2-1-r1-discovery.md": 1,
-        "step-2-2-r2-cross-examination.md": 1,
+        "step-2-1-r1-discovery.md": 2,
+        "step-2-2-r2-cross-examination.md": 2,
         "step-2-3-r3-counter.md": 1,
         "step-2-6-recheck.md": 2,
-        "tiered-lane.md": 2,
+        "tiered-lane.md": 3,
     }
     REFS = sorted(list((DEEP / "references").glob("*.md")) + list((SKILL.parent / "references").glob("*.md")))
 
@@ -1177,7 +1354,7 @@ class UntrustedInputDocTests(unittest.TestCase):
                 self.assertEqual([(h[0], h[3]) for h in hits], [("skills/deep/SKILL.md", "gemini")])
 
     def test_the_direct_gemini_fallback_is_the_pinned_launcher_line(self):
-        step = section(self.ref, "3. Run this single Bash command", "The launcher passes")
+        step = section(self.ref, "3. Run this single Bash command", "On exit 3 with")
         lines = fenced_code(step).strip().splitlines()
         self.assertEqual(lines, [FALLBACK_LINE])
 
