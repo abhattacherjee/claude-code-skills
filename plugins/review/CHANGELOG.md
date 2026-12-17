@@ -8,6 +8,10 @@ All notable changes to the **review** plugin are documented here.
 
 - Gemini reviews write one private usage record per CLI call. Review runs pass caller metadata so the records can be matched to a PR or ship run (#471).
 
+### Changed
+
+- Review dispatches forbid changes to running inference daemons, services, containers, APIs and databases. Agents propose state-changing probes in their results file for the orchestrator to approve (#231).
+
 ## [1.14.0] - 2026-12-10
 
 ### Added

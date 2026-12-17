@@ -32,6 +32,13 @@ first line PARTIAL in Markdown). Never mark partial work CONVERGED or
 complete. Your reply can be one word. Budget about 15 tool calls (an implementer: write the file after each
 numbered fix). A partial file that lands beats a full analysis that does not.
 
+READ-ONLY REVIEW. Keep running services unchanged. Do not load, pull,
+create, delete or unload models on any running inference daemon. Do not
+start, stop or restart services, or make launchctl or container changes.
+Do not write to running services' APIs or databases. If a live probe
+needs a state change, propose it in <RESULTS_FILE> for the orchestrator
+to approve. Never run the proposed probe yourself.
+
 LONG RUNS (agents with a shell, such as implementers). Run long harnesses
 (mutation runs, fuzzers, full suites) in the foreground, keeping each Bash
 call under the 10-minute cap: chain calls, or split the harness into chunks,
