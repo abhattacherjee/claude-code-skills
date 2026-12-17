@@ -2,7 +2,7 @@
 # gemini-review.sh — Gemini adversarial review (find mode or judge mode)
 # Usage: gemini-review.sh --diff <file> [--findings <r1.json>] [--mode find|judge]
 #                         [--model <m>] [--out <file>] [--strict]
-#                         [--timeout <secs>] [--id-start <n>] [--allow-secret-match]
+#                         [--timeout <secs>] [--max-calls <n>] [--id-start <n>] [--allow-secret-match]
 #                         [--prior <round.json>] [--help]
 #        gemini-review.sh --check-lockdown
 # Exit codes: 0=ok, 1=error, 2=usage, 3=adversary-unavailable, 4=secret-suspected
@@ -57,7 +57,7 @@ usage() {
   cat <<EOF
 Usage: $SCRIPT_NAME --diff <file> [--findings <r1.json>] [--mode find|judge]
                     [--model <m>] [--out <file>] [--strict]
-                    [--timeout <secs>] [--id-start <n>] [--allow-secret-match]
+                    [--timeout <secs>] [--max-calls <n>] [--id-start <n>] [--allow-secret-match]
                     [--prior <round.json>] [--help]
        $SCRIPT_NAME --check-lockdown
 
@@ -95,6 +95,9 @@ Options:
                       it is killed with its whole process group and the script
                       exits 3; a timed-out call is not retried. Do not wrap
                       this script in \`timeout\`: macOS has none.
+  --max-calls <n>     Cap Gemini CLI starts, including parse retries. An inherited
+                      REVIEW_GEMINI_MAX_CALLS and REVIEW_RUN_ID share the budget
+                      across commands. A standalone flag creates a run ID if needed.
   --id-start <n>      find mode only: number the findings G-<n>, G-<n+1>, ...
                       (a whole number, 1 or more; default 1). Use it so new
                       findings never reuse an id already used in the run.
@@ -204,6 +207,14 @@ while [[ $# -gt 0 ]]; do
       OUT_FILE="$2"; shift 2 ;;
     --strict)
       FORCE_STRICT=true; shift ;;
+    --max-calls)
+      [[ $# -ge 2 ]] || { echo "Error: --max-calls requires an argument" >&2; exit 2; }
+      effective_limit="$(python3 -I "$SCRIPT_DIR/gemini_budget.py" --effective-limit "$2")" || exit 2
+      if [[ -z "${REVIEW_RUN_ID:-}" ]]; then
+        REVIEW_RUN_ID="$(python3 -I -c 'import uuid; print(uuid.uuid4())')" || exit 1
+      fi
+      export REVIEW_RUN_ID REVIEW_GEMINI_MAX_CALLS="$effective_limit"
+      shift 2 ;;
     --timeout)
       [[ $# -lt 2 ]] && { echo "Error: --timeout requires an argument" >&2; exit 2; }
       TIMEOUT="$(positive_int "$2")"
@@ -284,10 +295,19 @@ fi
 
 # A diff that changes Gemini config is reviewed as text only: Gemini starts outside
 # the checkout, so it never loads those files. Say so; never refuse.
+review_notes=""
+review_note() {
+  if [[ -n "${REVIEW_GEMINI_MAX_CALLS+x}" ]]; then
+    # A denied retry must be able to return just the exhaustion diagnostic.
+    review_notes+="$1"$'\n'
+  else
+    printf '%s\n' "$1" >&2
+  fi
+}
 gemini_config_paths=()
 changed_list=""
 if ! changed_list="$(python3 "$SCRIPT_DIR/secret_scan.py" --list-files "$DIFF_FILE")"; then
-  echo "gemini-review: warning: could not list the files this diff changes; the Gemini config note is skipped." >&2
+  review_note "gemini-review: warning: could not list the files this diff changes; the Gemini config note is skipped."
   changed_list=""
 fi
 while IFS= read -r changed_path; do
@@ -300,7 +320,7 @@ if (( ${#gemini_config_paths[@]} > 0 )); then
   for changed_path in "${gemini_config_paths[@]:0:5}"; do
     shown="${shown:+$shown, }$changed_path"
   done
-  echo "gemini-review: note: this diff changes Gemini config ($shown); Gemini runs outside the checkout, so it does not load them." | diagnostic
+  review_note "$(echo "gemini-review: note: this diff changes Gemini config ($shown); Gemini runs outside the checkout, so it does not load them." | diagnostic 2>&1)"
 fi
 
 if [[ "$MODE" == "judge" ]]; then
@@ -364,7 +384,7 @@ case "$SCAN_RC" in
   0) ;;
   4)
     if [[ "$ALLOW_SECRET_MATCH" == "true" ]]; then
-      echo "gemini-review: --allow-secret-match: sending suspected secret(s) the user confirmed" >&2
+      review_note "gemini-review: --allow-secret-match: sending suspected secret(s) the user confirmed"
     else
       echo "SECRET_SUSPECTED: possible secret(s) in the review input; nothing was sent to Gemini. Ask the user; rerun with --allow-secret-match only if they confirm." >&2
       printf '%s\n' "$SCAN_OUT" | diagnostic
@@ -799,6 +819,10 @@ call_gemini() {
   # The launcher's own messages (lockdown refused, directory inside the checkout) go
   # to LAUNCH_ERR_FILE; gemini's stderr goes to GEMINI_STDERR_FILE. Any launcher
   # message with exit 1 is a refusal, not "Gemini is down".
+  if [[ "$gemini_rc" -eq 3 && "$(<"$LAUNCH_ERR_FILE")" == "ADVERSARY_UNAVAILABLE: call budget reached" ]]; then
+    cat "$LAUNCH_ERR_FILE" >&2
+    exit 3
+  fi
   if [[ -s "$LAUNCH_ERR_FILE" ]]; then
     diagnostic <"$LAUNCH_ERR_FILE"
     [[ "$gemini_rc" -ne 1 ]] || exit 1
@@ -835,7 +859,9 @@ call_gemini() {
 # First attempt: use FORCE_STRICT if --strict was passed, otherwise non-strict
 if ! call_gemini "$FORCE_STRICT" 1; then
   # Retry with strict prompt (always true on retry)
-  echo "Warning: Failed to parse Gemini output, retrying with stricter prompt..." >&2
+  if [[ -z "${REVIEW_GEMINI_MAX_CALLS+x}" ]]; then
+    echo "Warning: Failed to parse Gemini output, retrying with stricter prompt..." >&2
+  fi
   if ! call_gemini "true" 2; then
     echo "ADVERSARY_UNAVAILABLE: Could not extract valid JSON from Gemini output after retry" >&2
     exit 3
@@ -844,6 +870,7 @@ fi
 
 # Validate the extracted JSON. Judge mode drops verdicts with no id; find mode
 # numbers every finding.
+printf '%s' "$review_notes" >&2
 if [[ "$MODE" == "judge" ]]; then
   if ! python3 -c "
 import json, sys
