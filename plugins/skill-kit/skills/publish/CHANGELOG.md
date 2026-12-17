@@ -2,6 +2,12 @@
 
 All notable changes to the **publish** skill (was `skill-publishing`) are documented here.
 
+## [1.4.5] - 2026-12-17
+
+### Added
+
+- `validate-plugin.sh` reports the skill file, line and identifier for references to plugins outside the nearest marketplace (#64).
+
 ## [1.4.4] - 2026-12-10
 
 ### Fixed

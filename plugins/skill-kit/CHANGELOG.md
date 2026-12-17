@@ -2,6 +2,12 @@
 
 All notable changes to the **skill-kit** plugin are documented here.
 
+## [1.4.5] - 2026-12-17
+
+### Added
+
+- `publish` 1.4.5: The bundled validator warns when a skill references a plugin outside the marketplace (#64).
+
 ## [1.4.4] - 2026-12-10
 
 ### Fixed
