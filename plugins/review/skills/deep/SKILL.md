@@ -132,7 +132,7 @@ selects it, and when the first use is a fallback or an explicit liveness probe.
   call for a parse retry inside the wrapper. Each optional liveness probe costs one call.
 
 Use the stable `USAGE_RUN_ID` and approved `REVIEW_GEMINI_MAX_CALLS` from
-[`audit-trail.md` setup](references/audit-trail.md#setup-phase-0) on every Gemini command,
+[${CLAUDE_SKILL_DIR}/references/audit-trail.md](references/audit-trail.md#setup-phase-0) on every Gemini command,
 including find, judge, strict judge, all re-checks, the alternate direct launcher fallback,
 and any auto switch. The wrapper's parse retry inherits the same run ID and cap. For an
 explicit liveness probe, use `${CLAUDE_PLUGIN_ROOT}/skills/adversarial/scripts/pick-adversary.sh --live-check` with the same environment and
