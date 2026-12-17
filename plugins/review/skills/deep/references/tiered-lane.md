@@ -60,15 +60,21 @@ In one message, launch the reviewers below. Each reviews the diff independently:
 - A test-quality pass, when the change adds or edits a test, or adds a check, guard or
   validation: a second `review:bug-hunter`, dispatched with `model: "sonnet"`, given the test
   brief below in place of its usual focus.
-- The adversary finder:
+- The adversary finder. With Codex, run:
 
 ```bash
-"<SCRIPTS_DIR>/codex-review.sh" --mode find --diff <DIFF> --timeout 540 --out "<RUN_DIR>/r1-<ADVERSARY>.json"
+"<SCRIPTS_DIR>/codex-review.sh" --mode find --diff "<DIFF>" --timeout 540 --out "<RUN_DIR>/r1-<ADVERSARY>.json"
 ```
 
-With Gemini, use `gemini-review.sh` in its place. Handle exit 3 and exit 4 as Step 2.1 says,
-including the forced-adversary stop. If Codex was picked automatically and is unavailable, T6
-applies.
+With Gemini, run:
+
+```bash
+REVIEW_RUN_ID="<USAGE_RUN_ID>" REVIEW_GEMINI_MAX_CALLS="<REVIEW_GEMINI_MAX_CALLS>" \
+  "<SCRIPTS_DIR>/gemini-review.sh" --mode find --diff "<DIFF>" --timeout 540 --out "<RUN_DIR>/r1-<ADVERSARY>.json"
+```
+
+Handle exit 3 and exit 4 as Step 2.1 says, including the call-budget and forced-adversary stops.
+If Codex was picked automatically and is unavailable, T6 applies.
 
 Every Claude dispatch uses the delivery contract in `./references/dispatch-contract.md`, with its
 tool-call budget (results files `<RUN_DIR>/r1-bug-hunter.json`, `<RUN_DIR>/r1-convention.json`
@@ -219,7 +225,8 @@ Each fallback names a step whose reference you should read again if it is no lon
   Then run:
 
 ```bash
-"<SCRIPTS_DIR>/gemini-review.sh" --mode find --prior "<RUN_DIR>/prior-<FIX_K>.json" --id-start <ID_START> --diff "<RUN_DIR>/fix-range-<FIX_K>.diff" --timeout 540 --out "<RUN_DIR>/recheck-<K>.json"
+REVIEW_RUN_ID="<USAGE_RUN_ID>" REVIEW_GEMINI_MAX_CALLS="<REVIEW_GEMINI_MAX_CALLS>" \
+  "<SCRIPTS_DIR>/gemini-review.sh" --mode find --prior "<RUN_DIR>/prior-<FIX_K>.json" --id-start "<ID_START>" --diff "<RUN_DIR>/fix-range-<FIX_K>.diff" --timeout 540 --out "<RUN_DIR>/recheck-<K>.json"
 ```
 
   Exit 4 (`SECRET_SUSPECTED`): as in Step 2.1. Exit 3 or 1: stop, leave the threads open and name the

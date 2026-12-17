@@ -276,21 +276,22 @@ class UsageLogTests(unittest.TestCase):
 BUDGET_DENIED = "ADVERSARY_UNAVAILABLE: call budget reached\n"
 
 
-def test_live_check_help():
-    result = subprocess.run(["bash", str(PICKER), "--live-check", "--help"],
-                            capture_output=True, text=True, timeout=10)
-    assert result.returncode == 0, result.stderr
-    for option in ("--live-check", "--pr", "REVIEW_GEMINI_MAX_CALLS", "REVIEW_RUN_ID"):
-        assert option in result.stdout
-
-
-def test_live_check_invalid_pr():
-    for args in (["--pr"], ["--pr", "0"], ["--pr", "３"], ["--pr", "--help"]):
-        result = subprocess.run(["bash", str(PICKER), "--live-check", *args],
+class LiveCheckOptionTests(unittest.TestCase):
+    def test_live_check_help(self):
+        result = subprocess.run(["bash", str(PICKER), "--live-check", "--help"],
                                 capture_output=True, text=True, timeout=10)
-        assert result.returncode == 2
-        assert "--pr requires a positive ASCII decimal" in result.stderr
-        assert not result.stdout
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for option in ("--live-check", "--pr", "REVIEW_GEMINI_MAX_CALLS", "REVIEW_RUN_ID"):
+            self.assertIn(option, result.stdout)
+
+    def test_live_check_invalid_pr(self):
+        for args in (["--pr"], ["--pr", "0"], ["--pr", "３"], ["--pr", "--help"]):
+            with self.subTest(args=args):
+                result = subprocess.run(["bash", str(PICKER), "--live-check", *args],
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("--pr requires a positive ASCII decimal", result.stderr)
+                self.assertFalse(result.stdout)
 
 
 class LiveCheckTests(unittest.TestCase):

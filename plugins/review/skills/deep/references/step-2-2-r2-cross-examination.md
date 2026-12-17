@@ -17,8 +17,19 @@ In one message:
 
   Start the dispatch with the contract block (`./references/dispatch-contract.md`), this file as
   its results file. Silent past the chase cap: follow the R2 line there.
-- The adversary judges every Claude finding:
-  `"<SCRIPTS_DIR>/codex-review.sh" --diff <DIFF> --findings <claude-r1.json> --mode judge --timeout 540 --out "<RUN_DIR>/r2-<ADVERSARY>-verdicts.json"` (`gemini-review.sh` with Gemini).
+- The adversary judges every Claude finding. With Codex, run:
+
+  ```bash
+  "<SCRIPTS_DIR>/codex-review.sh" --diff "<DIFF>" --findings "<RUN_DIR>/r1-claude.json" --mode judge --timeout 540 --out "<RUN_DIR>/r2-<ADVERSARY>-verdicts.json"
+  ```
+
+  With Gemini, run:
+
+  ```bash
+  REVIEW_RUN_ID="<USAGE_RUN_ID>" REVIEW_GEMINI_MAX_CALLS="<REVIEW_GEMINI_MAX_CALLS>" \
+    "<SCRIPTS_DIR>/gemini-review.sh" --diff "<DIFF>" --findings "<RUN_DIR>/r1-claude.json" --mode judge --timeout 540 --out "<RUN_DIR>/r2-<ADVERSARY>-verdicts.json"
+  ```
+
   Both scripts write the verdict under the key `adversary_verdict`, whichever model gave it.
   - **If exit code is 3** (`ADVERSARY_UNAVAILABLE`) **and `ADVERSARY_FLAG` is set** (the user
     forced this adversary): show the `ADVERSARY_UNAVAILABLE:` or `ADVERSARY_REFUSED:` line and stop the run with exit 3.

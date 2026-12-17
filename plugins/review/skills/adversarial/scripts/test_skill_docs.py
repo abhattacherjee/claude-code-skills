@@ -835,6 +835,26 @@ FALLBACK_LINE = (
 
 
 class GeminiCallBudgetDocTests(unittest.TestCase):
+    def test_deep_gemini_examples_prefix_both_budget_variables(self):
+        prefix = ('REVIEW_RUN_ID="<USAGE_RUN_ID>" '
+                  'REVIEW_GEMINI_MAX_CALLS="<REVIEW_GEMINI_MAX_CALLS>" '
+                  '"<SCRIPTS_DIR>/gemini-review.sh" ')
+        expected_examples = {
+            DEEP_STEPS[1]: 1,
+            DEEP_STEPS[2]: 1,
+            DEEP_STEPS[6]: 1,
+            "tiered-lane.md": 2,
+        }
+        for path in sorted((DEEP / "references").rglob("*.md")):
+            code = fenced_code(path.read_text(encoding="utf-8"))
+            examples = [norm(line).strip() for line in code.replace("\\\n", " ").splitlines()
+                        if "gemini-review.sh" in line]
+            with self.subTest(reference=path.relative_to(DEEP)):
+                self.assertGreaterEqual(len(examples), expected_examples.get(path.name, 0))
+                for example in examples:
+                    self.assertTrue(example.startswith(prefix), example)
+                    self.assertEqual(example.count("gemini-review.sh"), 1, example)
+
     def test_expected_calls_are_disclosed_separately_from_extras(self):
         deep = norm((DEEP / "SKILL.md").read_text(encoding="utf-8"))
         adv = norm(SKILL.read_text(encoding="utf-8"))
@@ -1000,7 +1020,7 @@ class RefusalFallbackDocTests(unittest.TestCase):
 
     def test_both_id_starts_use_one_placeholder(self):
         # comments S10.
-        ids = re.findall(r"--id-start (<[^>]*>)", self.step)
+        ids = re.findall(r'--id-start "?([^"\s]+)', self.step)
         self.assertEqual(ids, ["<ID_START>", "<ID_START>"])
         self.assertIn("`ID_START`", self.step)
         self.assertNotIn("highest X number", self.step)
@@ -1077,11 +1097,11 @@ class TimeoutFlagDocTests(unittest.TestCase):
     # Exact counts (tests I5): a command that drops out of the extractor's view fails.
     DOCS = (("adversarial", SKILL, 4), ("deep", DEEP / "SKILL.md", 0))
     REF_COUNTS = {
-        "step-2-1-r1-discovery.md": 1,
-        "step-2-2-r2-cross-examination.md": 1,
+        "step-2-1-r1-discovery.md": 2,
+        "step-2-2-r2-cross-examination.md": 2,
         "step-2-3-r3-counter.md": 1,
         "step-2-6-recheck.md": 2,
-        "tiered-lane.md": 2,
+        "tiered-lane.md": 3,
     }
     REFS = sorted(list((DEEP / "references").glob("*.md")) + list((SKILL.parent / "references").glob("*.md")))
 
