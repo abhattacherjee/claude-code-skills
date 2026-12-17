@@ -46,10 +46,10 @@ Delegate: codex — bounded validator, byte-identical copy and command-line test
 
 **Interfaces:** `scripts/validate-plugin.sh <plugin-directory>` emits a `WARN` per unmatched reference location with file, 1-based line and identifier.
 
-- [ ] Add the fixture using the exact Phase 2 table at lines 163–168 of `plugins/spec-review/skills/spec-review/SKILL.md` from a87d3c2. Assert a warning for `feature-dev:code-explorer` at its fixture line.
-- [ ] Add explicit dispatch and skill-call fixtures covering the Review Focus cases. Run `./scripts/test-validate-plugin.sh` and verify the new warning assertions fail.
-- [ ] Extend section 8 of the validator using Bash, jq and awk. Update its help and mirror the script.
-- [ ] Run `./scripts/test-validate-plugin.sh`. Expect exit 0 and a passing mirror check.
+- [x] Add the fixture using the exact Phase 2 table at lines 163–168 of `plugins/spec-review/skills/spec-review/SKILL.md` from a87d3c2. Assert a warning for `feature-dev:code-explorer` at its fixture line.
+- [x] Add explicit dispatch and skill-call fixtures covering the Review Focus cases. Run `./scripts/test-validate-plugin.sh` and verify the new warning assertions fail.
+- [x] Extend section 8 of the validator using Bash, jq and awk. Update its help and mirror the script.
+- [x] Run `./scripts/test-validate-plugin.sh`. Expect exit 0 and a passing mirror check.
 
 ### Task 2: Audit published skills
 
@@ -59,6 +59,6 @@ Delegate: codex — bounded documentation edit if the audit finds a missing cave
 
 **Interfaces:** Read the plugin list from `.claude-plugin/marketplace.json`. Audit the validator warnings and existing caveats.
 
-- [ ] Run the validator for all local marketplace entries and record counts and unique unresolved namespaces.
-- [ ] Verify that the existing feature-dev fallbacks and the optional external skill notes in spec implement cover each warning. Add a caveat or remove the dependency wherever the warning has no corresponding caveat.
-- [ ] Re-run the audit and `./scripts/commit-preflight.sh`. Record expected external warnings and all exit results.
+- [x] Run the validator for all local marketplace entries and record counts and unique unresolved namespaces.
+- [x] Verify that the existing feature-dev fallbacks and the optional external skill notes in spec implement cover each warning. Add a caveat or remove the dependency wherever the warning has no corresponding caveat.
+- [x] Re-run the audit and `./scripts/commit-preflight.sh`. Record expected external warnings and all exit results.

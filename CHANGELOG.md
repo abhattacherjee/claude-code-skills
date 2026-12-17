@@ -17,6 +17,7 @@ Format: Monorepo-level events only. For per-skill change details, see `plugins/<
 - **review 1.11.0: the review audit trail posts one PR comment per round, not a thread per finding (#341).** Several reviews at once had tripped GitHub's per-account rate limit and blocked every session for up to 50 minutes. Each round is one summary review, edited in place on a rerun; `pr-audit.py open-threads` opens inline threads at the end only for findings still open (at most 10); a rate limit gets one spaced retry per run, then a report. `post --style threads` keeps the old trail for one release.
 - **github-board 1.9.0: a `Week` iteration field on Weekly Focus, stamped on every closed card (#455).** `sync` stamps each closed issue's card with the week it closed in, so `status:Done week:@current` shows this week's finished work. `backfill-week --since` stamps older weeks.
 - **review 1.10.0: `/review:deep --recheck-cap N` and an unsigned-reason line (#440).** Callers set the re-check cap (1 to 6, default 3), and a run that is not signed off prints why: `cap`, `claude-only`, `stopped` or `other`.
+- **skill-kit 1.4.5: Plugin validation warns about unlisted dependencies (#64).** Both validator copies report the skill path, line and identifier for references to plugins outside the marketplace.
 
 ### Fixed
 
@@ -24,7 +25,6 @@ Format: Monorepo-level events only. For per-skill change details, see `plugins/<
 - **demo-video 1.3.1, github-board 1.9.1, skill-kit 1.4.4, spec 1.0.8, statusline 1.0.3: skills read their own reference files, never a same-named file in your project (#70).** Every `references/<file>` read site in a SKILL.md is now spelled `${CLAUDE_SKILL_DIR}/references/<file>`, which Claude Code turns into the skill's own path. `scripts/check-skill-commands.py` fails on a bare one, and CI runs that rule (`--only references`) on every plugin except `review` (#462).
 - **review 1.9.1: the secret scan no longer flags a quoted `$VAR` file path as a secret (#441).** A value made only of shell variables and path text is exempt unless part of it looks like a secret; a `${VAR:-default}` holding a token is now reported.
 - **github-board 1.8.4: promote-shipped's `inventory-board.sh` exits 6 on a short board read (#316).** It checks the items it collected against the board's `totalCount`, so a partial board no longer passes as complete.
-- **Plugin validation warns about unlisted dependencies (#64).** Both validator copies report the skill path, line and identifier when a namespaced call refers to a plugin outside the marketplace.
 
 ## [4.6.1] - 2026-12-01
 
