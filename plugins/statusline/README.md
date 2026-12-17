@@ -1,7 +1,7 @@
 # statusline
 
 <!-- plugin-meta:start -->
-**Version:** 1.0.3 · **3** skills · **0** agents · **0** commands
+**Version:** 1.0.4 · **3** skills · **0** agents · **0** commands
 <!-- plugin-meta:end -->
 
 Claude Code statusline skills in one install: install a ready-made adaptive statusline, build your own from composable items, or check how full the context window is.
@@ -37,7 +37,7 @@ Exit codes for both: 0 done; 1 failed (a write failed, `jq` is missing, or `sett
 
 ## Security: what a repo can make git run
 
-The statuslines run git on every prompt, in whatever repo the session is in. A repo you cloned or unpacked can carry config and attributes that make git run its own programs. Every git call the shipped statuslines (`install`'s script, `create`'s generated scripts and the recipes in `item-recipes.md`) make goes through `_git`, which is `GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=none git --no-pager -c core.fsmonitor=false -c core.untrackedCache=false -c protocol.allow=never --no-optional-locks`. "Probed" means a test or probe set the vector up, saw plain git run it, and saw the statusline not run it.
+The statuslines run git on every prompt, in whatever repo the session is in. A repo you cloned or unpacked can carry config and attributes that make git run its own programs. Every git call the shipped statuslines (`install`'s script, `create`'s generated scripts and the recipes in `item-recipes.md`) make goes through `_git`, which is `GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=none git --no-pager -c core.fsmonitor=false -c core.untrackedCache=false -c core.hooksPath=/dev/null -c protocol.allow=never --no-optional-locks`. "Probed" means a test or probe set the vector up, saw plain git run it, and saw the statusline not run it.
 
 | git call | What a repo could make it run | How it is closed |
 |---|---|---|
@@ -45,16 +45,16 @@ The statuslines run git on every prompt, in whatever repo the session is in. A r
 | every call | `core.pager`, `pager.<cmd>` | `--no-pager`; the output is never a terminal anyway |
 | every call | lazy fetch of missing objects in a partial clone, through the remote's transport (`ext::`, `core.sshCommand`, remote helpers) | No transport can start on any git version: `GIT_ALLOW_PROTOCOL=none` allows no protocol and overrides the repo's own `protocol.<name>.allow` (which beats `-c protocol.allow=never`, also set). On top: `GIT_NO_LAZY_FETCH=1` (git 2.44+), and `unsafe_repo` skips status and diff in any partial clone. Probed with `ext::` and with `ssh` plus `core.sshCommand`, without the other two guards. |
 | `status --porcelain --ignore-submodules=all` (install) | `filter.<name>.clean` / `.process` | `unsafe_repo` skips the call when a filter is defined in any scope but global or system, including `include.path` and worktree config, or when the config lookup fails. Probed. |
-| same | the `post-index-change` hook (an index refresh write) | `--no-optional-locks`: no index write. Probed. |
+| same | the `post-index-change` hook (an index refresh write) | `-c core.hooksPath=/dev/null` disables every hook. `--no-optional-locks` also stops this call writing the index, so the marker test cannot catch a missing override here; its guard is the Trace2 test, which checks that Git sees the override on every call after a stat-only edit. |
 | same | a submodule's own fsmonitor or filters, which `unsafe_repo` never sees | `--ignore-submodules=all`. Probed. |
-| `diff [--cached] --numstat --ignore-submodules=all --no-textconv --no-ext-diff` (create, recipes) | filters, submodules, lazy fetch | as above. Probed. |
+| `diff [--cached] --numstat --ignore-submodules=all --no-textconv --no-ext-diff` (create, recipes) | filters, submodules, lazy fetch; the `post-index-change` hook (`diff --numstat` writes the index after a stat-only change, even with `--no-optional-locks`) | as above; `-c core.hooksPath=/dev/null` for the hook. Probed. |
 | same | `diff.external`, `diff.<driver>.textconv` / `.command` | `--no-ext-diff --no-textconv`. `--numstat` never called them in the probe; the flags make that explicit. |
 | `config --includes --show-scope --get-regexp` | none: includes and `includeIf` only read files | a failed lookup skips the counts |
 | `rev-parse --git-dir`, `rev-parse --abbrev-ref @{upstream}`, `branch --show-current` | none: they read `HEAD` and refs | Probed with hooks, filters, a pager and an `ext::` remote set up: nothing ran. |
 | `rev-list --count` | none: walks commits, which a partial clone always has | Probed. |
 | `remote get-url origin` (create's `git-link`) | none: prints config and never connects | Probed with an `ext::` URL. |
 
-None of these commands runs hooks other than `post-index-change`, uses credentials or `askpass`, or starts `gc --auto` / maintenance.
+The hook override applies to every command. These commands also avoid credentials, `askpass`, and automatic maintenance.
 
 ## Install preview
 

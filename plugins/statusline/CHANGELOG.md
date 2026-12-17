@@ -2,6 +2,12 @@
 
 All notable changes to the **statusline** plugin are documented here.
 
+## [1.0.4] - 2026-12-17
+
+### Fixed
+
+- `create` 1.0.3 and `install` 1.0.2 disable Git hooks on every statusline Git call (#469).
+
 ## [1.0.3] - 2026-12-10
 
 ### Fixed
