@@ -20,6 +20,7 @@ import launch_guard  # noqa: E402
 
 SCRIPT = HERE / "gemini-review.sh"
 LAUNCHER = HERE / "gemini-launch.sh"
+PICKER = HERE / "pick-adversary.sh"
 FAKE_AWS = "AKIA" + "EXAMPLEEXAMPLE12"
 ESC_KEY = "\\u0041KIA" + "EXAMPLEEXAMPLE12"
 NOT_STRICT = [
@@ -41,6 +42,9 @@ FOUND = {"findings": [{"id": "G-001", "path": "src/a.css", "line": 2, "severity"
 
 STUB = r'''#!%(py)s
 import json, os, sys
+if sys.argv[1:] == ["--version"]:
+    print("0.46.0")
+    sys.exit(0)
 # The launcher runs gemini with a minimal environment, so the stub reads its settings from a file
 # next to it, which GeminiHarness.run() writes from h.env before each run.
 cfg = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "stub.json")))
@@ -270,6 +274,114 @@ class UsageLogTests(unittest.TestCase):
 
 
 BUDGET_DENIED = "ADVERSARY_UNAVAILABLE: call budget reached\n"
+
+
+def test_live_check_help():
+    result = subprocess.run(["bash", str(PICKER), "--live-check", "--help"],
+                            capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    for option in ("--live-check", "--pr", "REVIEW_GEMINI_MAX_CALLS", "REVIEW_RUN_ID"):
+        assert option in result.stdout
+
+
+def test_live_check_invalid_pr():
+    for args in (["--pr"], ["--pr", "0"], ["--pr", "３"], ["--pr", "--help"]):
+        result = subprocess.run(["bash", str(PICKER), "--live-check", *args],
+                                capture_output=True, text=True, timeout=10)
+        assert result.returncode == 2
+        assert "--pr requires a positive ASCII decimal" in result.stderr
+        assert not result.stdout
+
+
+class LiveCheckTests(unittest.TestCase):
+    def setUp(self):
+        self.h = GeminiHarness(self, [FOUND])
+        self.starts = self.h.dir / "starts"
+        self.log = Path(self.h.env["HOME"]) / ".claude" / "review" / "gemini-usage.jsonl"
+        self.h.env.update(GEMINI_API_KEY="stub-key", GEMINI_STUB_STARTS=str(self.starts),
+                          CODEX_APP_BIN=str(self.h.dir / "no-codex-app"),
+                          CODEX_HOME=str(self.h.dir / "no-codex-home"),
+                          TMPDIR=str(self.h.dir),
+                          REVIEW_RUN_ID="probe-run", REVIEW_GEMINI_MAX_CALLS="1")
+        self.h.env["PATH"] = os.pathsep.join(
+            part for part in self.h.env["PATH"].split(os.pathsep)
+            if not (Path(part) / "codex").is_file()
+        )
+
+    def pick(self, *flags):
+        return self.h.run(*flags, cwd=self.h.dir, script=PICKER)
+
+    def review(self):
+        return self.h.run("--diff", self.h.diff, "--mode", "find", cwd=self.h.dir)
+
+    def assert_usage(self, expected):
+        starts = self.starts.read_text().splitlines() if self.starts.exists() else []
+        rows = [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+        self.assertEqual(len(rows), len(starts))
+        self.assertEqual([(row["mode"], row["pr"], row["run_id"]) for row in rows], expected)
+
+    def test_live_check_default_picker_spends_zero(self):
+        result = self.pick()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ADVERSARY='gemini'\n", result.stdout)
+        self.assert_usage([])
+        self.assertEqual(self.review().returncode, 0)
+        self.assert_usage([("find", None, "probe-run")])
+
+    def test_live_check_probe_shares_cap_with_review(self):
+        default = self.pick()
+        result = self.pick("--live-check", "--pr", "478")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, default.stdout)
+        call, = self.h.calls()
+        self.assertEqual(call["stdin"], "")
+        self.assertEqual(call["argv"][-2:], ["-p", "Reply with OK."])
+        self.assertEqual(call["cwd_entries"], [])
+        review = self.review()
+        self.assertEqual((review.returncode, review.stderr), (3, BUDGET_DENIED))
+        self.assert_usage([("probe", 478, "probe-run")])
+
+    def test_live_check_exhausted_probe_spends_zero(self):
+        self.assertEqual(self.review().returncode, 0)
+        result = self.pick("--live-check")
+        self.assertEqual((result.returncode, result.stderr), (3, BUDGET_DENIED))
+        self.assertNotIn("ADVERSARY=", result.stdout)
+        self.assert_usage([("find", None, "probe-run")])
+
+    def test_live_check_requires_explicit_budget_and_run_id(self):
+        for cap, run_id, diagnostic in (
+            (None, "probe-run", "REVIEW_GEMINI_MAX_CALLS"),
+            ("invalid", "probe-run", "REVIEW_GEMINI_MAX_CALLS"),
+            ("1", "", "REVIEW_RUN_ID"),
+        ):
+            with self.subTest(cap=cap, run_id=run_id):
+                self.h.env.pop("REVIEW_GEMINI_MAX_CALLS", None)
+                if cap is not None:
+                    self.h.env["REVIEW_GEMINI_MAX_CALLS"] = cap
+                self.h.env["REVIEW_RUN_ID"] = run_id
+                result = self.pick("--live-check")
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertIn(diagnostic, result.stderr)
+                self.assertNotIn("ADVERSARY=", result.stdout)
+                self.assert_usage([])
+
+    def test_live_check_skips_unusable_gemini_in_auto(self):
+        del self.h.env["GEMINI_API_KEY"]
+        del self.h.env["REVIEW_GEMINI_MAX_CALLS"]
+        result = self.pick("--live-check")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ADVERSARY='claude-only'\n", result.stdout)
+        self.assert_usage([])
+
+    def test_live_check_failed_local_probe_is_logged_once(self):
+        self.h.env.update(GEMINI_STUB_EXIT="3", REVIEW_GEMINI_PR="999")
+        result = self.pick("--live-check")
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("ADVERSARY_UNAVAILABLE: Gemini live check failed", result.stderr)
+        self.assertNotIn("ADVERSARY=", result.stdout)
+        self.assert_usage([("probe", None, "probe-run")])
+        row = json.loads(self.log.read_text())
+        self.assertEqual(row["exit_code"], 3)
 
 
 class BudgetOptionTests(unittest.TestCase):

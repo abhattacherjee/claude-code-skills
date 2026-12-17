@@ -875,7 +875,9 @@ class GeminiCallBudgetDocTests(unittest.TestCase):
                 text = norm(skill.read_text(encoding="utf-8"))
                 self.assertIn("Default adversary selection is local and uses no Gemini call", text)
                 self.assertIn("Leave the liveness probe off by default", text)
-                self.assertRegex(text, r"`pick-adversary\.sh --live-check` with the same environment")
+                prefix = ("${CLAUDE_PLUGIN_ROOT}/skills/adversarial/scripts/" if skill.parent == DEEP
+                          else "${CLAUDE_SKILL_DIR}/scripts/")
+                self.assertIn(f"`{prefix}pick-adversary.sh --live-check` with the same environment", text)
                 defaults = [line for line in fenced_code(selection_doc).splitlines()
                             if "pick-adversary.sh" in line]
                 self.assertEqual(len(defaults), 1)

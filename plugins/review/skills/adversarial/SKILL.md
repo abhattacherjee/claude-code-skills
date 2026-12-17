@@ -147,7 +147,7 @@ Set `USAGE_RUN_ID` once from the caller's existing `REVIEW_RUN_ID`, or use the u
 `REVIEW_RUN_ID="<USAGE_RUN_ID>" REVIEW_GEMINI_MAX_CALLS="<REVIEW_GEMINI_MAX_CALLS>"`.
 Use the same values for find, judge, strict judge, any re-check or direct launcher fallback
 in a calling workflow, and any auto switch. The wrapper's parse retry inherits both values.
-For an explicit liveness probe, use `pick-adversary.sh --live-check` with the same environment
+For an explicit liveness probe, use `${CLAUDE_SKILL_DIR}/scripts/pick-adversary.sh --live-check` with the same environment
 and `--pr <PR>` in PR mode.
 
 **Budget denial takes precedence over every step's exit handling.** On exit 3 with

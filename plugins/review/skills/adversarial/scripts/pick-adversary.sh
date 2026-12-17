@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # pick-adversary.sh — choose the opposing model: Codex, then Gemini, then Claude-only.
-# Usage: pick-adversary.sh [--adversary auto|codex|gemini] [--help]
-# Exit codes: 0=chosen, 2=usage, 3=the forced adversary is not usable (no fallback)
+# Usage: pick-adversary.sh [--adversary auto|codex|gemini] [--live-check [--pr N]] [--help]
+# Exit codes: 0=chosen, 2=usage, 3=forced adversary or probe unavailable
 
 set -eu
 
@@ -10,12 +10,18 @@ SCRIPT_NAME="$(basename "$0")"
 
 usage() {
   cat <<EOF
-Usage: $SCRIPT_NAME [--adversary auto|codex|gemini] [--help]
+Usage: $SCRIPT_NAME [--adversary auto|codex|gemini] [--live-check [--pr N]] [--help]
 
 Pick the adversary. With auto (the default) the order is: Codex when it is
 installed and logged in, else Gemini when it has a headless credential, else
 claude-only. A forced adversary that is not usable is an error (exit 3), never
 a silent fallback.
+
+Default selection uses local checks and spends zero model calls.
+--live-check sends one fixed prompt only when Gemini is selected and usable.
+It requires an explicit REVIEW_GEMINI_MAX_CALLS and a stable REVIEW_RUN_ID
+shared with subsequent reviews. The probe uses one slot from that budget.
+--pr N tags probe usage with a positive PR number. Omit it for local use.
 
 Prints eval-safe KEY='value' lines: every line from ensure-codex.sh and
 ensure-gemini.sh (for their hints), then ADVERSARY and ADVERSARY_REASON.
@@ -28,11 +34,13 @@ as unavailable (a warning goes to stderr) rather than aborting this script.
 Exit codes:
   0  an adversary was chosen (claude-only counts)
   2  usage error
-  3  the forced adversary is not usable
+  3  forced adversary unavailable, or Gemini probe denied or failed
 EOF
 }
 
 WANT="auto"
+LIVE_CHECK=0
+PR=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --adversary)
@@ -41,6 +49,18 @@ while [ $# -gt 0 ]; do
         exit 2
       fi
       WANT="$2"
+      shift 2
+      ;;
+    --live-check)
+      LIVE_CHECK=1
+      shift
+      ;;
+    --pr)
+      if [[ "${2:-}" == *[!0123456789]* || "${2:-}" != *[123456789]* ]]; then
+        echo "Error: --pr requires a positive ASCII decimal" >&2
+        exit 2
+      fi
+      PR="$2"
       shift 2
       ;;
     --help) usage; exit 0 ;;
@@ -69,6 +89,60 @@ emit() {
 unusable() {
   echo "ADVERSARY_UNAVAILABLE: --adversary $WANT was asked for, but $1. $2" >&2
   exit 3
+}
+
+stop_probe() {
+  trap '' TERM INT HUP
+  local pid="${PROBE_PID:-${!:-}}"
+  if [ -n "$pid" ]; then
+    kill -TERM "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  fi
+  exit "$1"
+}
+
+probe_gemini() {
+  case "${REVIEW_GEMINI_MAX_CALLS-}" in
+    ''|*[!0123456789]*)
+      echo "ADVERSARY_UNAVAILABLE: REVIEW_GEMINI_MAX_CALLS requires a nonnegative ASCII decimal" >&2
+      exit 3
+      ;;
+  esac
+  if [ -z "${REVIEW_RUN_ID:-}" ]; then
+    echo "ADVERSARY_UNAVAILABLE: REVIEW_GEMINI_MAX_CALLS requires REVIEW_RUN_ID" >&2
+    exit 3
+  fi
+
+  local rc=0
+  if ! PROBE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/adversarial-gemini-probe.XXXXXX")"; then
+    echo "ADVERSARY_UNAVAILABLE: cannot create a temporary directory for the Gemini live check" >&2
+    exit 3
+  fi
+  # The launcher changes directory before opening these paths.
+  [[ "$PROBE_DIR" = /* ]] || PROBE_DIR="$PWD/$PROBE_DIR"
+  trap 'rm -f "$PROBE_DIR/raw" "$PROBE_DIR/stderr" "$PROBE_DIR/timeout" "$PROBE_DIR/launch.err"; rmdir "$PROBE_DIR"' EXIT
+  if ! : > "$PROBE_DIR/timeout"; then
+    echo "ADVERSARY_UNAVAILABLE: cannot prepare the Gemini live check" >&2
+    exit 3
+  fi
+  PROBE_PID=""
+  trap 'stop_probe 143' TERM
+  trap 'stop_probe 130' INT
+  trap 'stop_probe 129' HUP
+  REVIEW_GEMINI_MODE=probe REVIEW_GEMINI_PR="$PR" REVIEW_GEMINI_ATTEMPT=1 REVIEW_GEMINI_LANE=full \
+    bash "$SCRIPT_DIR/gemini-launch.sh" 10 /dev/null "$PROBE_DIR/raw" "$PROBE_DIR/stderr" \
+      "$PROBE_DIR/timeout" "${GEMINI_MODEL:-gemini-2.5-pro}" "Reply with OK." \
+      >/dev/null 2>"$PROBE_DIR/launch.err" &
+  PROBE_PID=$!
+  wait "$PROBE_PID" || rc=$?
+  trap - TERM INT HUP
+  if [ "$rc" -ne 0 ]; then
+    if [[ "$rc" -ne 3 || "$(<"$PROBE_DIR/launch.err")" != "ADVERSARY_UNAVAILABLE: call budget reached" ]]; then
+      echo "ADVERSARY_UNAVAILABLE: Gemini live check failed (exit $rc)" >&2
+    fi
+    cat "$PROBE_DIR/launch.err" >&2
+    exit 3
+  fi
 }
 
 # Detect Codex. A non-zero exit from ensure-codex.sh, or output that (once
@@ -160,6 +234,10 @@ case "$WANT" in
     fi
     ;;
 esac
+
+if [ "$LIVE_CHECK" -eq 1 ] && [ "$ADVERSARY" = "gemini" ]; then
+  probe_gemini
+fi
 
 emit ADVERSARY "$ADVERSARY"
 emit ADVERSARY_REASON "$REASON"
