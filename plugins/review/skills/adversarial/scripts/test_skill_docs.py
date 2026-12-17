@@ -1398,6 +1398,22 @@ class DispatchContractTests(unittest.TestCase):
         self.assertIn("Your reply can be one word", block)
         self.assertIn("Budget about 15 tool calls", block)
 
+    def test_the_block_keeps_review_probes_read_only(self):
+        block = norm(fenced_code(section(self.text, "## The block every dispatch starts with",
+                                         "## Results files")))
+        self.assertIn("Do not load, pull, create, delete or unload models", block)
+        self.assertIn("on any running inference daemon", block)
+        self.assertIn("Do not start, stop or restart services", block)
+        self.assertIn("make launchctl or container changes", block)
+        self.assertIn("Do not write to running services' APIs or databases", block)
+        self.assertIn("propose it in <RESULTS_FILE> for the orchestrator to approve", block)
+        self.assertIn("Never run the proposed probe yourself", block)
+        self.assertIn("IMPLEMENTER TEST SETUP (implementers only: agents that change code)", block)
+        self.assertIn("Reviewers and judges: this does not apply to you.", block)
+        self.assertIn("only isolated local test services that you create for this task", block)
+        self.assertIn("Keep shared and pre-existing services unchanged", block)
+        self.assertIn("The read-only rule above still applies to live probes", block)
+
     def test_the_block_carries_the_never_idle_rule(self):
         block = norm(fenced_code(section(self.text, "## The block every dispatch starts with",
                                          "## Results files")))

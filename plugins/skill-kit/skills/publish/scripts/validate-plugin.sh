@@ -18,6 +18,7 @@ Validates a Claude Code plugin directory against quality rules:
   - Skills pass validate-skill.sh
   - Scripts are executable with proper shebang
   - Agent references in SKILL.md matched against agents/ directory
+  - Namespaced calls in SKILL.md warn for plugins outside the nearest marketplace
   - Agents declare a tools: line in their frontmatter
   - Items declared in plugin.json exist on disk
 
@@ -257,8 +258,85 @@ done
 echo ""
 echo "--- agent references ---"
 
+# Resolve the target's marketplace once, including an empty plugin list.
+ancestor="$PLUGIN_DIR"
+has_marketplace=false
+while :; do
+  market="${ancestor%/}/.claude-plugin/marketplace.json"
+  if [[ -e "$market" || -L "$market" ]]; then
+    if [[ -f "$market" ]] && names=$(jq -ers '
+      if length == 1 and (.[0].plugins | type == "array" and
+          all(.[]; .name | type == "string" and length > 0 and
+            (test("[[:cntrl:]]") | not))) then
+        .[0].plugins | map(.name) | join("\n")
+      else error("invalid plugin list") end' "$market" 2>/dev/null); then
+      has_marketplace=true
+    else
+      warn "invalid marketplace: $market (expected a plugins array with named entries)"
+    fi
+    break
+  fi
+  [[ "$ancestor" != / ]] || break
+  ancestor=$(dirname "$ancestor")
+done
+
+namespace_warnings() {
+  MARKET_NAMES="$names" awk '
+    BEGIN {
+      n = split(ENVIRON["MARKET_NAMES"], names, "\n")
+      for (i = 1; i <= n; i++) listed[names[i]] = 1
+      id = "[A-Za-z0-9_-]+:[A-Za-z0-9_-]+"
+      boundary = "(^|[^A-Za-z0-9_-])"
+      value = "(" id "|\"" id "\"|\047" id "\047|`" id "`)"
+      call = boundary "Skill\\([[:blank:]]*" value "[[:blank:]]*\\)"
+      dispatch = boundary "subagent_type:[[:blank:]]*" value
+    }
+    function check(ref, parts) {
+      split(ref, parts, ":")
+      if (!(parts[1] in listed)) print NR ": " ref
+    }
+    {
+      rest = $0
+      while (match(rest, call "|" dispatch)) {
+        token = substr(rest, RSTART, RLENGTH)
+        rest = substr(rest, RSTART + RLENGTH)
+        sub(/^([^A-Za-z0-9_-])?(Skill\(|subagent_type:)[[:blank:]]*/, "", token)
+        match(token, id)
+        check(substr(token, RSTART, RLENGTH))
+      }
+    }
+    # Only whole Type cells in a pipe table headed Agent and Type.
+    /^[[:blank:]]*\|/ {
+      n = split($0, cell, /\|/)
+      agent = type = 0
+      for (i = 2; i <= n; i++) {
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", cell[i])
+        if (cell[i] == "Agent") agent = i
+        if (cell[i] == "Type") type = i
+      }
+      if (agent && type) {
+        column = type
+        header = NR
+      } else if (NR == header + 1 && column) {
+        if ($0 !~ /^[[:space:]:|-]+$/) column = 0
+      } else if (column && cell[column] ~ ("^(" id "|`" id "`)$")) {
+        gsub(/`/, "", cell[column])
+        check(cell[column])
+      }
+      next
+    }
+    { column = 0 }
+  ' "$1"
+}
+
 AGENT_REFS_FOUND=false
 while IFS= read -r skill_md; do
+  if $has_marketplace; then
+    refs=$(namespace_warnings "$skill_md")
+    while IFS= read -r ref; do
+      [[ -z "$ref" ]] || warn "${skill_md#$PLUGIN_DIR/}:$ref"
+    done <<< "$refs"
+  fi
   # Extract agent filenames referenced in SKILL.md (patterns: agents/name.md, ~/.claude/agents/name.md)
   REFERENCED_AGENTS=$(grep -ohE 'agents/[a-z][-a-z0-9]+\.md' "$skill_md" 2>/dev/null | sed 's|.*/||' | sort -u)
 

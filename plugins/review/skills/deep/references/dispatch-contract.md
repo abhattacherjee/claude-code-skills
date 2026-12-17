@@ -32,13 +32,26 @@ first line PARTIAL in Markdown). Never mark partial work CONVERGED or
 complete. Your reply can be one word. Budget about 15 tool calls (an implementer: write the file after each
 numbered fix). A partial file that lands beats a full analysis that does not.
 
+READ-ONLY REVIEW. Keep running services unchanged. Do not load, pull,
+create, delete or unload models on any running inference daemon. Do not
+start, stop or restart services, or make launchctl or container changes.
+Do not write to running services' APIs or databases. If a live probe
+needs a state change, propose it in <RESULTS_FILE> for the orchestrator
+to approve. Never run the proposed probe yourself.
+
+IMPLEMENTER TEST SETUP (implementers only: agents that change code).
+Reviewers and judges: this does not apply to you. For implementation
+checks, you may start and stop only isolated local test services that
+you create for this task. Keep shared and pre-existing services unchanged.
+The read-only rule above still applies to live probes.
+
 LONG RUNS (agents with a shell, such as implementers). Run long harnesses
 (mutation runs, fuzzers, full suites) in the foreground, keeping each Bash
 call under the 10-minute cap: chain calls, or split the harness into chunks,
 rather than backgrounding it. On a long run, update the results file at least
 every ~20 minutes. Never go idle "waiting for your background run": an idle
-agent is not woken when its own background job ends. If you have no shell
-(the review agents), run nothing and skip this paragraph.
+agent is not woken when its own background job ends. If you have no shell,
+run nothing and skip this paragraph.
 
 PROJECT INSTRUCTIONS. When this dispatch names a base-instructions folder,
 read CLAUDE.md, AGENTS.md, GEMINI.md and .claude/rules/ from that folder,
