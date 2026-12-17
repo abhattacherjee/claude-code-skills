@@ -135,11 +135,18 @@ fi
 PY="$(command -v python3)" || { echo "gemini-review: python3 not found" >&2; exit 1; }
 # The runner fills this only after Gemini starts. Keep it outside the empty cwd.
 USAGE_MARKER="$(mktemp /tmp/adversarial-gemini-usage.XXXXXX 2>/dev/null)" || USAGE_MARKER=""
+if [[ -n "${REVIEW_GEMINI_MAX_CALLS+x}" && -z "$USAGE_MARKER" ]]; then
+  echo "gemini-review: cannot record Gemini startup" >&2
+  exit 1
+fi
 # Drop every exported variable and function that is not on the allowlist, inside the
 # subshell, then exec the runner. No value is passed as an argument, so an API key
 # never shows in a process listing (argv); an `env -i NAME=value` call would.
 (
   cd "$EMPTY_DIR" || exit 1
+  # Keep the budget in shell positional parameters across the scrub, including
+  # the distinction between an unset cap and an invalid empty one.
+  set -- "${REVIEW_GEMINI_MAX_CALLS+x}" "${REVIEW_GEMINI_MAX_CALLS-}" "${REVIEW_RUN_ID-}"
   for name in $(compgen -e); do
     case " $ENV_ALLOWLIST " in
       *" $name "*) ;;
@@ -163,7 +170,13 @@ USAGE_MARKER="$(mktemp /tmp/adversarial-gemini-usage.XXXXXX 2>/dev/null)" || USA
     if [[ -n "${!name+x}" ]]; then export "$name"; fi
   done
   export GEMINI_CLI_SYSTEM_SETTINGS_PATH="$REVIEW_SETTINGS"
-  REVIEW_GEMINI_STARTED_FILE="$USAGE_MARKER" exec "$PY" "$SCRIPT_DIR/run_bounded.py" "$TIMEOUT" \
+  if [[ -n "$1" ]]; then
+    export REVIEW_GEMINI_MAX_CALLS="$2" REVIEW_RUN_ID="$3"
+    set -- -I "$SCRIPT_DIR/gemini_budget.py"
+  else
+    set -- "$SCRIPT_DIR/run_bounded.py"
+  fi
+  REVIEW_GEMINI_STARTED_FILE="$USAGE_MARKER" exec "$PY" "$@" "$TIMEOUT" \
     "$INPUT_FILE" "$RAW_OUT" "$STDERR_OUT" "$MARKER_FILE" \
     gemini --approval-mode plan --admin-policy "$REVIEW_POLICY" \
       --allowed-mcp-server-names "review-no-mcp-${EMPTY_DIR##*.}" \

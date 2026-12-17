@@ -60,15 +60,23 @@ In one message, launch the reviewers below. Each reviews the diff independently:
 - A test-quality pass, when the change adds or edits a test, or adds a check, guard or
   validation: a second `review:bug-hunter`, dispatched with `model: "sonnet"`, given the test
   brief below in place of its usual focus.
-- The adversary finder:
+- The adversary finder. With Codex, run:
 
 ```bash
-"<SCRIPTS_DIR>/codex-review.sh" --mode find --diff <DIFF> --timeout 540 --out "<RUN_DIR>/r1-<ADVERSARY>.json"
+"<SCRIPTS_DIR>/codex-review.sh" --mode find --diff "<DIFF>" --timeout 540 --out "<RUN_DIR>/r1-<ADVERSARY>.json"
 ```
 
-With Gemini, use `gemini-review.sh` in its place. Handle exit 3 and exit 4 as Step 2.1 says,
-including the forced-adversary stop. If Codex was picked automatically and is unavailable, T6
-applies.
+With Gemini, run:
+
+```bash
+REVIEW_RUN_ID="<USAGE_RUN_ID>" REVIEW_GEMINI_MAX_CALLS="<REVIEW_GEMINI_MAX_CALLS>" \
+  "<SCRIPTS_DIR>/gemini-review.sh" --mode find --diff "<DIFF>" --timeout 540 --out "<RUN_DIR>/r1-<ADVERSARY>.json"
+```
+
+For Gemini in either the light or full path, apply the [budget-denial rule](gemini-call-budget.md)
+before Step 2.1's generic exit 3 handling, in forced and auto mode. Handle other exit 3 results
+and exit 4 as Step 2.1 says, including the forced-adversary stop.
+If Codex was picked automatically and is unavailable, T6 applies.
 
 Every Claude dispatch uses the delivery contract in `./references/dispatch-contract.md`, with its
 tool-call budget (results files `<RUN_DIR>/r1-bug-hunter.json`, `<RUN_DIR>/r1-convention.json`
@@ -116,7 +124,9 @@ it never makes a survivor and never skips a judge, because two different defects
 can match. Every finding is judged. The label is only a hint in the report: fix and check each
 confirmed finding on its own, even when one change looks like it fixes both.
 
-- The adversary judges every Claude finding: Step 2.2's `--mode judge` call.
+- The adversary judges every Claude finding with Step 2.2's `--mode judge` call. Apply the Gemini
+  [budget-denial rule](gemini-call-budget.md) before Step 2.2's generic exit 3 or missing-verdict
+  handling.
 - `review:cross-examiner`, dispatched with `model: "sonnet"`, judges every adversary finding.
   Opus runs only in T3, to break a tie. Its prompt holds only those
   findings, each with its cited line range, and nothing else from the run. Its tools are Read, Grep,
@@ -180,7 +190,8 @@ the `next` call prints `stop cap` (cap `RECHECK_CAP`: `--recheck-cap N`, 1 to 6,
 before Phase 0). Step 2.6's `next` call to recheck_cap.py is the only cap check, with Codex and with
 Gemini. Use `FIX_K` and `FIX_SHA` from T4, work out `ID_START` again before each call,
 and add 1 to `RECHECK_ROUND` on each pass. With Codex, run Step 2.6 as written, including its
-exit-code rules. With Gemini, T6 gives the command.
+exit-code rules. With Gemini, T6 gives the command. Apply the
+[budget-denial rule](gemini-call-budget.md) before any re-check failure or loop decision.
 The re-check is the sign-off:
 
 - When `summary.guard_tiebreak.pending` is non-empty, the first line is
@@ -214,16 +225,19 @@ more on the fix range.
 
 Each fallback names a step whose reference you should read again if it is no longer in your context.
 
-- **Codex is unavailable at the start.** Step 2.0 returns `ADVERSARY=gemini`. Gemini then does
-  every adversary job in T1 to T5. For T5, run Step 2.6's `scope-prior` and diff commands first.
-  Then run:
+- **Gemini is the selected adversary.** With `ADVERSARY=gemini`, either forced or selected
+  automatically when Codex is unavailable at the start, Gemini does every adversary job in T1 to
+  T5. For T5, run Step 2.6's `scope-prior` and diff commands first. Then run:
 
 ```bash
-"<SCRIPTS_DIR>/gemini-review.sh" --mode find --prior "<RUN_DIR>/prior-<FIX_K>.json" --id-start <ID_START> --diff "<RUN_DIR>/fix-range-<FIX_K>.diff" --timeout 540 --out "<RUN_DIR>/recheck-<K>.json"
+REVIEW_RUN_ID="<USAGE_RUN_ID>" REVIEW_GEMINI_MAX_CALLS="<REVIEW_GEMINI_MAX_CALLS>" \
+  "<SCRIPTS_DIR>/gemini-review.sh" --mode find --prior "<RUN_DIR>/prior-<FIX_K>.json" --id-start "<ID_START>" --diff "<RUN_DIR>/fix-range-<FIX_K>.diff" --timeout 540 --out "<RUN_DIR>/recheck-<K>.json"
 ```
 
-  Exit 4 (`SECRET_SUSPECTED`): as in Step 2.1. Exit 3 or 1: stop, leave the threads open and name the
-  failure; the report's first line says `Not signed off: re-check stopped (Gemini exit <n>)`. On exit 0, build and post the record with
+  Apply the [budget-denial rule](gemini-call-budget.md) first and leave the remaining threads open
+  on that terminal branch. Exit 4 (`SECRET_SUSPECTED`) follows Step 2.1. On any other exit 3 or on
+  exit 1, stop, leave the threads open and name the failure. The report's first line says
+  `Not signed off: re-check stopped (Gemini exit <n>)`. On exit 0, build and post the record with
   `python3 "<SCRIPTS_DIR>/pr-audit.py" recheck --adversary gemini --prior "<RUN_DIR>/round-<FIX_K>.json" --run-dir "<RUN_DIR>" --rechecks "<RUN_DIR>/recheck-<K>.json" --round "<K>" --head-sha "<FIX_SHA>" --out "<RUN_DIR>/round-<K>.json"`.
   Gemini closes resolved threads for findings with `origin` `gemini` or `claude`, the way a Codex
   re-check closes Codex's and Claude's. It never closes a Codex finding: those threads stay open for
@@ -231,8 +245,10 @@ Each fallback names a step whose reference you should read again if it is no lon
   `unchecked=0`, every in-scope finding resolved with a reason) is a sign-off, and the report names Gemini.
 - **Codex becomes unavailable during the re-check.** Stop the re-check loop at once, as Step 2.6
   says for any other exit 3, and leave the remaining threads open. Do not retry, and do not switch
-  to Gemini mid-loop; the one exception is Step 2.6's own `ADVERSARY_REFUSED:` sweep. Post the
-  round summary and tell the user. The run is not signed off: the report's first line says `Not signed
+  to Gemini mid-loop; the one exception is Step 2.6's own `ADVERSARY_REFUSED:` sweep. If that sweep
+  hits the Gemini [budget-denial rule](gemini-call-budget.md), it takes precedence over the Codex
+  refusal outcome. For Codex unavailability, post the round summary and tell the user. The run is
+  not signed off: the report's first line says `Not signed
   off: Codex unavailable during the re-check (<reason>)`.
 - **No cross-model reviewer.** Follow Step 2.0's Claude-only path (the user is asked first). Run T1
   without the finder; `review:cross-examiner` judges the Claude findings; fix as T4 says; there is
