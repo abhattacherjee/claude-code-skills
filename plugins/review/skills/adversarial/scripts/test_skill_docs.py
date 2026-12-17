@@ -881,19 +881,55 @@ class GeminiCallBudgetDocTests(unittest.TestCase):
 
     def test_deep_budget_denial_precedes_generic_failure_paths(self):
         rule = "[budget-denial rule](gemini-call-budget.md)"
-        for name, later in (
-            (DEEP_STEPS[1], "**For any other exit 3**"),
-            (DEEP_STEPS[2], "**For any other exit 3**"),
-            (DEEP_STEPS[6], "any other exit 3 or exit 1"),
-            ("tiered-lane.md", "On any other exit 3 or on"),
-            ("untrusted-input.md", "All remaining non-zero exits"),
-        ):
-            with self.subTest(reference=name):
-                text = norm(read_deep_ref(name))
-                self.assertLess(text.index(rule), text.index(later))
-        table = norm(read_deep_ref("recheck-cap.md"))
         denial = f"| Gemini {rule}, including during a sweep | `Not signed off: call budget` |"
-        self.assertLess(table.index(denial), table.index("`Not signed off: re-check stopped "))
+        cases = (
+            ("tiered-lane.md", "T1 finder",
+             "For Gemini in either the light or full path",
+             "before Step 2.1's generic exit 3 handling", rule),
+            ("tiered-lane.md", "T2 judge",
+             "The adversary judges every Claude finding",
+             "before Step 2.2's generic exit 3 or missing-verdict handling", rule),
+            ("tiered-lane.md", "T5 re-check setup",
+             "With Gemini, T6 gives the command.",
+             "before any re-check failure or loop decision", rule),
+            ("tiered-lane.md", "T6 Gemini result",
+             '--out "<RUN_DIR>/recheck-<K>.json"',
+             "On any other exit 3 or on exit 1", rule),
+            ("tiered-lane.md", "T6 Codex-refusal sweep",
+             "Step 2.6's own `ADVERSARY_REFUSED:` sweep",
+             "refusal outcome.", rule),
+            ("untrusted-input.md", "before direct fallback",
+             "When Step 2.2 permits a direct fallback",
+             "considering this fallback.", rule),
+            ("untrusted-input.md", "after launch",
+             'echo "exit=$RC marker=$(cat "$MARK")"; exit "$RC"',
+             "Exit 124 with a marker", rule),
+            (DEEP_STEPS[1], "finder exit",
+             'It emits `{"findings":[...]}`',
+             "**For any other exit 3**", rule),
+            (DEEP_STEPS[2], "judge exit",
+             "Both scripts write the verdict under the key `adversary_verdict`",
+             "**For any other exit 3**", rule),
+            (DEEP_STEPS[2], "direct call result",
+             "run it through `gemini-launch.sh` exactly as that file shows",
+             "failed call.", rule),
+            (DEEP_STEPS[6], "Codex-refusal sweep result",
+             '--out "<RUN_DIR>/recheck-<K>-gemini.json"',
+             "any other exit 3 or exit 1", rule),
+            ("recheck-cap.md", "outcome precedence",
+             "## First lines when Step 2.6 or T5 ends without a sign-off",
+             "before selecting any other outcome", rule),
+            ("recheck-cap.md", "first-line table row",
+             "| How it ended | First line |",
+             "`Not signed off: re-check stopped ", denial),
+        )
+        for name, branch, start, end, expected in cases:
+            with self.subTest(reference=name, branch=branch):
+                _, start_found, rest = norm(read_deep_ref(name)).partition(start)
+                self.assertTrue(start_found, f"Missing branch start: {start!r}")
+                before_end, end_found, _ = rest.partition(end)
+                self.assertTrue(end_found, f"Missing branch end: {end!r}")
+                self.assertIn(expected, before_end)
 
     def test_expected_calls_are_disclosed_separately_from_extras(self):
         text = norm(read_deep_ref("gemini-call-budget.md"))

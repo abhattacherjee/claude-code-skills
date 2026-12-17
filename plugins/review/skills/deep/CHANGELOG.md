@@ -11,6 +11,7 @@ All notable changes to the **deep** skill (was `deep-review`) are documented her
 ### Changed
 
 - The shared dispatch block keeps reviews and live probes read-only. Implementers can start and stop isolated local services they create for tests (#231).
+- Deep and adversarial reviews share one approved Gemini call cap per run. A budget denial ends the review before any retry or fallback and reports `Not signed off: call budget` (#478).
 
 ## [1.12.0] - 2026-12-10
 
