@@ -173,6 +173,69 @@ run "$P"
 [[ $RC -eq 0 && "$OUT" != *"FAIL  agents/"* && "$OUT" != *"PASS  agents/"* ]] && ok "control: a plugin with no agents/ dir prints no agents/ line (rc 0)" || bad "control: a plugin with no agents/ dir prints no agents/ line (rc 0)" "rc=$RC: $OUT"
 
 echo ""
+echo "namespaced plugin references"
+P="$(new_plugin references)"; add_skill "$P" s good
+cat >> "$P/skills/s/SKILL.md" <<'EOF'
+| Agent | Type | Purpose | Key Output |
+|-------|------|---------|------------|
+| **Codebase Verifier** | `feature-dev:code-explorer` | Verify every file path, function name, and data shape | Verified/corrected paths, signatures, shapes |
+| **Architecture Reviewer** | `feature-dev:code-explorer` | Map spec to discovered architecture, identify boundary violations | Architecture alignment report |
+| **Design Simplifier** | `feature-dev:code-architect` | Analyze for over-engineering, suggest simpler approaches | Simplification recommendations |
+| **Test Plan Extractor** | `general-purpose` | Extract testable scenarios, design API/E2E test plan | Test plan using project's discovered test tools |
+
+## MANDATORY
+subagent_type: "feature:one", Skill('elsewhere:two') and Skill(local:missing)
+subagent_type: 'local:agent', Skill("external:three") and subagent_type: remote:four
+Prose `unused:example`, otherSkill(fake:call) and my_subagent_type: unused:name
+| Name | Type |
+|------|------|
+| Misc | `unused:table` |
+
+| Agent | Type | Purpose |
+|-------|------|---------|
+| `unused:label` | general-purpose | `unused:purpose` |
+EOF
+
+ancestor="$TMP"
+while [[ ! -e "$ancestor/.claude-plugin/marketplace.json" && "$ancestor" != / ]]; do
+  ancestor="$(dirname "$ancestor")"
+done
+if [[ ! -e "$ancestor/.claude-plugin/marketplace.json" ]]; then
+  run "$P"
+  [[ $RC == 0 && "$OUT" != *"WARN  skills/s/SKILL.md:"* ]] && ok "standalone plugin" || bad "standalone plugin" "$OUT"
+else
+  echo "  SKIP  standalone fixture inherits $ancestor marketplace"
+fi
+
+mkdir -p "$TMP/.claude-plugin"
+printf '%s\n' '{"plugins":[{"name":"feature-dev"},{"name":"elsewhere"}]}' > "$TMP/.claude-plugin/marketplace.json"
+run "$P"
+if [[ $RC == 0 && "$OUT" == *"WARN  skills/s/SKILL.md:17: local:missing"* &&
+      "$OUT" != *"WARN  skills/s/SKILL.md:11:"* ]]; then
+  ok "parent marketplace supplies the plugin names"
+else
+  bad "parent marketplace supplies the plugin names" "$OUT"
+fi
+market="$P/.claude-plugin/marketplace.json"
+printf '%s\n' '{"plugins":[{"name":"local"},{"name":"feature-extra"}]}' > "$market"
+expected="  WARN  skills/s/SKILL.md:11: feature-dev:code-explorer
+  WARN  skills/s/SKILL.md:12: feature-dev:code-explorer
+  WARN  skills/s/SKILL.md:13: feature-dev:code-architect
+  WARN  skills/s/SKILL.md:17: feature:one
+  WARN  skills/s/SKILL.md:17: elsewhere:two
+  WARN  skills/s/SKILL.md:18: external:three
+  WARN  skills/s/SKILL.md:18: remote:four"
+for entry in "$VALIDATOR" "$REPO_ROOT/plugins/skill-kit/skills/publish/scripts/validate-plugin.sh"; do
+  OUT="$("$entry" "$P" 2>&1)" && RC=0 || RC=$?
+  actual="$(printf '%s\n' "$OUT" | grep -F 'WARN  skills/s/SKILL.md:' || true)"
+  [[ $RC == 0 && "$actual" == "$expected" ]] && ok "$entry namespace warnings" || bad "$entry namespace warnings" "rc=$RC warnings=[$actual]"
+done
+for invalid in '{' '{"plugins":[{}]}'; do
+  printf '%s\n' "$invalid" > "$market"
+  run "$P"
+  [[ $RC == 0 && "$(grep -Fc "WARN  invalid marketplace: $market" <<< "$OUT")" == 1 && "$OUT" != *"WARN  skills/s/SKILL.md:"* ]] && ok "malformed marketplace: $invalid" || bad "malformed marketplace: $invalid" "$OUT"
+done
+
 echo "copies of validate-plugin.sh"
 for c in plugins/skill-kit/skills/publish/scripts/validate-plugin.sh; do
   cmp -s "$REPO_ROOT/scripts/validate-plugin.sh" "$REPO_ROOT/$c" && ok "$c is byte-identical to scripts/validate-plugin.sh" || bad "$c is byte-identical to scripts/validate-plugin.sh" "they differ"
