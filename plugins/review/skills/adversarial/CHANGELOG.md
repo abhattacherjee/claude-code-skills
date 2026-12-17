@@ -8,6 +8,10 @@ All notable changes to the **adversarial** skill (was `adversarial-review`) are 
 
 - Gemini review calls append CLI token counts and caller metadata to `~/.claude/review/gemini-usage.jsonl`, including a separate line for a retry (#471).
 
+### Changed
+
+- Claude dispatches include the shared read-only rule for services and tell reviewers to put proposed state-changing probes in the results file (#231).
+
 ## [1.12.0] - 2026-12-10
 
 ### Added
