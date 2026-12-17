@@ -1,8 +1,13 @@
 """Class sweep: no repo can make the statuslines' git calls run its code (#158).
 
 The two statusline variants exercise the vectors in the README's security table.
-The hook tests check marker absence and Git's effective configuration. Tests that
-use markers check that their fixtures can produce a marker first.
+The submodule-filter, lazy-fetch, diff-driver and old-git transport tests first
+show plain git running the vector (a marker appears), then show the statuslines
+not running it. The index-hook marker test shows only that the hook script works
+(an explicit `git hook run` writes the marker); a stat-dirty fixture then gives
+the statuslines an index refresh to write. The Trace2 test checks that Git sees
+`core.hooksPath=/dev/null` on every statusline call. The `ext::` remote URL test
+checks marker absence only.
 """
 import json
 import os
@@ -114,18 +119,29 @@ def test_index_hook_never_runs(tmp_path, home, bash, variant):
     repo = tmp_path / "r"
     repo.mkdir()
     git(repo, "init", "-q", "-b", "trunk", env=env)
-    git(repo, "commit", "-q", "--allow-empty", "-m", "init", env=env)
+    (repo / "a").write_text("one\n")
+    (repo / "b").write_text("k\n")
+    git(repo, "add", "a", "b", env=env)
+    git(repo, "commit", "-q", "-m", "i", env=env)
     hooks = tmp_path / "hooks"
     hooks.mkdir()
-    marker = repo / "hook-ran"
+    marker = tmp_path / "hook-ran"
     hook = hooks / "post-index-change"
-    hook.write_text("#!/bin/sh\ntouch hook-ran\n")
+    hook.write_text(f"#!/bin/sh\ntouch '{marker}'\n")
     hook.chmod(0o755)
     git(repo, "config", "core.hooksPath", str(hooks), env=env)
 
     git(repo, "hook", "run", "post-index-change", env=env)
     assert marker.exists(), "explicit hook invocation did not write the marker"
     marker.unlink()
+    # Stat-dirty index: a content edit and a stat-only change, on disk only. No git
+    # command runs between here and the script, so nothing refreshes the index first
+    # and the generated variant's `diff --numstat` has an index write to make.
+    # The reference variant runs only `status`, where --no-optional-locks also blocks
+    # the write, so this case cannot catch a missing override there; its override
+    # guard is test_index_hooks_disabled (Trace2).
+    (repo / "a").write_text("two\n")
+    os.utime(repo / "b", (946684800, 946684800))
 
     script = REFERENCE if variant == "reference" else generated(tmp_path, home, "git,git-sync,git-link", bash)
     result = run_script(script, payload(), repo, env, 200, bash)
