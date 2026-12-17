@@ -21,7 +21,7 @@ Format: Monorepo-level events only. For per-skill change details, see `plugins/<
 
 ### Fixed
 
-- **statusline 1.0.4 disables Git hooks on every statusline Git call (#469).**
+- **statusline 1.0.4 disables Git hooks on every statusline Git call (#469).** Rendering the statusline in a checkout cannot run its Git hooks when Git refreshes the index.
 - **Review dispatches now forbid changes to running services (#231).** Reviewers propose probes that need a state change and leave execution to the orchestrator.
 - **A statusline version bump no longer fails `statusline-tests` (#465).** `plugins/statusline/tests/test_structure.py` checks that `plugin.json` and each skill's `metadata.version` are semver and that `plugin.json` matches the CHANGELOG's top version, instead of pinning literal versions.
 - **demo-video 1.3.1, github-board 1.9.1, skill-kit 1.4.4, spec 1.0.8, statusline 1.0.3: skills read their own reference files, never a same-named file in your project (#70).** Every `references/<file>` read site in a SKILL.md is now spelled `${CLAUDE_SKILL_DIR}/references/<file>`, which Claude Code turns into the skill's own path. `scripts/check-skill-commands.py` fails on a bare one, and CI runs that rule (`--only references`) on every plugin except `review` (#462).

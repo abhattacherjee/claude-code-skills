@@ -1,9 +1,8 @@
 """Class sweep: no repo can make the statuslines' git calls run its code (#158).
 
-One test per exec vector found in the sweep (see the README "Security" table). Each runs
-the 3-tier statusline and a generated statusline with every git item, and asserts a marker
-file the repo's code would create never appears. Each setup first proves, with a plain git
-call, that the vector is real. The hook test checks Git's effective configuration.
+The two statusline variants exercise the vectors in the README's security table.
+The hook tests check marker absence and Git's effective configuration. Tests that
+use markers check that their fixtures can produce a marker first.
 """
 import json
 import os
@@ -110,6 +109,31 @@ def test_textconv_and_external_diff_never_run(tmp_path, home, bash):
 
 
 @pytest.mark.parametrize("variant", ["reference", "generated"])
+def test_index_hook_never_runs(tmp_path, home, bash, variant):
+    env = git_env(home)
+    repo = tmp_path / "r"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "trunk", env=env)
+    git(repo, "commit", "-q", "--allow-empty", "-m", "init", env=env)
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    marker = repo / "hook-ran"
+    hook = hooks / "post-index-change"
+    hook.write_text("#!/bin/sh\ntouch hook-ran\n")
+    hook.chmod(0o755)
+    git(repo, "config", "core.hooksPath", str(hooks), env=env)
+
+    git(repo, "hook", "run", "post-index-change", env=env)
+    assert marker.exists(), "explicit hook invocation did not write the marker"
+    marker.unlink()
+
+    script = REFERENCE if variant == "reference" else generated(tmp_path, home, "git,git-sync,git-link", bash)
+    result = run_script(script, payload(), repo, env, 200, bash)
+    assert result.returncode == 0 and "trunk" in result.stdout, result.stderr
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("variant", ["reference", "generated"])
 def test_index_hooks_disabled(tmp_path, home, bash, variant):
     env = git_env(home)
     repo = tmp_path / "r"
@@ -126,7 +150,7 @@ def test_index_hooks_disabled(tmp_path, home, bash, variant):
     os.utime(repo / "b", (946684800, 946684800))
 
     trace = tmp_path / "git-trace.jsonl"
-    script = REFERENCE if variant == "reference" else generated(tmp_path, home, "git", bash)
+    script = REFERENCE if variant == "reference" else generated(tmp_path, home, "git,git-sync,git-link", bash)
     env["GIT_TRACE2_EVENT"] = str(trace)
     env["GIT_TRACE2_CONFIG_PARAMS"] = "core.hooksPath"
     result = run_script(script, payload(), repo, env, 200, bash)
@@ -136,6 +160,9 @@ def test_index_hooks_disabled(tmp_path, home, bash, variant):
     calls = [event for event in events if event["event"] == "start"]
     command = "status" if variant == "reference" else "diff"
     assert any(command in event["argv"] for event in calls)
+    if variant == "generated":
+        assert any("rev-list" in event["argv"] for event in calls)
+        assert any(event["argv"][-3:] == ["remote", "get-url", "origin"] for event in calls)
     hooks_paths = {
         event["sid"]: event["value"]
         for event in events
