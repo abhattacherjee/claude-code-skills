@@ -8,6 +8,10 @@ All notable changes to the **deep** skill (was `deep-review`) are documented her
 
 - Gemini calls carry the review or ship run ID, PR number when available, and light or full lane for usage logging (#471).
 
+### Changed
+
+- The shared dispatch block keeps reviews and live probes read-only. Implementers can start and stop isolated local services they create for tests (#231).
+
 ## [1.12.0] - 2026-12-10
 
 ### Added
