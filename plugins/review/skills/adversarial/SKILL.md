@@ -134,33 +134,12 @@ In the commands below these show as `<RUN_DIR>`, `<ADVERSARY>`, `<MODE>`, `<PR>`
 
 ### Gemini call budget
 
-Before the first Gemini invocation, obtain the user's explicit consent to use Gemini and
-approval of a total call cap, including for a forced adversary, an auto switch, a fallback, or
-an explicit liveness probe. Explain the expected **two calls** (one find and one judge) before
-asking. Explain extra spend separately. A strict judge adds one call. Each wrapper call can
-make one additional call for a parse retry inside the wrapper, and each optional liveness
-probe costs one call.
-
-Set `USAGE_RUN_ID` once from the caller's existing `REVIEW_RUN_ID`, or use the unique
-`RUN_DIR` for a standalone review. Record the approved total as `REVIEW_GEMINI_MAX_CALLS`
-(zero permits no calls). Prefix every Gemini command with
-`REVIEW_RUN_ID="<USAGE_RUN_ID>" REVIEW_GEMINI_MAX_CALLS="<REVIEW_GEMINI_MAX_CALLS>"`.
-Use the same values for find, judge, strict judge, any re-check or direct launcher fallback
-in a calling workflow, and any auto switch. The wrapper's parse retry inherits both values.
-For an explicit liveness probe, use `${CLAUDE_SKILL_DIR}/scripts/pick-adversary.sh --live-check` with the same environment
-and `--pr <PR>` in PR mode.
-
-**Budget denial takes precedence over every step's exit handling.** On exit 3 with
-`ADVERSARY_UNAVAILABLE: call budget reached`, halt the review before any retry or fallback,
-including Claude-only degradation. Set the first report line to `Not signed off: call budget`.
-Ask before higher spend. Resume only after an explicit increase to the total cap, using the
-original run ID and retaining all previous consumption.
+**Read `${CLAUDE_PLUGIN_ROOT}/skills/deep/references/gemini-call-budget.md` before the first Gemini invocation.**
+Apply its outcome before any step's exit handling, retry, or fallback.
 
 ### Step 0 — Pick the adversary
 
 The adversary is the opposing model: Codex first, then Gemini, then Claude-only.
-Default adversary selection is local and uses no Gemini call. Leave the liveness probe off
-by default.
 
 ```bash
 "${CLAUDE_SKILL_DIR}/scripts/pick-adversary.sh"
@@ -177,7 +156,7 @@ GEMINI_INSTALLED GEMINI_VERSION GEMINI_AUTHED INSTALL_HINT        AUTH_HINT
 The exit code matters: 3 means the user forced an adversary that is not usable. Tell the user `ADVERSARY_REASON` in one line.
 
 - **`ADVERSARY=codex`:** every adversary call below runs `codex-review.sh`. No questions.
-- **`ADVERSARY=gemini`:** follow the Gemini call budget before the first invocation, then run `gemini-review.sh` in place of `codex-review.sh`.
+- **`ADVERSARY=gemini`:** follow the Gemini call budget, then use the Gemini commands below.
 - **`ADVERSARY=claude-only`:** no adversary is usable. Show the Codex hint (`CODEX_INSTALL_HINT` or `CODEX_AUTH_HINT`) and the Gemini hint (`INSTALL_HINT` or `AUTH_HINT`), and ASK the user to choose: set up Codex, set up Gemini, or go on Claude-only. After any setup, run the Step 0 command again. If they decline, go on in **degraded Claude-only mode** and print the banner from Degradation Behavior.
 - **Exit code 3:** the user forced an adversary that is not usable. Show the `ADVERSARY_UNAVAILABLE` line from stderr and stop. Do not fall back; the user asked for that model.
 
@@ -218,12 +197,18 @@ Read both files from disk. Merge both arrays. Renumber with unified prefix: `C-0
   --out "<RUN_DIR>/r1-<ADVERSARY>.json"
 ```
 
-With Gemini, run `gemini-review.sh` in place of `codex-review.sh` with the approved budget environment.
+Use this command for Gemini. Apply the shared call budget outcome before handling the exit codes below.
+
+```bash
+REVIEW_RUN_ID="<USAGE_RUN_ID>" REVIEW_GEMINI_MAX_CALLS="<REVIEW_GEMINI_MAX_CALLS>" \
+"${CLAUDE_SKILL_DIR}/scripts/gemini-review.sh" --diff "<DIFF_FILE>" \
+  --mode find --timeout 540 --out "<RUN_DIR>/r1-<ADVERSARY>.json"
+```
 
 **If exit code is 3** (`ADVERSARY_UNAVAILABLE`, or `ADVERSARY_REFUSED` when Codex refused the content):
 
 - `ADVERSARY_FLAG` is set (the user forced this adversary): show the `ADVERSARY_UNAVAILABLE:` or `ADVERSARY_REFUSED:` line and stop the run with exit 3, the same as exit 3 in Step 0. Never fall back to another model or to Claude-only.
-- Codex was picked automatically and `GEMINI_AUTHED=yes`: apply the Gemini consent and cap rule before switching. Once approved, set `ADVERSARY=gemini` for the rest of the run and rerun this step once with the approved budget environment.
+- Codex was picked automatically and `GEMINI_AUTHED=yes`: follow the shared Gemini call budget before switching. Once approved, set `ADVERSARY=gemini` for the rest of the run and rerun this step once with the approved budget environment.
 - Otherwise: go to the R1 path in Degradation Behavior.
 
 **If exit code is 4** (`SECRET_SUSPECTED`): the script found a suspected secret in its input and sent nothing. Exit 4 is not exit 3: never switch to the other model or to Claude-only, because it would get the same input. Show the user the hit lines from stderr (`<path>:<line> <pattern-name>`; the values are never printed) and ask. Rerun the same command with `--allow-secret-match` only if they confirm; otherwise stop the run.
@@ -305,7 +290,13 @@ Write its verdicts to `<RUN_DIR>/r2-claude-verdicts.json` in exactly this shape,
   --out "<RUN_DIR>/r2-<ADVERSARY>-verdicts.json"
 ```
 
-With Gemini, run `gemini-review.sh` in place of `codex-review.sh` with the approved budget environment.
+Use this command for Gemini. Apply the shared call budget outcome before handling the exit codes below.
+
+```bash
+REVIEW_RUN_ID="<USAGE_RUN_ID>" REVIEW_GEMINI_MAX_CALLS="<REVIEW_GEMINI_MAX_CALLS>" \
+"${CLAUDE_SKILL_DIR}/scripts/gemini-review.sh" --diff "<DIFF_FILE>" --findings "<RUN_DIR>/r1-claude.json" \
+  --mode judge --timeout 540 --out "<RUN_DIR>/r2-<ADVERSARY>-verdicts.json"
+```
 
 **If exit code is 3** (`ADVERSARY_UNAVAILABLE`):
 
@@ -344,7 +335,16 @@ The `LOW SIGNAL` banner line is printed only when `synthesize.py` reports `low_s
 
 **Low-signal escalation:** A `low_signal=true` direction means the judge confirmed (or refuted) nearly everything it judged over a meaningful sample, producing little discriminating signal. Before trusting the Survivors list, re-run that direction's judge with maximum skepticism and re-synthesize:
 
-- The adversary rubber-stamping Claude's findings: `"${CLAUDE_SKILL_DIR}/scripts/codex-review.sh" --diff "<DIFF_FILE>" --findings "<RUN_DIR>/r1-claude.json" --mode judge --strict --timeout 540 --out "<RUN_DIR>/r2-<ADVERSARY>-verdicts.json"` (`gemini-review.sh` with Gemini; `--strict`, judge mode only, adds the hardened judge prompt: confirm only when the finding's defect is visible in the diff or source, quoting the offending line verbatim in the reason; otherwise refute)
+- The adversary rubber-stamping Claude's findings: `"${CLAUDE_SKILL_DIR}/scripts/codex-review.sh" --diff "<DIFF_FILE>" --findings "<RUN_DIR>/r1-claude.json" --mode judge --strict --timeout 540 --out "<RUN_DIR>/r2-<ADVERSARY>-verdicts.json"`. With Gemini, use the strict judge command below. In judge mode, `--strict` adds the hardened prompt. Confirm only when the finding's defect is visible in the diff or source, quoting the offending line verbatim in the reason. Otherwise refute.
+
+  ```bash
+  REVIEW_RUN_ID="<USAGE_RUN_ID>" REVIEW_GEMINI_MAX_CALLS="<REVIEW_GEMINI_MAX_CALLS>" \
+  "${CLAUDE_SKILL_DIR}/scripts/gemini-review.sh" --diff "<DIFF_FILE>" --findings "<RUN_DIR>/r1-claude.json" \
+    --mode judge --strict --timeout 540 --out "<RUN_DIR>/r2-<ADVERSARY>-verdicts.json"
+  ```
+
+  Apply the shared Gemini call budget outcome before proceeding.
+
 - Claude rubber-stamping the adversary's findings: first move `<RUN_DIR>/r2-claude-verdicts.json` to `<RUN_DIR>/r2-claude-verdicts.prev.json`, so the old file cannot pass for the new delivery. Then re-spawn the `review:cross-examiner` agent, under the delivery contract, with an explicit instruction for a maximum-skepticism re-judge — refute unless the evidence is unambiguous and cite the proving line
 
 Re-run `synthesize.py` after the escalation pass and relay the updated digest. The `low_signal` flag is informational only — it does not change survivor classification; surviving findings are still those confirmed by the opposing model (see Survivor Rule).

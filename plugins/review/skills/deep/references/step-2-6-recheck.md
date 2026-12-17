@@ -45,7 +45,10 @@ after writing the `phase2-fix` record, note these values and write them into the
        "<SCRIPTS_DIR>/gemini-review.sh" --diff "<RUN_DIR>/fix-range-<FIX_K>.diff" --mode find --id-start "<ID_START>" --timeout 540 --out "<RUN_DIR>/recheck-<K>-gemini.json"
      ```
 
-     (exit 4: as in Step 2.1; exit 3 or 1: stop, threads open, name both failures).
+     Apply the Gemini [budget-denial rule](gemini-call-budget.md) first, before generic stderr or
+     exit 3 handling and before reporting the Codex refusal outcome. On that branch, leave the
+     remaining threads open and end the review before (b).
+     (exit 4: as in Step 2.1; any other exit 3 or exit 1: stop, threads open, name both failures).
      (b) In place of step 3's command, run and post (exit 2: as in step 3)
      `python3 "<SCRIPTS_DIR>/pr-audit.py" recheck --gemini-sweep --prior "<RUN_DIR>/round-<FIX_K>.json" --rechecks "<RUN_DIR>/recheck-<K>-gemini.json" --round "<K>" --head-sha "<FIX_SHA>" --out "<RUN_DIR>/round-<K>.json"`.
      Every earlier finding (Codex's and Claude's) stays open, and the `G-` findings are added

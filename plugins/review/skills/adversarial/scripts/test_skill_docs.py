@@ -855,53 +855,120 @@ class GeminiCallBudgetDocTests(unittest.TestCase):
                     self.assertTrue(example.startswith(prefix), example)
                     self.assertEqual(example.count("gemini-review.sh"), 1, example)
 
-    def test_expected_calls_are_disclosed_separately_from_extras(self):
-        deep = norm((DEEP / "SKILL.md").read_text(encoding="utf-8"))
-        adv = norm(SKILL.read_text(encoding="utf-8"))
-        self.assertIn("one call for find and one for judge in legacy or tiered full review", deep)
-        self.assertIn("one call for the first re-check", deep)
-        self.assertIn("one find and one re-check if signing off", deep)
-        self.assertIn("expected **two calls** (one find and one judge) before asking", adv)
+    def test_adversarial_gemini_examples_prefix_both_budget_variables(self):
+        skill = SKILL.read_text(encoding="utf-8")
+        code = fenced_code(skill).replace("\\\n", " ")
+        commands = [norm(line).strip() for line in code.splitlines()
+                    if "gemini-review.sh" in line and "→" not in line]
+        self.assertEqual(len(commands), 3, commands)
+        env_prefix = ('REVIEW_RUN_ID="<USAGE_RUN_ID>" '
+                      'REVIEW_GEMINI_MAX_CALLS="<REVIEW_GEMINI_MAX_CALLS>" ')
+        invocation_prefix = env_prefix + '"${CLAUDE_SKILL_DIR}/scripts/gemini-review.sh" '
+        modes = []
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertTrue(command.startswith(invocation_prefix), command)
+                self.assertEqual(command.count("gemini-review.sh"), 1, command)
+                mode = re.search(r" --mode (find|judge)\b", command)
+                self.assertIsNotNone(mode, command)
+                modes.append((mode.group(1), "--strict" in command.split()))
+        self.assertCountEqual(modes, [("find", False), ("judge", False), ("judge", True)])
+        self.assertCountEqual(
+            [norm(command).strip() for command in review_commands(skill)
+             if "gemini-review.sh" in command],
+            [command.removeprefix(env_prefix) for command in commands],
+        )
 
-    def test_both_skills_require_one_approved_budget_across_gemini_paths(self):
-        for skill in (DEEP / "SKILL.md", SKILL):
+    def test_deep_budget_denial_precedes_generic_failure_paths(self):
+        rule = "[budget-denial rule](gemini-call-budget.md)"
+        for name, later in (
+            (DEEP_STEPS[1], "**For any other exit 3**"),
+            (DEEP_STEPS[2], "**For any other exit 3**"),
+            (DEEP_STEPS[6], "any other exit 3 or exit 1"),
+            ("tiered-lane.md", "On any other exit 3 or on"),
+            ("untrusted-input.md", "All remaining non-zero exits"),
+        ):
+            with self.subTest(reference=name):
+                text = norm(read_deep_ref(name))
+                self.assertLess(text.index(rule), text.index(later))
+        table = norm(read_deep_ref("recheck-cap.md"))
+        denial = f"| Gemini {rule}, including during a sweep | `Not signed off: call budget` |"
+        self.assertLess(table.index(denial), table.index("`Not signed off: re-check stopped "))
+
+    def test_expected_calls_are_disclosed_separately_from_extras(self):
+        text = norm(read_deep_ref("gemini-call-budget.md"))
+        for rule in (
+            "Standalone adversarial, deep legacy, and deep tiered full each expect two calls, "
+            "one for find and one for judge",
+            "A tiered sign-off adds one call for the first re-check",
+            "Deep tiered light expects one find and one re-check if signing off. It skips the Gemini judge",
+            "A Codex refusal sweep costs one Gemini find call",
+            "Explain extra spend separately. Count one call for each strict judge, further judge "
+            "or re-check, or alternate direct launcher fallback",
+        ):
+            self.assertIn(rule, text)
+
+    def test_both_skills_read_the_shared_contract_and_apply_its_outcome(self):
+        for skill, path in (
+            (DEEP / "SKILL.md", "${CLAUDE_SKILL_DIR}/references/gemini-call-budget.md"),
+            (SKILL, "${CLAUDE_PLUGIN_ROOT}/skills/deep/references/gemini-call-budget.md"),
+        ):
             with self.subTest(skill=skill.parent.name):
                 text = norm(skill.read_text(encoding="utf-8"))
-                for rule in (
-                    "Before the first Gemini invocation",
-                    "explicit consent",
-                    "auto switch",
-                    "find, judge, strict judge",
-                    "direct launcher fallback",
-                    "one additional call for a parse retry inside the wrapper",
-                    "liveness probe costs one call",
-                    "Budget denial takes precedence over every step's exit handling",
-                    "exit 3 with `ADVERSARY_UNAVAILABLE: call budget reached`",
-                    "before any retry or fallback",
-                    "first report line to `Not signed off: call budget`",
-                    "Ask before higher spend",
-                    "explicit increase to the total cap, using the original run ID and retaining all previous consumption",
-                ):
-                    self.assertIn(rule, text)
-                budget_setup = norm(read_deep_ref("audit-trail.md")) if skill.parent == DEEP else text
-                self.assertIn('REVIEW_RUN_ID="<USAGE_RUN_ID>" REVIEW_GEMINI_MAX_CALLS="<REVIEW_GEMINI_MAX_CALLS>"',
-                              budget_setup)
-                self.assertIn("zero permits no calls", budget_setup)
+                self.assertIn(f"Read `{path}` before the first Gemini invocation", text)
+                self.assertIn("Apply its outcome before any step's exit handling, retry, or fallback", text)
+
+    def test_shared_contract_requires_one_approved_budget_across_gemini_paths(self):
+        text = norm(read_deep_ref("gemini-call-budget.md"))
+        for rule in (
+            "Before the first Gemini invocation",
+            "explicit consent to use Gemini and approval of a total call cap",
+            "when Gemini is forced",
+            "auto switch",
+            "caller's existing `REVIEW_RUN_ID`",
+            "ship start event ID",
+            "deep's `RUN_ID`",
+            "unique `RUN_DIR` for standalone adversarial review",
+            "zero permits no calls",
+            'REVIEW_RUN_ID="<USAGE_RUN_ID>" REVIEW_GEMINI_MAX_CALLS="<REVIEW_GEMINI_MAX_CALLS>"',
+            "find, judge, strict judge, all re-checks, direct launcher fallback, probes, and any auto switch",
+            "The wrapper's parse retry inherits both values",
+            "one additional call for a parse retry inside the wrapper",
+            "liveness probe costs one call",
+            "applies within the re-check round cap",
+            "Ask before higher spend",
+            "After an explicit increase to the total cap, replace only the cap, using the original "
+            "run ID and retaining all previous consumption",
+        ):
+            self.assertIn(rule, text)
+
+    def test_budget_denial_requires_exact_trusted_marker_and_stops_all_lanes(self):
+        text = norm(read_deep_ref("gemini-call-budget.md"))
+        for rule in (
+            "Budget denial takes precedence over every step's exit handling",
+            "requires both exit 3 and the exact line `ADVERSARY_UNAVAILABLE: call budget reached` "
+            "on trusted stderr",
+            "match the entire stderr after removing trailing newlines",
+            "Exit 3 alone follows the step's ordinary exit handling",
+            "halt the entire review across all lanes and threads before any retry or fallback, "
+            "including Claude-only degradation",
+            "Leave unresolved threads open",
+            "first report line to `Not signed off: call budget`",
+            "resume only after the user explicitly approves an increase under the same run ID",
+        ):
+            self.assertIn(rule, text)
 
     def test_default_selection_is_local_and_opt_in_probe_is_counted(self):
-        for skill, selection_doc in ((DEEP / "SKILL.md", read_deep_step(0)),
-                                     (SKILL, SKILL.read_text(encoding="utf-8"))):
-            with self.subTest(skill=skill.parent.name):
-                text = norm(skill.read_text(encoding="utf-8"))
-                self.assertIn("Default adversary selection is local and uses no Gemini call", text)
-                self.assertIn("Leave the liveness probe off by default", text)
-                prefix = ("${CLAUDE_PLUGIN_ROOT}/skills/adversarial/scripts/" if skill.parent == DEEP
-                          else "${CLAUDE_SKILL_DIR}/scripts/")
-                self.assertIn(f"`{prefix}pick-adversary.sh --live-check` with the same environment", text)
-                defaults = [line for line in fenced_code(selection_doc).splitlines()
-                            if "pick-adversary.sh" in line]
-                self.assertEqual(len(defaults), 1)
-                self.assertTrue(defaults[0].endswith('/pick-adversary.sh"'), defaults)
+        text = norm(read_deep_ref("gemini-call-budget.md"))
+        self.assertIn("Default adversary selection is local and uses no Gemini call", text)
+        self.assertIn("Leave the liveness probe off by default", text)
+        self.assertIn("`<SCRIPTS_DIR>/pick-adversary.sh --live-check` with the same environment "
+                      "and add `--pr <PR>` in PR mode", text)
+        for doc in (read_deep_step(0), SKILL.read_text(encoding="utf-8")):
+            defaults = [line for line in fenced_code(doc).splitlines()
+                        if "pick-adversary.sh" in line]
+            self.assertEqual(len(defaults), 1)
+            self.assertTrue(defaults[0].endswith('/pick-adversary.sh"'), defaults)
 
 
 PERL_ALARM = "perl -e 'alarm 540; exec @ARGV' "
@@ -1095,7 +1162,7 @@ class TimeoutFlagDocTests(unittest.TestCase):
     reach for `timeout`, which macOS does not have (exit 127 before the review)."""
 
     # Exact counts (tests I5): a command that drops out of the extractor's view fails.
-    DOCS = (("adversarial", SKILL, 4), ("deep", DEEP / "SKILL.md", 0))
+    DOCS = (("adversarial", SKILL, 7), ("deep", DEEP / "SKILL.md", 0))
     REF_COUNTS = {
         "step-2-1-r1-discovery.md": 2,
         "step-2-2-r2-cross-examination.md": 2,
