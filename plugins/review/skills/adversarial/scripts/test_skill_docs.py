@@ -685,6 +685,7 @@ class DeepReviewDocTests(unittest.TestCase):
             lines.update(re.findall(r"`(Not signed off: [^`]*)`", norm(text)))
         self.assertGreaterEqual(len(lines), 7, sorted(lines))
         expected_tokens = {
+            "call budget": "other",
             "re-check cap reached": "cap",
             "no cross-model pass": "claude-only",
             "redesign needed": "stopped",
@@ -825,11 +826,62 @@ class DeepReviewDocTests(unittest.TestCase):
 # policy and settings, uses a minimal env and bounds the call with run_bounded.py (#53, #363).
 FALLBACK_LINE = (
     'set -e; RC=0; MARK="$(mktemp /tmp/deep-gemini-timeout.XXXXXX)"; trap \'rm -f "$MARK"\' EXIT; '
-    'REVIEW_RUN_ID="<USAGE_RUN_ID>" REVIEW_GEMINI_PR="<PR>" '
+    'REVIEW_RUN_ID="<USAGE_RUN_ID>" REVIEW_GEMINI_MAX_CALLS="<REVIEW_GEMINI_MAX_CALLS>" '
+    'REVIEW_GEMINI_PR="<PR>" '
     '"<SCRIPTS_DIR>/gemini-launch.sh" 540 "<RUN_DIR>/r2-gemini-prompt.txt" "<RUN_DIR>/r2-gemini-raw.json" '
     '"<RUN_DIR>/r2-gemini-stderr.txt" "$MARK" gemini-2.5-pro '
     '"Follow the instructions block at the start of this input." || RC=$?; '
     'echo "exit=$RC marker=$(cat "$MARK")"; exit "$RC"')
+
+
+class GeminiCallBudgetDocTests(unittest.TestCase):
+    def test_expected_calls_are_disclosed_separately_from_extras(self):
+        deep = norm((DEEP / "SKILL.md").read_text(encoding="utf-8"))
+        adv = norm(SKILL.read_text(encoding="utf-8"))
+        self.assertIn("one call for find and one for judge in legacy or tiered full review", deep)
+        self.assertIn("one call for the first re-check", deep)
+        self.assertIn("one find and one re-check if signing off", deep)
+        self.assertIn("expected **two calls** (one find and one judge) before asking", adv)
+
+    def test_both_skills_require_one_approved_budget_across_gemini_paths(self):
+        for skill in (DEEP / "SKILL.md", SKILL):
+            with self.subTest(skill=skill.parent.name):
+                text = norm(skill.read_text(encoding="utf-8"))
+                for rule in (
+                    "Before the first Gemini invocation",
+                    "explicit consent",
+                    "auto switch",
+                    "find, judge, strict judge",
+                    "direct launcher fallback",
+                    "one additional call for a parse retry inside the wrapper",
+                    "liveness probe costs one call",
+                    "Budget denial takes precedence over every step's exit handling",
+                    "exit 3 with `ADVERSARY_UNAVAILABLE: call budget reached`",
+                    "before any retry or fallback",
+                    "first report line to `Not signed off: call budget`",
+                    "Ask before higher spend",
+                    "explicit increase to the total cap, using the original run ID and retaining all previous consumption",
+                ):
+                    self.assertIn(rule, text)
+                budget_setup = norm(read_deep_ref("audit-trail.md")) if skill.parent == DEEP else text
+                self.assertIn('REVIEW_RUN_ID="<USAGE_RUN_ID>" REVIEW_GEMINI_MAX_CALLS="<REVIEW_GEMINI_MAX_CALLS>"',
+                              budget_setup)
+                self.assertIn("zero permits no calls", budget_setup)
+
+    def test_default_selection_is_local_and_opt_in_probe_is_counted(self):
+        for skill, selection_doc in ((DEEP / "SKILL.md", read_deep_step(0)),
+                                     (SKILL, SKILL.read_text(encoding="utf-8"))):
+            with self.subTest(skill=skill.parent.name):
+                text = norm(skill.read_text(encoding="utf-8"))
+                self.assertIn("Default adversary selection is local and uses no Gemini call", text)
+                self.assertIn("Leave the liveness probe off by default", text)
+                self.assertRegex(text, r"`pick-adversary\.sh --live-check` with the same environment")
+                defaults = [line for line in fenced_code(selection_doc).splitlines()
+                            if "pick-adversary.sh" in line]
+                self.assertEqual(len(defaults), 1)
+                self.assertTrue(defaults[0].endswith('/pick-adversary.sh"'), defaults)
+
+
 PERL_ALARM = "perl -e 'alarm 540; exec @ARGV' "
 REVIEW_SCRIPT_CALL = re.compile(
     r'"(?:\$\{CLAUDE_(?:SKILL_DIR|PLUGIN_ROOT)\}[^"]*|<SCRIPTS_DIR>)/(?:codex|gemini)-review\.sh"'
@@ -1177,7 +1229,7 @@ class UntrustedInputDocTests(unittest.TestCase):
                 self.assertEqual([(h[0], h[3]) for h in hits], [("skills/deep/SKILL.md", "gemini")])
 
     def test_the_direct_gemini_fallback_is_the_pinned_launcher_line(self):
-        step = section(self.ref, "3. Run this single Bash command", "The launcher passes")
+        step = section(self.ref, "3. Run this single Bash command", "On exit 3 with")
         lines = fenced_code(step).strip().splitlines()
         self.assertEqual(lines, [FALLBACK_LINE])
 

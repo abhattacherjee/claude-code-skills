@@ -24,11 +24,10 @@ Step 0 picks the adversary: **Codex** when the Codex CLI is installed and logged
 - `-c project_doc_max_bytes=0` and `-c project_doc_fallback_filenames=[]`, so the reviewed repo's `AGENTS.md` cannot instruct Codex; `-c skills.include_instructions=false`, so its `.agents/skills` cannot either — that setting defaults to true, so a repo's own skill instructions would otherwise land in the prompt. A repo's `.codex/config.toml` applies only to trusted repos, and trust lives in the `config.toml` that is ignored;
 - `-s read-only`, the diff and findings on a stdin pipe that is closed after writing, and a timeout per Codex call (default 540 s, `CODEX_REVIEW_TIMEOUT`) that kills Codex's whole process group. A SIGTERM or SIGINT sent to `codex-review.sh` kills that group too, removes its temp dirs, and exits 128+N.
 
-Gemini review calls append one metadata line per attempt to
+Gemini review calls append one metadata line per started invocation to
 `~/.claude/review/gemini-usage.jsonl`. The log records token counts for the model
-names in CLI stats, which are requested names in Gemini CLI 0.46. Set
-`REVIEW_RUN_ID` to link calls in a review or ship run, and pass `--pr` and
-`--lane` when available.
+names in CLI stats, which are requested names in Gemini CLI 0.46. Use the
+Gemini call budget below and pass `--pr` and `--lane` when available.
 The `repo` field uses `owner/name` from the Git origin URL, including in a
 linked worktree. A repository with no remotes uses its Git toplevel name.
 
@@ -133,9 +132,35 @@ The Bash tool keeps no shell variables between calls. Every command below spells
 
 In the commands below these show as `<RUN_DIR>`, `<ADVERSARY>`, `<MODE>`, `<PR>`, `<DIFF_FILE>` and so on. Replace each with the real value before you run the command. Never write one as a shell variable such as `$RUN_DIR`; it would be empty.
 
+### Gemini call budget
+
+Before the first Gemini invocation, obtain the user's explicit consent to use Gemini and
+approval of a total call cap, including for a forced adversary, an auto switch, a fallback, or
+an explicit liveness probe. Explain the expected **two calls** (one find and one judge) before
+asking. Explain extra spend separately. A strict judge adds one call. Each wrapper call can
+make one additional call for a parse retry inside the wrapper, and each optional liveness
+probe costs one call.
+
+Set `USAGE_RUN_ID` once from the caller's existing `REVIEW_RUN_ID`, or use the unique
+`RUN_DIR` for a standalone review. Record the approved total as `REVIEW_GEMINI_MAX_CALLS`
+(zero permits no calls). Prefix every Gemini command with
+`REVIEW_RUN_ID="<USAGE_RUN_ID>" REVIEW_GEMINI_MAX_CALLS="<REVIEW_GEMINI_MAX_CALLS>"`.
+Use the same values for find, judge, strict judge, any re-check or direct launcher fallback
+in a calling workflow, and any auto switch. The wrapper's parse retry inherits both values.
+For an explicit liveness probe, use `pick-adversary.sh --live-check` with the same environment
+and `--pr <PR>` in PR mode.
+
+**Budget denial takes precedence over every step's exit handling.** On exit 3 with
+`ADVERSARY_UNAVAILABLE: call budget reached`, halt the review before any retry or fallback,
+including Claude-only degradation. Set the first report line to `Not signed off: call budget`.
+Ask before higher spend. Resume only after an explicit increase to the total cap, using the
+original run ID and retaining all previous consumption.
+
 ### Step 0 — Pick the adversary
 
 The adversary is the opposing model: Codex first, then Gemini, then Claude-only.
+Default adversary selection is local and uses no Gemini call. Leave the liveness probe off
+by default.
 
 ```bash
 "${CLAUDE_SKILL_DIR}/scripts/pick-adversary.sh"
@@ -152,7 +177,7 @@ GEMINI_INSTALLED GEMINI_VERSION GEMINI_AUTHED INSTALL_HINT        AUTH_HINT
 The exit code matters: 3 means the user forced an adversary that is not usable. Tell the user `ADVERSARY_REASON` in one line.
 
 - **`ADVERSARY=codex`:** every adversary call below runs `codex-review.sh`. No questions.
-- **`ADVERSARY=gemini`:** every adversary call below runs `gemini-review.sh` in place of `codex-review.sh`. No questions.
+- **`ADVERSARY=gemini`:** follow the Gemini call budget before the first invocation, then run `gemini-review.sh` in place of `codex-review.sh`.
 - **`ADVERSARY=claude-only`:** no adversary is usable. Show the Codex hint (`CODEX_INSTALL_HINT` or `CODEX_AUTH_HINT`) and the Gemini hint (`INSTALL_HINT` or `AUTH_HINT`), and ASK the user to choose: set up Codex, set up Gemini, or go on Claude-only. After any setup, run the Step 0 command again. If they decline, go on in **degraded Claude-only mode** and print the banner from Degradation Behavior.
 - **Exit code 3:** the user forced an adversary that is not usable. Show the `ADVERSARY_UNAVAILABLE` line from stderr and stop. Do not fall back; the user asked for that model.
 
@@ -193,12 +218,12 @@ Read both files from disk. Merge both arrays. Renumber with unified prefix: `C-0
   --out "<RUN_DIR>/r1-<ADVERSARY>.json"
 ```
 
-With Gemini, run `gemini-review.sh` in place of `codex-review.sh`.
+With Gemini, run `gemini-review.sh` in place of `codex-review.sh` with the approved budget environment.
 
 **If exit code is 3** (`ADVERSARY_UNAVAILABLE`, or `ADVERSARY_REFUSED` when Codex refused the content):
 
 - `ADVERSARY_FLAG` is set (the user forced this adversary): show the `ADVERSARY_UNAVAILABLE:` or `ADVERSARY_REFUSED:` line and stop the run with exit 3, the same as exit 3 in Step 0. Never fall back to another model or to Claude-only.
-- Codex was picked automatically and `GEMINI_AUTHED=yes`: switch to Gemini for the whole run (`ADVERSARY` is now `gemini`; run `gemini-review.sh` from here on), tell the user, and rerun this step once.
+- Codex was picked automatically and `GEMINI_AUTHED=yes`: apply the Gemini consent and cap rule before switching. Once approved, set `ADVERSARY=gemini` for the rest of the run and rerun this step once with the approved budget environment.
 - Otherwise: go to the R1 path in Degradation Behavior.
 
 **If exit code is 4** (`SECRET_SUSPECTED`): the script found a suspected secret in its input and sent nothing. Exit 4 is not exit 3: never switch to the other model or to Claude-only, because it would get the same input. Show the user the hit lines from stderr (`<path>:<line> <pattern-name>`; the values are never printed) and ask. Rerun the same command with `--allow-secret-match` only if they confirm; otherwise stop the run.
@@ -280,7 +305,7 @@ Write its verdicts to `<RUN_DIR>/r2-claude-verdicts.json` in exactly this shape,
   --out "<RUN_DIR>/r2-<ADVERSARY>-verdicts.json"
 ```
 
-With Gemini, run `gemini-review.sh` in place of `codex-review.sh`.
+With Gemini, run `gemini-review.sh` in place of `codex-review.sh` with the approved budget environment.
 
 **If exit code is 3** (`ADVERSARY_UNAVAILABLE`):
 
@@ -405,6 +430,8 @@ A finding reaches the **Survivors** section only when the **opposing model** con
 Nothing is ever silently discarded.
 
 ## Degradation Behavior
+
+Apply the Gemini call budget stop rule before the exit 3 paths below.
 
 If the adversary's script (`codex-review.sh` or `gemini-review.sh`) exits 3 (not installed, not logged in, no credential, a network error, a timeout, a tripped isolation canary, or no valid JSON after one retry) at **either** the R1 find step or the R2 judge step:
 

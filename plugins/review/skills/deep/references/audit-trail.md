@@ -42,12 +42,16 @@ Keep these values in your notes for the whole run:
 - `PR`: the PR number in PR mode; none in local mode.
 - `NO_POST`: true when the user asked not to post to the PR.
 
-For Gemini usage logging, set `USAGE_RUN_ID` to the ship start event ID when
-ship starts the review, or to the review's `RUN_ID` otherwise. Reuse a
-`REVIEW_RUN_ID` already provided by ship. Prefix each Gemini command with
-`REVIEW_RUN_ID="<USAGE_RUN_ID>"`. Add `--pr <PR>` in PR mode and omit it in
-local mode. Add `--lane light` on the light path. The other paths use the
-wrapper's default `full` lane.
+For Gemini budgeting and usage logging, use the `REVIEW_RUN_ID` already provided by ship as
+`USAGE_RUN_ID`. If ship starts the review without one, use the ship start event ID. Otherwise
+use the review's `RUN_ID`. Keep that value for the whole run. After explicit consent and cap
+approval per SKILL.md's Gemini call budget, record the approved total as
+`REVIEW_GEMINI_MAX_CALLS` (zero permits no calls). Prefix every Gemini command with
+`REVIEW_RUN_ID="<USAGE_RUN_ID>" REVIEW_GEMINI_MAX_CALLS="<REVIEW_GEMINI_MAX_CALLS>"`,
+even when the step's example omits the prefix. After an explicit increase, replace only the
+cap and keep all previous consumption under the original run ID. For wrapper calls, add
+`--pr <PR>` in PR mode and omit it in local mode. Add `--lane light` on the light path.
+The other paths use the wrapper's default `full` lane.
 
 ## After each round
 

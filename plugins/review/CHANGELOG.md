@@ -7,6 +7,7 @@ All notable changes to the **review** plugin are documented here.
 ### Added
 
 - Gemini reviews write one private usage record per CLI call. Review runs pass caller metadata so the records can be matched to a PR or ship run (#471).
+- Gemini reviews can share an approved call cap across retries, re-checks, and opt-in liveness probes. The launcher stops before the next call would exceed the cap (#478).
 
 ## [1.14.0] - 2026-12-10
 

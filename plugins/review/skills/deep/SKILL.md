@@ -116,6 +116,34 @@ Goal: cross-model confirmation. A finding only "survives" when the *opposing* mo
 single-model findings are retained as UNCONFIRMED, never silently dropped. The opposing model, the
 adversary, is Codex, else Gemini, else a second independent Claude agent.
 
+**Gemini call budget**
+
+Follow this rule in both lanes, including the tiered light path. Default adversary selection is
+local and uses no Gemini call. Leave the liveness probe off by default. Before the first Gemini
+invocation, explain the expected calls and obtain the user's explicit consent to use Gemini and
+approval of a total call cap. This also applies when Gemini is forced, when an auto switch
+selects it, and when the first use is a fallback or an explicit liveness probe.
+
+- Expect one call for find and one for judge in legacy or tiered full review. A tiered sign-off
+  adds one call for the first re-check. The tiered light path skips the Gemini judge, so expect
+  one find and one re-check if signing off. A Codex refusal sweep costs one Gemini find call.
+- Explain extra spend separately. Count one call for each strict judge, further judge or
+  re-check, or alternate direct launcher fallback. Each wrapper call can make one additional
+  call for a parse retry inside the wrapper. Each optional liveness probe costs one call.
+
+Use the stable `USAGE_RUN_ID` and approved `REVIEW_GEMINI_MAX_CALLS` from
+[`audit-trail.md` setup](references/audit-trail.md#setup-phase-0) on every Gemini command,
+including find, judge, strict judge, all re-checks, the alternate direct launcher fallback,
+and any auto switch. The wrapper's parse retry inherits the same run ID and cap. For an
+explicit liveness probe, use `pick-adversary.sh --live-check` with the same environment and
+`--pr <PR>` in PR mode. The Gemini call cap also applies within the re-check round cap.
+
+**Budget denial takes precedence over every step's exit handling.** On exit 3 with
+`ADVERSARY_UNAVAILABLE: call budget reached`, halt the review before any retry or fallback,
+including Claude-only degradation. Set the first report line to `Not signed off: call budget`.
+Ask before higher spend. Resume only after an explicit increase to the total cap, using the
+original run ID and retaining all previous consumption.
+
 Each step lives in its own reference. Read a step's reference in full at the point the table
 names, before you act on that step. After a compaction, read it again: the re-attached SKILL.md
 does not hold the steps. The legacy lane (`--lane legacy` or `--phase2-only`) reads them in
