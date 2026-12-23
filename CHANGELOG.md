@@ -7,6 +7,10 @@ Format: Monorepo-level events only. For per-skill change details, see `plugins/<
 
 ## [Unreleased]
 
+### Changed
+
+- Synced harden-repo hooks to v1.6.1 (fleet-sync).
+
 ### Added
 
 - **Gemini reviews can enforce an approved call cap (#478).** The shared launcher counts retries, re-checks, and opt-in liveness probes against the same limit. A review stops before it would exceed the cap.

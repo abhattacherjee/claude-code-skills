@@ -9,43 +9,42 @@ set -eo pipefail
 
 echo "🔍 Checking for secrets in staged files..."
 
-# Check for common secret patterns in added lines only (exclude harden-repo's own
-# installed scripts, docs/, hooks, CI).
-# Scanning only '+' lines avoids blocking commits that remove leaked secrets.
-#
-# The shipped exclusion list is deliberately minimal and generic. Anything
-# listed here is never scanned in ANY repo hardened from now on, so repo-
-# specific exclusions are opt-in DATA rather than shipped code: an optional
-# `.secret-scan-excludes` file at the repo root, one git pathspec per line,
-# blank lines and '#' comments ignored. A repo that does codegen or scaffolding
-# under, say, templates/ can exclude it there without every other repo
-# inheriting the blind spot.
-#
-# That file is an attack surface — anyone who can commit can widen the scan's
-# blind spot by adding a line to it — which is precisely why every exclusion it
-# contributes is announced on stdout on every run. An exclusion nobody can see
-# IS the silent failure. Do not make this announcement conditional or quiet.
-#
-# The scripts/ entries name harden-repo's five installed artifacts one by one
-# rather than excluding the directory. `:!scripts/*` meant those five files --
-# they hold the scan's own detection patterns, so scanning them would make the
-# gate block itself -- but consumer repos keep their own scripts there too
-# (measured: yellowstone-photography has scripts/verify-build.sh, local-llm has
-# scripts/test-gates.sh). The blanket entry turned the content scan off for
-# those, so an AKIA-shaped string staged in one passed clean AND
-# commit-preflight still attested `secrets,` (#84).
+# Scan added lines so removing an old secret stays possible.
+# Exclude the installed files that define the scan patterns. Single-character
+# globs keep Git from treating the paths as directory prefixes.
+# Repos can add their own exclusions in .secret-scan-excludes, one literal, repo-relative
+# file path per line. The script reports those entries because they reduce scan coverage.
 EXCLUDES=(
-  ':!scripts/bump-version.sh' ':!scripts/check-assertion-strength.sh'
-  ':!scripts/commit-preflight.sh' ':!scripts/git-flow-finish.sh'
-  ':!scripts/pre-commit.sh'
-  ':!docs/*' ':!*.md' ':!.claude/hooks/*' ':!.github/workflows/*'
+  ':!scripts/pre-commit.s[h]'
+  ':!.github/workflows/ci.ym[l]'
+)
+# Force a text patch even when Git attributes mark a path as binary.
+# Use the same flags for coverage notices and actual scanning.
+SCAN_DIFF_OPTIONS=(
+  --no-color --no-ext-diff --no-textconv --no-renames --no-relative --no-prefix
+  --submodule=short --text --unified=0 --inter-hunk-context=0 --output-indicator-new='>'
 )
 # Snapshot of the shipped half, kept so the "did the DATA FILE empty the scan?"
 # check below can compare what the shipped list alone would have scanned
 # against what actually gets scanned. Taken before any extras are appended.
 SHIPPED_EXCLUDES=("${EXCLUDES[@]}")
 EXTRA_EXCLUDES=()
+EXTRA_PATHS=()
 EXCLUDES_FILE=".secret-scan-excludes"
+
+# Tests can replace this assignment to verify invalid patterns fail closed.
+SECRET_PATTERN="(sk-[a-zA-Z0-9_-]{20,}|AKIA[0-9A-Z]{16}|private[_]key|-----BEGIN.*PRIVATE[ ]KEY-----|ghp_[a-zA-Z0-9]{36}|gho_[a-zA-Z0-9]{36}|github_pat_[a-zA-Z0-9_]{82}|xox[bsapr]-[a-zA-Z0-9-]+|password[[:space:]]*[:=][[:space:]]*['\"][^'\"]{8,})"
+
+scan_tab=$'\t'
+scan_pattern="^[^${scan_tab}]*${scan_tab}.*${SECRET_PATTERN}"
+# The matcher must support ERE repeat counts even when the diff is empty.
+canary_status=0
+printf 'canary:1\tAK%s%016d\n' IA 0 |
+  LC_ALL=C grep -E "$scan_pattern" >/dev/null 2>&1 || canary_status=$?
+if [ "$canary_status" -ne 0 ]; then
+  echo "❌ ERROR: the secret content scan could not run (matcher self-test exit $canary_status)."
+  exit 1
+fi
 
 # The announcement is the only thing that makes an attacker-influenceable
 # exclusion list acceptable, so it has to be un-forgeable. Entries reach a
@@ -59,42 +58,53 @@ EXCLUDES_FILE=".secret-scan-excludes"
 # — the script's own '   - ' prefix still marks the line — but collapsing the
 # tab costs nothing and removes the trick.
 sanitize_for_display() {
+  if printf '%s\n' "$1" | LC_ALL=C grep -E "$SECRET_PATTERN" >/dev/null 2>&1; then
+    printf '%s' '<redacted path>'
+    return
+  fi
   printf '%s' "$1" | LC_ALL=C tr '\t' ' ' | LC_ALL=C tr -c '[:print:][:blank:]' '?'
 }
 
-if [ -f "$EXCLUDES_FILE" ]; then
-  # `|| [ -n "$line" ]` is load-bearing: plain `read` returns non-zero at EOF
-  # even when it did read a final line that lacks a trailing newline, and the
-  # naive loop silently drops that line — i.e. silently scans a path the repo
-  # believes it excluded.
+# A plain Git pathspec can match a directory and all its children. After
+# validating the literal path, a one-byte class anchors the match to the file.
+literal_exclusion() {
+  local LC_ALL=C
+  printf ':(top,glob,exclude)%s[\\%s]' "${1%?}" "${1: -1}"
+}
+
+if [ -f "$EXCLUDES_FILE" ] && [ -r "$EXCLUDES_FILE" ]; then
+  # Read a single snapshot and ignore data containing NUL rather than silently
+  # dropping the byte and applying the resulting path.
+  if IFS= read -r -d '' excludes_data < "$EXCLUDES_FILE"; then
+    echo "⚠️  Ignoring $EXCLUDES_FILE because it contains a NUL byte."
+    excludes_data=""
+  fi
   excludes_line_no=0
-  while IFS= read -r line || [ -n "$line" ]; do
+  while IFS= read -r line; do
     excludes_line_no=$((excludes_line_no + 1))
-    # A CRLF-saved file and a leading UTF-8 BOM both yield entries that match
-    # nothing while still being announced as active. That fails closed — the
-    # path is scanned, not skipped — but the announcement then tells the user a
-    # path is excluded when it is not, and the announcement is the thing they
-    # are supposed to trust. Normalise both so it agrees with the pathspec.
     line="${line%$'\r'}"
     if [ "$excludes_line_no" -eq 1 ]; then
       line="${line#$'\xef\xbb\xbf'}"
     fi
-    # Leading whitespace is stripped for the comment test ONLY: `  # note` used
-    # to become the pathspec `:!  # note`, inert yet announced as a real
-    # exclusion. The entry itself is still taken verbatim — a git pathspec can
-    # legitimately contain spaces, so general trimming would silently change
-    # what it matches. Only blank and '#' lines are skipped.
+    # Strip indentation for the comment test only. It may be part of a path.
     line_body="${line#"${line%%[!$' \t']*}"}"
     case "$line_body" in
       ''|'#'*) continue ;;
     esac
-    EXTRA_EXCLUDES+=(":!$line")
-    EXCLUDES+=(":!$line")
-  done < "$EXCLUDES_FILE"
+    case "$line" in
+      *'*'*|*'?'*|*'['*|*']'*|*'\'*|:*|/*|*/|*//*|.|..|./*|../*|*/./*|*/../*|*/.|*/..)
+        echo "⚠️  Ignoring $EXCLUDES_FILE:$excludes_line_no. Use a literal repository-relative file path."
+        continue
+        ;;
+    esac
+    EXTRA_PATHS+=("$line")
+    EXTRA_EXCLUDES+=("$(literal_exclusion "$line")")
+  done <<< "$excludes_data"
+  EXCLUDES+=("${EXTRA_EXCLUDES[@]}")
 
-  echo "ℹ️  $EXCLUDES_FILE adds ${#EXTRA_EXCLUDES[@]} exclusion(s) to the secret content scan:"
-  for extra_exclude in "${EXTRA_EXCLUDES[@]}"; do
-    printf '   - %s\n' "$(sanitize_for_display "${extra_exclude#:!}")"
+  echo "ℹ️  $EXCLUDES_FILE adds ${#EXTRA_PATHS[@]} exclusion(s) to the secret content scan:"
+  for extra_path in "${EXTRA_PATHS[@]}"; do
+    printf '   - %s\n' "$(sanitize_for_display "$extra_path")"
   done
 
   # The file is read from the WORKING TREE, not the index or HEAD, so a local
@@ -161,19 +171,11 @@ fi
 # It is measured on the SCAN'S OWN YARDSTICK and DIFFERENTIALLY. "Scannable"
 # here has to mean exactly what it means to the content scan below, or the check
 # counts files the scan never reads as proof that the scan can still read
-# something. It cannot: the scan applies `${SHIPPED_EXCLUDES[@]}` before it
-# applies anything from the data file, so a survivor under `scripts/`, `docs/`,
-# `*.md`, `.claude/hooks/` or `.github/workflows/` is no more scannable than the
-# data file itself. A repo tracking `src/lib.py` and `scripts/deploy.sh` with the
-# single entry
-#     src/*
-# leaves `scripts/deploy.sh` in the raw index and nothing at all in the scan:
-# measured against the raw index that lone entry scores as narrow, the content
-# scan is a permanent no-op, and an `AKIA…` key staged under `src/` commits clean
-# with a ✅. Both sides therefore carry the shipped list — BASE_SURVIVORS is what
-# the shipped exclusions alone leave scannable, SET_SURVIVORS what is left once
-# the data file's entries are added — and only a set that takes a NON-EMPTY base
-# to an EMPTY set is over-broad.
+# something. Both sides carry the shipped exclusions, so a scanner-definition
+# file left in the raw index cannot count as a file the scan can read.
+# BASE_SURVIVORS is what the shipped exclusions leave, and SET_SURVIVORS is
+# what remains after the extra exclusions. A set is over-broad when it
+# removes every file from a non-empty base.
 #
 # The differential half is what stops the check blaming the innocent. A repo the
 # shipped list alone already empties — a docs-only repo, a repo of nothing but
@@ -248,8 +250,8 @@ fi
 # data file is still scanned for secrets like any other file.
 #
 # Both sides of that comparison measure CONTENT, not filenames. A staged change
-# that contributes no scannable line — a mode-only change (`chmod +x`), a binary
-# file, an empty file — keeps the file LIST non-empty while the content scan
+# that contributes no scannable line — a mode-only change (`chmod +x`) or
+# an empty file — keeps the file LIST non-empty while the content scan
 # inspects zero bytes, so a filename-based trigger stayed silent for exactly the
 # commits this notice exists to flag: an excluded secret file plus a `chmod +x`
 # on another file printed ✅ with no notice at all. Applied to both sides so the
@@ -272,16 +274,6 @@ if [ ${#EXTRA_EXCLUDES[@]} -gt 0 ]; then
   # list alone already left nothing scannable, which the data file did not cause
   # and must not be blamed for.
   #
-  # Known limitation, kept deliberately: this check establishes scan SCOPE —
-  # whether a tracked file survives shipped ∪ extras — not content-readability.
-  # A repo whose only in-scope survivor is binary (a checked-in `logo.png`,
-  # say) passes here even though the content scan below can read no `+` line
-  # from it. That is a different class from the pathspec-scope gaps this check
-  # exists to close: the survivor genuinely IS in the scan's scope, and the
-  # notice this check backstops still fires on the commit that matters. Making
-  # this check content-aware would mean classifying every survivor's
-  # readability on every commit — expensive, fragile, and disproportionate to
-  # a gap that already fails loud rather than silent.
   if ! BASE_SURVIVORS=$(git ls-files -- "${SHIPPED_EXCLUDES[@]}" ":!$EXCLUDES_FILE" 2>/dev/null); then
     echo ""
     echo "❌ ERROR: Failed to read the tracked file list for secret scanning."
@@ -295,14 +287,15 @@ if [ ${#EXTRA_EXCLUDES[@]} -gt 0 ]; then
     fi
     if [ -z "$SET_SURVIVORS" ]; then
       SOLO_OVERBROAD=()
-      for guard_entry in "${EXTRA_EXCLUDES[@]}"; do
+      for entry_index in "${!EXTRA_EXCLUDES[@]}"; do
+        guard_entry="${EXTRA_EXCLUDES[entry_index]}"
         if ! entry_survivors=$(git ls-files -- "${SHIPPED_EXCLUDES[@]}" "$guard_entry" ":!$EXCLUDES_FILE" 2>/dev/null); then
           echo ""
           echo "❌ ERROR: Failed to evaluate an exclusion from $EXCLUDES_FILE."
           exit 1
         fi
         if [ -z "$entry_survivors" ]; then
-          SOLO_OVERBROAD+=("${guard_entry#:!}")
+          SOLO_OVERBROAD+=("${EXTRA_PATHS[entry_index]}")
         fi
       done
       echo ""
@@ -322,8 +315,8 @@ if [ ${#EXTRA_EXCLUDES[@]} -gt 0 ]; then
         echo "No single entry here is over-broad — each one leaves other scannable"
         echo "files behind — but TOGETHER they cover the whole repository, so"
         echo "nothing is left for the content scan to inspect:"
-        for joint_entry in "${EXTRA_EXCLUDES[@]}"; do
-          printf '  %s\n' "$(sanitize_for_display "${joint_entry#:!}")"
+        for joint_entry in "${EXTRA_PATHS[@]}"; do
+          printf '  %s\n' "$(sanitize_for_display "$joint_entry")"
         done
       fi
       # Context only, on a path that is already exiting 1: if this cannot be
@@ -341,8 +334,7 @@ if [ ${#EXTRA_EXCLUDES[@]} -gt 0 ]; then
       echo "future one — so it cannot vouch for this commit or any that follow."
       echo "Exclusions may narrow the scan; they must never empty it."
       echo ""
-      echo "Remove or narrow the entries above — a bare '*', '.', '/', '!' or '**'"
-      echo "excludes the whole repository."
+      echo "Remove enough entries above to leave tracked files in the scan."
       exit 1
     fi
   fi
@@ -351,8 +343,8 @@ if [ ${#EXTRA_EXCLUDES[@]} -gt 0 ]; then
   # `:!$EXCLUDES_FILE` on BOTH sides — the trigger only. Without it the data
   # file's own staged diff sits on the actual side and suppresses the notice on
   # the widen-and-land-in-one-commit case this exists to catch; see above.
-  if ! SCAN_BASELINE_DIFF=$(git diff --cached --output-indicator-new='>' -- "${SHIPPED_EXCLUDES[@]}" ":!$EXCLUDES_FILE" 2>/dev/null) ||
-     ! SCAN_ACTUAL_DIFF=$(git diff --cached --output-indicator-new='>' -- "${EXCLUDES[@]}" ":!$EXCLUDES_FILE" 2>/dev/null); then
+  if ! SCAN_BASELINE_DIFF=$(git diff --cached "${SCAN_DIFF_OPTIONS[@]}" -- "${SHIPPED_EXCLUDES[@]}" ":!$EXCLUDES_FILE" 2>/dev/null | LC_ALL=C tr '\000' '\001') ||
+     ! SCAN_ACTUAL_DIFF=$(git diff --cached "${SCAN_DIFF_OPTIONS[@]}" -- "${EXCLUDES[@]}" ":!$EXCLUDES_FILE" 2>/dev/null | LC_ALL=C tr '\000' '\001'); then
     echo ""
     echo "❌ ERROR: Failed to read staged diffs for secret scanning."
     exit 1
@@ -360,8 +352,8 @@ if [ ${#EXTRA_EXCLUDES[@]} -gt 0 ]; then
   # `grep -q` is deliberately not used: it closes the pipe on its first match,
   # and under `pipefail` the producer's SIGPIPE would become the status of the
   # whole pipeline. Capture and test for emptiness instead.
-  BASELINE_CONTENT=$(printf '%s\n' "$SCAN_BASELINE_DIFF" | grep '^>') || BASELINE_CONTENT=""
-  ACTUAL_CONTENT=$(printf '%s\n' "$SCAN_ACTUAL_DIFF" | grep '^>') || ACTUAL_CONTENT=""
+  BASELINE_CONTENT=$(printf '%s\n' "$SCAN_BASELINE_DIFF" | LC_ALL=C grep '^>') || BASELINE_CONTENT=""
+  ACTUAL_CONTENT=$(printf '%s\n' "$SCAN_ACTUAL_DIFF" | LC_ALL=C grep '^>') || ACTUAL_CONTENT=""
   if [ -n "$BASELINE_CONTENT" ] && [ -z "$ACTUAL_CONTENT" ]; then
     if ! SCAN_BASELINE=$(git diff --cached --name-only -- "${SHIPPED_EXCLUDES[@]}" 2>/dev/null) ||
        ! SCAN_ACTUAL=$(git diff --cached --name-only -- "${EXCLUDES[@]}" 2>/dev/null); then
@@ -400,46 +392,58 @@ if [ ${#EXTRA_EXCLUDES[@]} -gt 0 ]; then
   fi
 fi
 
-# Keep Git diagnostics out of the captured diff. Only added lines start with '>'.
-if ! STAGED_DIFF=$(git diff --cached --output-indicator-new='>' -- "${EXCLUDES[@]}" 2>/dev/null); then
-  echo ""
-  echo "❌ ERROR: Failed to read staged diff for secret scanning."
-  exit 1
-fi
-
-# Keep the pattern separate so tests can substitute an invalid regex.
-SECRET_PATTERN="(sk-[a-zA-Z0-9_-]{20,}|AKIA[0-9A-Z]{16}|private[_]key|-----BEGIN.*PRIVATE[ ]KEY-----|ghp_[a-zA-Z0-9]{36}|gho_[a-zA-Z0-9]{36}|github_pat_[a-zA-Z0-9_]{82}|xox[bsapr]-[a-zA-Z0-9-]+|password\s*[:=]\s*['\"][^'\"]{8,})"
-
-# Check the added-line and pattern stages separately. In one pipeline, a
-# later grep exit of 1 can hide an earlier grep failure even with pipefail.
-# Exit 1 means no match. Exit 2 or higher stops the commit.
-# Leave grep's error output visible so it can explain the failure.
-scan_grep_failed() {
-  echo ""
-  echo "❌ ERROR: the secret content scan could not run."
-  echo ""
-  echo "grep exited $2 on the '$1' stage. Exit 2 means grep FAILED — it does not"
-  echo "mean the diff is clean. The most likely cause is an edit to SECRET_PATTERN"
-  echo "in this script that no longer compiles as a POSIX extended regex; grep's"
-  echo "own message above says which."
-  echo ""
-  echo "Refusing the commit: a scan that did not run cannot vouch for anything."
-  exit 1
+# Prefix each added line with its post-image location and a tab. Git quotes
+# paths containing tabs, so the delimiter stays distinct from the path.
+format_additions() {
+  awk '
+    /^\+\+\+ / {
+      file = substr($0, 5)
+      sub(/\t$/, "", file)
+      next
+    }
+    /^@@ / {
+      split($3, range, ",")
+      line = substr(range[1], 2) + 0
+      next
+    }
+    /^>/ {
+      printf "%s:%d\t%s\n", file, line, substr($0, 2)
+      line++
+    }
+  '
 }
 
+# Grep exit 1 means no matches. Git, grep or formatting errors fail the scan.
+scan_locations() {
+  { LC_ALL=C grep -E "$scan_pattern" || [ "$?" -eq 1 ]; } |
+    cut -f 1 |
+    while IFS= read -r location; do
+      path=${location%:*}
+      if printf '%s\n' "$path" | LC_ALL=C grep -E "$SECRET_PATTERN" >/dev/null; then
+        printf '<redacted path>:%s\n' "${location##*:}"
+      elif [ "$?" -eq 1 ]; then
+        printf '%s\n' "$location"
+      else
+        return 2
+      fi
+    done
+}
+
+# Replace NUL bytes so awk can read the rest of a binary line.
 scan_status=0
-SCAN_ADDED=$(printf '%s\n' "$STAGED_DIFF" | grep '^>') || scan_status=$?
-if [ "$scan_status" -ge 2 ]; then
-  scan_grep_failed "added-line" "$scan_status"
+SCAN_HITS=$(
+  git diff --cached "${SCAN_DIFF_OPTIONS[@]}" -- "${EXCLUDES[@]}" 2>/dev/null |
+    LC_ALL=C tr '\000' '\001' |
+    LC_ALL=C format_additions |
+    LC_ALL=C scan_locations
+) || scan_status=$?
+if [ "$scan_status" -ne 0 ]; then
+  echo ""
+  echo "❌ ERROR: the secret content scan could not run (exit $scan_status)."
+  exit 1
 fi
 
-scan_status=0
-SCAN_HITS=$(printf '%s\n' "$SCAN_ADDED" | grep -E "$SECRET_PATTERN") || scan_status=$?
-if [ "$scan_status" -ge 2 ]; then
-  scan_grep_failed "pattern" "$scan_status"
-fi
-
-if [ "$scan_status" -eq 0 ]; then
+if [ -n "$SCAN_HITS" ]; then
   printf '%s\n' "$SCAN_HITS"
   echo ""
   echo "❌ ERROR: Potential secret detected in staged files!"
@@ -464,7 +468,9 @@ if [ -n "$STAGED_ENV" ]; then
   echo "❌ ERROR: Attempting to commit .env file(s)!"
   echo ""
   echo "The following .env files are staged:"
-  echo "$STAGED_ENV"
+  while IFS= read -r name; do
+    printf '%s\n' "$(sanitize_for_display "$name")"
+  done <<< "$STAGED_ENV"
   echo ""
   echo "These files should NEVER be committed."
   echo "Run: git reset HEAD <file>"
@@ -474,27 +480,26 @@ fi
 # Check for common secret filenames
 SECRET_FILES=$(git diff --cached --name-only | grep -E '(credentials\.json|serviceAccount\.json|\.pem$|\.key$|\.p12$|\.pfx$)' || true)
 if [ -n "$SECRET_FILES" ]; then
-  # Block truly binary secret containers that content scan cannot inspect
-  BINARY_SECRET_FILES=$(echo "$SECRET_FILES" | grep -E '\.(p12|pfx)$' || true)
+  # Keep the specific diagnostic for binary key containers.
+  BINARY_SECRET_FILES=$(printf '%s\n' "$SECRET_FILES" | grep -E '\.(p12|pfx)$' || true)
   if [ -n "$BINARY_SECRET_FILES" ]; then
     echo ""
-    echo "❌ ERROR: Binary secret files staged (cannot be content-scanned):"
-    echo "$BINARY_SECRET_FILES"
+    echo "❌ ERROR: Binary secret files staged:"
+    while IFS= read -r name; do
+      printf '%s\n' "$(sanitize_for_display "$name")"
+    done <<< "$BINARY_SECRET_FILES"
     echo ""
     echo "These file types commonly contain private keys or certificates."
     echo "Run: git reset HEAD <file>"
     exit 1
   fi
 
-  # The filename gate is authoritative, not advisory: the content scan above
-  # carries pathspec exclusions (scripts/, docs/, *.md, hooks, CI, plus
-  # anything this repo's .secret-scan-excludes adds), so a plaintext PEM key
-  # committed under any of those paths is never scanned at all — and a
-  # DER-encoded .key/.pem produces no '+' lines for grep to read even outside
-  # them. Never downgrade this to a warning.
+  # A likely key container can hold a secret without matching a text pattern.
   echo ""
   echo "❌ ERROR: Secret-bearing filenames staged:"
-  echo "$SECRET_FILES"
+  while IFS= read -r name; do
+    printf '%s\n' "$(sanitize_for_display "$name")"
+  done <<< "$SECRET_FILES"
   echo ""
   echo "These file types commonly contain private keys or credentials."
   echo "Run: git reset HEAD <file>"
