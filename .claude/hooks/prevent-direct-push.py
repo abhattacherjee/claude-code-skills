@@ -84,9 +84,12 @@ if __name__ == "__main__":
 # Duplicated rather than imported: hook templates must be self-contained
 # (see CLAUDE.md), matching the existing _targets_this_project() precedent.
 # tests/hooks/test_scanner_sync.py enforces byte-identity across all copies.
+import ast as _ast
+import builtins as _builtins
 import fnmatch as _fnmatch
 import posixpath as _posixpath
 from collections import namedtuple as _namedtuple
+from functools import lru_cache as _lru_cache
 
 # The lookbehind and lookahead together reject `<<<` herestrings: without the
 # lookbehind, `<<<yes` would still match starting at offset 1. Group 1 is the
@@ -350,7 +353,7 @@ def _global_config_keys_for_gits(argv, gits, table):
             covered = table[git_at + 1]
 
 
-def _quote_mask(text, quote=None):
+def _quote_mask(text, quote=None, substitution_quotes=False):
     """Per-character flags: True where a character sits inside a quoted span.
 
     Returns ``(mask, quote)`` where *quote* is the quote character still open
@@ -381,6 +384,14 @@ def _quote_mask(text, quote=None):
             mask[i + 1] = True
             i += 2
             continue
+        if substitution_quotes and quote == '"' and text.startswith("$(", i):
+            end = _substitution_end(text, i + 2)
+            if end < 0:
+                raise ValueError("unterminated command substitution")
+            # The scanner checks the body separately with its own quote state.
+            mask[i:end + 1] = [True] * (end + 1 - i)
+            i = end + 1
+            continue
         if quote:
             if ch == quote:
                 quote = None
@@ -403,13 +414,14 @@ _COMMENT_RUN_RE = re.compile(r"[^'\"\\$`(){}\[\]#;&|<> \t]+")
 
 
 def _closes_arithmetic(line, i):
-    """How bash reads the `((` at *i*: True, False or None.
+    """How bash reads the `((` at *i*: closing index, False or None.
 
     bash reads `((` as arithmetic up to the `))` that closes it, counting
-    the parentheses in between (True). When a `)` at depth 0 is not followed
-    by another `)`, it reads the `((` again as two subshells (`((true) )`),
-    and a `#` word inside them starts a comment (False). Parentheses inside
-    quotes or after a backslash do not count: `((echo "))"` does not close.
+    the parentheses in between. Return the index of the second `)`. When a
+    `)` at depth 0 is not followed by another `)`, it reads the `((` again
+    as two subshells (`((true) )`) and a `#` word starts a comment (False).
+    Parentheses inside quotes or after a backslash do not count:
+    `((echo "))"` does not close.
     When the line ends first, the answer is on a later line (None).
     """
     depth = 0
@@ -435,7 +447,7 @@ def _closes_arithmetic(line, i):
             depth += 1
         elif ch == ")":
             if not depth:
-                return line.startswith("))", j)
+                return j + 1 if line.startswith("))", j) else False
             depth -= 1
         j += 1
     return None
@@ -771,6 +783,10 @@ def _bodies_ready(state, pending):
     return ready
 
 
+class _ScanRefused(ValueError):
+    """An ambiguous reading or scan limit, which shortening a line cannot resolve."""
+
+
 def _blank_comments(cmd):
     """*cmd* with its comments removed: see _blank_comments_checked."""
     return _blank_comments_checked(cmd)[0]
@@ -846,7 +862,7 @@ def _blank_comments_checked(cmd):
                     break
         pending = []
     if state.get("arith_hash"):
-        raise ValueError("a `#` word inside arithmetic has no safe reading")
+        raise _ScanRefused("a `#` word inside arithmetic has no safe reading")
     return "\n".join(out), bool(state.get("doubtful_cut"))
 
 
@@ -865,10 +881,10 @@ def _check_heredoc_word(line, match):
     unparseable rather than read a second way.
     """
     word = match.group(2)
-    rest = line[match.end():]
     if ("$" in word or "`" in word or _heredoc_delimiter(match)[2].endswith("\\")
-            or rest.startswith(("\\", "(", "<(", ">(")) or _ODD_SPACE_RE.match(rest)):
-        raise ValueError("a heredoc word this cannot end where bash does")
+            or line.startswith(("\\", "(", "<(", ">("), match.end())
+            or _ODD_SPACE_RE.match(line, match.end())):
+        raise _ScanRefused("a heredoc word this cannot end where bash does")
 
 
 # Whitespace to Python that is a word character to bash.
@@ -914,13 +930,28 @@ def _split_heredocs(cmd):
     lines = cmd.split("\n")
     kept = []
     heredocs = []
+    copied = 0
+    for start, end, line, dash, quoted_delim, found in _heredoc_ranges(lines):
+        kept.extend(lines[copied:start])
+        # Keep the terminator so recursion into a substitution sees a
+        # complete (now empty) heredoc.
+        copied = end - 1 if found else end
+        body = lines[start:copied]
+        if dash:
+            body = [item.lstrip("\t") for item in body]
+        heredocs.append((line, quoted_delim, "\n".join(body), found))
+    kept.extend(lines[copied:])
+    return "\n".join(kept), heredocs
+
+
+def _heredoc_ranges(lines):
+    """Yield each body and terminator's line range and its opener details."""
     state = {"quote": None, "stack": [], "word_start": True}
     pending = []
     prefix = ""
     i = 0
     while i < len(lines):
         line = lines[i]
-        kept.append(line)
         i += 1
         # The whole logical line, so `bash \` + `<<EOF` on the next line is
         # still read as feeding bash.
@@ -947,7 +978,7 @@ def _split_heredocs(cmd):
         for line, match in openers:
             # A quoted or backslash-escaped delimiter suppresses expansion.
             dash, quoted_delim, terminator = _heredoc_delimiter(match)
-            body = []
+            start = i
             found = False
             while i < len(lines):
                 # bash strips leading TABS for <<-, and requires an exact
@@ -958,22 +989,9 @@ def _split_heredocs(cmd):
                 if candidate == terminator:
                     found = True
                     break
-                body.append(candidate)
+            yield start, i, line, dash, quoted_delim, found
             if not found:
-                # Body runs to the end of the input, as in bash. No
-                # terminator line to keep. Flagged unterminated: see
-                # _scan_commands.
-                heredocs.append((line, quoted_delim, "\n".join(body), False))
-                return "\n".join(kept), heredocs
-            # Keep the TERMINATOR line. When the opener sits inside a
-            # `$( ... )` span, the substitution body is extracted from this
-            # stripped text, and dropping the terminator left that body
-            # carrying a dangling opener -- so every `X=$(cat <<'EOF' ... EOF
-            # )` raised a spurious "unterminated heredoc" and dumped the hook
-            # to its legacy substring fallback.
-            kept.append(lines[i - 1])
-            heredocs.append((line, quoted_delim, "\n".join(body), True))
-    return "\n".join(kept), heredocs
+                return
 
 
 def _strip_heredocs(cmd):
@@ -981,7 +999,7 @@ def _strip_heredocs(cmd):
     return _split_heredocs(cmd)[0]
 
 
-def _substitution_end(text, start):
+def _substitution_end_legacy(text, start):
     """Index of the `)` closing a `$(` whose body begins at *start*, else -1.
 
     Backslash handling is quote-aware, exactly as in _split_statements: an
@@ -1017,6 +1035,409 @@ def _substitution_end(text, start):
     return -1
 
 
+_MAX_SUBST_NEST = 64
+
+
+# The flat statement splitter also sees a substitution's extracted body.
+# In a literal case clause, a wildcard is a pattern and an extglob is not
+# a zsh command qualifier. Recognise only an unambiguous prefix: once any
+# branch needs shell lexing, leave the remaining text to the full scanner.
+_SIMPLE_CASE_HEAD = re.compile(
+    r"[ \t\n]*case[ \t]+(?:[\w./-]+|\$\w+)[ \t\n]+in(?=[ \t\n(])", re.ASCII)
+_CASE_ATOM = r"[\w.*?-]+"
+_CASE_ALTERNATIVE = rf"(?:{_CASE_ATOM}|@\({_CASE_ATOM}(?:\|{_CASE_ATOM})*\))"
+_SIMPLE_CASE_PATTERN = re.compile(
+    rf"[ \t\n]*\(?({_CASE_ALTERNATIVE}(?:\|{_CASE_ALTERNATIVE})*)\)", re.ASCII)
+_SIMPLE_CASE_BRANCH = re.compile(r"[\w \t\n./-]*(?:;;&|;;|;&|;\|)", re.ASCII)
+_SIMPLE_HEREDOC_COMMAND = re.compile(r"[ \t]*[\w./-]+(?:[ \t]+[\w./-]+)*[ \t]*", re.ASCII)
+
+
+def _heredoc_end(text, start, dash, terminator):
+    """End of the terminator line (before its newline), or -1 if missing."""
+    while start <= len(text):
+        end = text.find("\n", start)
+        if end < 0:
+            end = len(text)
+        candidate = text[start:end]
+        if (candidate.lstrip("\t") if dash else candidate) == terminator:
+            return end
+        start = end + 1
+    return -1
+
+
+def _literal_case_spans(text, start):
+    """Yield the spans of literal patterns in successive simple case clauses."""
+    head = _SIMPLE_CASE_HEAD.match(text, start)
+    if not head:
+        return
+    i = head.end()
+    while True:
+        pattern = _SIMPLE_CASE_PATTERN.match(text, i)
+        if not pattern or pattern[1] == "esac":
+            return
+        yield pattern.span(1)
+        i = pattern.end()
+        branch = _SIMPLE_CASE_BRANCH.match(text, i)
+        if not branch:
+            # Continue to the next pattern across a simple heredoc branch.
+            command = _SIMPLE_HEREDOC_COMMAND.match(text, i)
+            opener = command and _HEREDOC_RE.match(text, command.end())
+            if not opener or text[opener.end():opener.end() + 1] != "\n":
+                return
+            dash, quoted, terminator = _heredoc_delimiter(opener)
+            if not quoted or not re.fullmatch(r"[\w.-]+", terminator, re.ASCII):
+                return
+            end = _heredoc_end(text, opener.end() + 1, dash, terminator)
+            if end >= 0:
+                branch = _SIMPLE_CASE_BRANCH.match(text, end)
+        if not branch:
+            return
+        i = branch.end()
+
+
+def _case_body_reading(text):
+    """Keep literal case patterns out of command position in an extracted body."""
+    parts = []
+    copied = 0
+    for start, end in _literal_case_spans(text, 0):
+        # Preserve the spelling as literal data for the word scanner.
+        parts.extend((text[copied:start], "'", text[start:end], "'"))
+        copied = end
+    return "".join(parts) + text[copied:] if parts else text
+
+
+_CONTINUED_SUBST_SYNTAX = re.compile(r"c(?:\\\n)*a(?:\\\n)*s(?:\\\n)*e|\$(?:\\\n)*\{")
+
+
+@_lru_cache(maxsize=1)
+def _last_substitution_syntax(text):
+    """Last case or ${ after line joining, in original text coordinates.
+
+    Compute it once so adjacent substitutions don't each search the remaining
+    command. A later marker can only be missed if it spans a continuation.
+    """
+    last = max(text.rfind("case"), text.rfind("${"))
+    if text.find("\\\n", last + 1) >= 0:
+        for match in _CONTINUED_SUBST_SYNTAX.finditer(text, last + 1):
+            last = match.start()
+    return last
+
+
+def _after_continuations(text, i):
+    """Index of the next character in an unquoted operator."""
+    while text.startswith("\\\n", i):
+        i += 2
+    return i
+
+
+class _NestedEnds:
+    """End positions for one text, shared by both passes and all nested spans."""
+
+    def __init__(self):
+        self.ends = {}
+        self.deepest = 0
+
+    def find(self, finder, text, start, nest):
+        # The opener before start fixes which finder applies. An end is
+        # independent of nest as long as every call that determined it
+        # (including speculative calls) fits below the nesting limit.
+        entry = self.ends.get(start)
+        if entry is None or nest + entry[1] > _MAX_SUBST_NEST:
+            entry = self.ends.get((start, nest))
+        if entry is None:
+            outer_deepest = self.deepest
+            self.deepest = nest
+            end = finder(text, start, nest, nested_ends=self)
+            entry = end, self.deepest - nest
+            key = start if self.deepest <= _MAX_SUBST_NEST else (start, nest)
+            self.ends[key] = entry
+            self.deepest = outer_deepest
+        end, height = entry
+        self.deepest = max(self.deepest, nest + height)
+        return end
+
+
+def _param_end(text, start, nest=0, nested_ends=None):
+    """Index of the matching parameter brace, or -1 for an unclosed or over-nested span."""
+    if nest > _MAX_SUBST_NEST:
+        return -1
+    if nested_ends is None:
+        nested_ends = _NestedEnds()
+    depth = 1
+    quote = None
+    i = start
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\" and quote != "'":
+            i += 2
+            continue
+        if ch == "$" and quote != "'":
+            after = _after_continuations(text, i + 1)
+            if text.startswith("(", after):
+                i = nested_ends.find(_substitution_end, text, after + 1, nest + 1)
+            elif text.startswith("{", after):
+                i = nested_ends.find(_param_end, text, after + 1, nest + 1)
+            if i < 0:
+                return -1
+        elif quote:
+            if ch == quote:
+                quote = None
+        elif ch in ("'", '"'):
+            quote = ch
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _substitution_tokens(text, start, nest, nested_ends):
+    """Yield (index, is_word, spelling). Only a plain word has a spelling."""
+    i = start
+    comment_start = True
+    heredocs = []
+    while i < len(text):
+        ch = text[i]
+        if ch in " \t":
+            comment_start = True
+            i += 1
+            continue
+        if text.startswith("\\\n", i):
+            i += 2
+            continue
+        if ch == "#" and comment_start:
+            i = text.find("\n", i)
+            if i < 0:
+                return
+            continue
+        if ch in "\n;&|<>()" and not (
+                ch in "<>" and text.startswith("(", _after_continuations(text, i + 1))):
+            if text.startswith("((", i):
+                end = _closes_arithmetic(text, i)
+                if not end:
+                    return
+                yield i, True, None
+                i = end + 1
+                comment_start = True
+                continue
+            op = ch
+            end = i + 1
+            if text.startswith("<<<", i):
+                end = i + 3
+            elif text.startswith("<<", i):
+                opener = _HEREDOC_RE.match(text, i)
+                if not opener or text.find("\n", i, opener.end()) >= 0:
+                    return
+                try:
+                    _check_heredoc_word(text, opener)
+                except _ScanRefused:
+                    return
+                dash, _, terminator = _heredoc_delimiter(opener)
+                heredocs.append((dash, terminator))
+                end = opener.end()
+            elif ch == "\n" and heredocs:
+                for dash, terminator in heredocs:
+                    end = _heredoc_end(text, end, dash, terminator)
+                    if end < 0:
+                        return
+                    end += 1
+                heredocs.clear()
+            elif ch == ";":
+                after = _after_continuations(text, end)
+                if after < len(text) and text[after] in ";&|":
+                    op += text[after]
+                    end = after + 1
+                    after = _after_continuations(text, end)
+                    if op == ";;" and text.startswith("&", after):
+                        op = ";;&"
+                        end = after + 1
+            yield i, False, op
+            comment_start = ch not in "<>"
+            i = end
+            continue
+
+        word_start = i
+        plain = True
+        quote = None
+        while i < len(text):
+            ch = text[i]
+            if ch == "\\" and quote != "'":
+                if not text.startswith("\\\n", i):
+                    plain = False
+                i += 2
+                continue
+            if (ch == "$" and quote != "'") or (ch in "<>" and not quote):
+                after = _after_continuations(text, i + 1)
+                if ch == "$" and text.startswith("((", after):
+                    end = _closes_arithmetic(text, after)
+                    if not end:
+                        return
+                    i = end + 1
+                    plain = False
+                    continue
+                if text.startswith("(", after):
+                    end_finder = _substitution_end
+                elif ch == "$" and text.startswith("{", after):
+                    end_finder = _param_end
+                elif ch in "<>":
+                    break
+                else:
+                    end_finder = None
+                if end_finder:
+                    i = nested_ends.find(end_finder, text, after + 1, nest + 1)
+                    if i < 0:
+                        return
+                plain = False
+            elif ch == "`" and quote != "'":
+                i = _backtick_end(text, i + 1)
+                if i < 0:
+                    return
+                plain = False
+            elif quote:
+                if ch == quote:
+                    quote = None
+            elif ch in ("'", '"'):
+                quote = ch
+                plain = False
+            elif ch in " \t\n;&|<>()":
+                break
+            i += 1
+        word = text[word_start:i].replace("\\\n", "") if plain else None
+        yield word_start, True, word
+        comment_start = False
+        if quote:
+            return
+    # Distinguish clean EOF from an unsupported or unterminated nested span.
+    if not heredocs:
+        yield len(text), False, ""
+
+
+class _CaseFrame:
+    __slots__ = ("depth", "state", "certain")
+
+    def __init__(self, depth, certain):
+        self.depth = depth
+        self.state = "word"
+        self.certain = certain
+
+
+class _IncompleteCase(ValueError):
+    def __init__(self, text, start):
+        super().__init__("unterminated case in command substitution")
+        self.text = text
+        self.start = start
+
+
+def _substitution_end(text, start, nest=0, report_incomplete=False, nested_ends=None):
+    """Closing paren under zsh / bash 4+, or -1 if no reliable end is found.
+
+    The statement splitter requests a distinct error for EOF in a known
+    case body so the caller can check for a competing bash 3.2 boundary.
+    """
+    if nest > _MAX_SUBST_NEST:
+        return -1
+    # The statement splitter also calls us directly at the second `(` of
+    # an arithmetic expansion. Use the same boundary as the word reader.
+    if text.startswith("$((", start - 2):
+        end = _closes_arithmetic(text, start - 1)
+        if end is not False:
+            return end or -1
+    if start > _last_substitution_syntax(text):
+        return _substitution_end_legacy(text, start)
+
+    # A case outside known command position is speculative. If that reading
+    # fails, try once with only the cases known to be in command position.
+    # An uncertain frame can read into a later substitution. Share its end
+    # even when a retry reaches it from a different enclosing substitution.
+    if nested_ends is None:
+        nested_ends = _NestedEnds()
+    for allow_uncertain in (True, False):
+        depth = 1
+        frames = []
+        opened_uncertain = False
+        pattern_start = False
+        command_position = True
+        previous = None
+        for i, is_word, token in _substitution_tokens(text, start, nest, nested_ends):
+            frame = frames[-1] if frames and frames[-1].depth == depth else None
+            if not is_word and token == "":
+                if (report_incomplete and not opened_uncertain and frame
+                        and frame.certain and frame.state == "body"):
+                    raise _IncompleteCase(text, start)
+                break
+            if frame and frame.state in ("word", "in"):
+                if is_word and frame.state == "word":
+                    frame.state = "in"
+                    continue
+                if frame.state == "in":
+                    if token == "\n":
+                        continue
+                    if token == "in":
+                        frame.state = "pattern"
+                        pattern_start = True
+                        continue
+                if frame.certain:
+                    break
+                # An ordinary argument named case. Read this token again in
+                # the enclosing context, with the subject/argument consumed.
+                frames.pop()
+                frame = frames[-1] if frames and frames[-1].depth == depth else None
+
+            if frames and frames[-1].state == "pattern":
+                if frame and token == "esac" and pattern_start:
+                    frames.pop()
+                elif frame and token == "\n":
+                    continue
+                elif frame and token == ")":
+                    frame.state = "body"
+                    command_position = True
+                    previous = None
+                    continue
+                elif token == "(" and not pattern_start:
+                    depth += 1
+                elif token == ")":
+                    depth -= 1
+                elif token in (";;", ";;&"):
+                    break
+                pattern_start = False
+                command_position = False
+                continue
+
+            if is_word:
+                if frame and token == "esac" and command_position:
+                    frames.pop()
+                elif token == "case" and (command_position or allow_uncertain):
+                    frames.append(_CaseFrame(depth, command_position))
+                    if not command_position:
+                        opened_uncertain = True
+                command_position = command_position and (
+                    token in ("then", "do", "else", "elif", "if", "while",
+                              "until", "!", "{", "time", "coproc")
+                    or (token == "-p" and previous == "time"))
+                previous = token
+                continue
+
+            if frame and token in (";;", ";&", ";;&", ";|"):
+                frame.state = "pattern"
+                pattern_start = True
+            elif token == "(":
+                depth += 1
+            elif token == ")":
+                if frame:
+                    break
+                depth -= 1
+                if depth == 0:
+                    return i
+            command_position = token not in ("<", ">")
+            previous = None
+        if not opened_uncertain:
+            break
+    return -1
+
+
 def _backtick_end(text, start):
     """Index of the backtick closing a span that begins at *start*, else -1."""
     i = start
@@ -1029,6 +1450,61 @@ def _backtick_end(text, start):
             return i
         i += 1
     return -1
+
+
+def _legacy_variant(text, incomplete=None):
+    """Replace a substitution with $(:) at its bash 3.2 closing paren
+    when the modern reading ends elsewhere. A legacy end of -1 leaves the
+    substitution intact. The text after the legacy boundary is scanned again.
+    If requested, record the starts of spans rewritten despite a modern -1.
+    """
+    if "$(" not in text or _last_substitution_syntax(text) < 0:
+        return text
+    # Preserve source offsets for slicing the original text. Both the outer
+    # walk and the legacy paren counter must ignore quotes in heredoc data.
+    legacy = text
+    if "<<" in text:
+        lines = text.split("\n")
+        for start, end, *_ in _heredoc_ranges(lines):
+            for line in range(start, end):
+                lines[line] = " " * len(lines[line])
+        legacy = "\n".join(lines)
+    parts = []
+    copied = 0
+    quote = None
+    i = 0
+    while i < len(text):
+        ch = legacy[i]
+        if ch == "\\" and quote != "'":
+            i += 2
+            continue
+        if ch == quote:
+            quote = None
+        elif quote == "'":
+            pass
+        elif not quote and ch in ("'", '"'):
+            quote = ch
+        elif ch == "`":
+            i = _backtick_end(legacy, i + 1)
+            if i < 0:
+                break
+        elif legacy.startswith("$(", i):
+            new = _substitution_end(text, i + 2)
+            old = _substitution_end_legacy(legacy, i + 2)
+            if old >= 0 and old != new:
+                if new < 0 and incomplete is not None:
+                    incomplete.add(i + 2)
+                parts.extend((text[copied:i], "$(:"))
+                copied = i = old
+                continue
+            if new < 0:
+                break
+            i = new
+        i += 1
+    if not parts:
+        return text
+    parts.append(text[copied:])
+    return "".join(parts)
 
 
 def _substitution_bodies(text, quoting=True):
@@ -1361,7 +1837,6 @@ def _split_statements_with_depth(cmd, keep_boundaries=False):
     statements = []
     buf = []
     quote = None
-    subst_depth = 0
     brace_depth = 0
     paren_depth = 0
     # True from an unquoted `#` that starts a word to the end of its line.
@@ -1387,6 +1862,14 @@ def _split_statements_with_depth(cmd, keep_boundaries=False):
             command_position = command_position and not run.group().strip()
             continue
         ch = cmd[i]
+        if quote != "'" and cmd.startswith("$(", i):
+            end = _substitution_end(cmd, i + 2, report_incomplete=True)
+            if end < 0:
+                raise ValueError("unterminated command substitution")
+            buf.append(cmd[i:end + 1])
+            command_position = word_start = False
+            i = end + 1
+            continue
         if quote:
             # The closing quote passes here, so a `#` right after it is in
             # the word: `'x.y= '#` starts no comment.
@@ -1411,7 +1894,7 @@ def _split_statements_with_depth(cmd, keep_boundaries=False):
             buf.append(ch)
             i += 1
             continue
-        if ch == "\\" and comment and not subst_depth and (
+        if ch == "\\" and comment and (
                 i + 1 >= n or cmd[i + 1] == "\n"):
             # In a comment a backslash is text: the newline still ends the
             # comment and the statement, and bash runs the next line
@@ -1434,35 +1917,13 @@ def _split_statements_with_depth(cmd, keep_boundaries=False):
             command_position = False
             i += 2
             continue
-        if ch == "#" and not subst_depth and word_start:
+        if ch == "#" and word_start:
             comment = True
         # Every branch below either ends the statement (a new word starts)
         # or adds a character that is not a blank.
         reserved = word_start and command_position
         word_start = False
         command_position = False
-        if subst_depth:
-            # Inside `$( ... )` everything is ONE word to bash. Keep it glued;
-            # the body is parsed properly via _substitution_bodies instead.
-            if ch == "$" and i + 1 < n and cmd[i + 1] == "(":
-                subst_depth += 1
-                buf.append(ch)
-                buf.append(cmd[i + 1])
-                i += 2
-                continue
-            if ch == "(":
-                subst_depth += 1
-            elif ch == ")":
-                subst_depth -= 1
-            buf.append(ch)
-            i += 1
-            continue
-        if ch == "$" and i + 1 < n and cmd[i + 1] == "(":
-            subst_depth = 1
-            buf.append(ch)
-            buf.append(cmd[i + 1])
-            i += 2
-            continue
         if ch in "()}{":
             # `${` is a parameter expansion, not a statement boundary; its
             # matching `}` must stay glued too, or `cd ${PROJ}/repo` splits.
@@ -1805,6 +2266,10 @@ def _extra_shell_reads(argv):
                           else stdin_next)
         elif _stdin_path(word) or word in ("-s", "-"):
             stdin_here = True
+        elif (word in ("--version", "--help") and index > 0 and
+              _program_base(argv[index - 1]) in _SHELL_RUNNERS):
+            # These options exit when they are the shell's first argument.
+            stdin_here = False
         elif word == "--":
             stdin_here = stdin_next
         elif word in _RUNNER_OPTIONS_WITH_VALUE or _BUNDLED_O_RE.match(word):
@@ -2269,6 +2734,9 @@ def _reads_stdin_script(argv):
         rest = argv[index + 1:]
         if base in _SHELL_RUNNERS and any(_RUNNER_FLAG_RE.match(t) for t in rest):
             return False
+        if base in _SHELL_RUNNERS and rest and rest[0] in ("--version", "--help"):
+            # Shells either print and exit or reject the option and exit.
+            return False
         j = 0
         while j < len(rest):
             word = rest[j]
@@ -2401,7 +2869,7 @@ def _scan_commands(cmd, _depth=0):
                            lambda: _scan_commands_uncached(cmd)))
 
 
-def _scan_commands_uncached(cmd, _depth=0):
+def _scan_commands_uncached(cmd, _depth=0, *, allow_prefix=True):
     """Return one argv list per shell statement.
 
     A shell runner's `-c` payload, `eval`'s arguments, and every `$( ... )` /
@@ -2418,35 +2886,73 @@ def _scan_commands_uncached(cmd, _depth=0):
     # Each nested payload comes back through here and is cleaned the same way.
     cleaned, doubtful = _blank_comments_checked(cmd)
     if doubtful:
-        raise ValueError("a `#` that may be mid-word was cut as a comment")
-    scanned = _scan_reading(cleaned, _depth)
-    if cleaned == cmd:
-        return scanned
-    # The raw text is read too, and a statement either reading finds counts.
-    # Where bash starts a comment has corners the lexer can get wrong (a `#`
-    # right after `<( )`, `a=( )` or a `case` pattern's `)`), and cutting
-    # text bash runs hides it; the raw reading cuts nothing. A command gets
-    # through only if both readings miss the verb. A raw reading that does
-    # not parse (an apostrophe in a real comment) adds nothing. A doubtful
-    # cut (see _comment_cut) raised above: the command is unparseable, and
-    # denied when it holds a guarded verb. Trusting it until the raw reading
-    # failed was not enough, as two real comments' apostrophes can pair up
-    # and the raw text then parses with the verb inside one quoted word.
-    # It adds only statements the cleaned reading lacks, compared by their
-    # words before the first `#` word: `gh pr merge 1 # note` is the same
-    # statement as `gh pr merge 1`, and a line that is only a comment adds
-    # nothing.
+        raise _ScanRefused("a `#` that may be mid-word was cut as a comment")
+    # Merge statements from all readings by their words before a comment.
+    # The raw reading can recover text the lexer cut after e.g. a case
+    # pattern. A real comment's apostrophe can make that reading unparseable,
+    # so it only contributes on success. Doubtful cuts already raised above.
+    # Bash 3.2 can end a substitution earlier and run the exposed tail. It
+    # executes complete lines before a later syntax error. If the variant
+    # fails, require a complete reading up to its final non-blank line.
+    # Conversely, the modern lexer can reach EOF inside a known case body
+    # whose first pattern already closed the substitution for bash 3.2.
+    # Keep earlier modern lines as well. The variant must still pass the
+    # same check below or the partial modern reading is unusable.
+    incomplete = set()
+    variant = _legacy_variant(cleaned, incomplete)
+    raw = None
+    if cleaned != cmd:
+        try:
+            raw = _scan_reading(cmd, _depth)
+        except ValueError:
+            # A cut may have removed executable text. Neither shell's
+            # partial reading can account for it if the raw reading failed.
+            allow_prefix = False
     try:
-        raw = _scan_reading(cmd, _depth)
-    except ValueError:
-        return scanned
+        scanned = _scan_reading(cleaned, _depth)
+    except _IncompleteCase as exc:
+        if (not allow_prefix or exc.text != cleaned or exc.start not in incomplete
+                or cleaned.find("\n", exc.start) < 0):
+            raise
+        line_start = cleaned.rfind("\n", 0, exc.start) + 1
+        scanned = _scan_commands_uncached(cleaned[:line_start], _depth,
+                                          allow_prefix=False)
+    if raw is not None:
+        _merge_scan_reading(scanned, raw)
+    if variant != cleaned:
+        try:
+            extra = _scan_commands_uncached(variant, _depth, allow_prefix=False)
+        except _ScanRefused:
+            raise
+        except ValueError:
+            if not allow_prefix:
+                raise
+            extra = _scan_line_prefix(variant, _depth)
+        _merge_scan_reading(scanned, extra)
+    return scanned
+
+
+def _scan_line_prefix(text, depth):
+    """Scan everything before the variant's final non-blank line once."""
+    end = text.rfind("\n", 0, len(text.rstrip(" \t\n"))) + 1
+    try:
+        return _scan_commands_uncached(text[:end], depth, allow_prefix=False)
+    except _ScanRefused:
+        raise
+    except ValueError as exc:
+        # A scanner error on an earlier line can be valid bash. Later
+        # commands may run, so shortening this prefix again is unsafe.
+        raise _ScanRefused("could not parse lines before the final line") from exc
+
+
+def _merge_scan_reading(scanned, extra):
+    """Append statements unique to the additional reading."""
     seen = {_words_before_comment(argv) for argv in scanned}
-    for argv in raw:
+    for argv in extra:
         key = _words_before_comment(argv)
         if key and key not in seen:
             seen.add(key)
             scanned.append(argv)
-    return scanned
 
 
 def _words_before_comment(argv):
@@ -2468,7 +2974,7 @@ def _scan_reading(cmd, _depth):
     if at_depth_limit and (
             any(marker in stripped for marker in ("$(", "`", "<(", ">("))
             or heredocs):
-        raise ValueError("nested deeper than the scan limit")
+        raise _ScanRefused("nested deeper than the scan limit")
     for statement in _split_statements(stripped):
         argv = _Argv(_split_words(statement))
         if not argv:
@@ -2483,7 +2989,7 @@ def _scan_reading(cmd, _depth):
         for payload in nested if isinstance(nested, tuple) else (nested,):
             if payload:
                 if at_depth_limit:
-                    raise ValueError("nested deeper than the scan limit")
+                    raise _ScanRefused("nested deeper than the scan limit")
                 # Propagate ValueError: an unparseable payload must reach
                 # the caller, which denies it, not be silently dropped.
                 scanned.extend(_scan_commands(payload, _depth + 1))
@@ -2516,6 +3022,7 @@ def _scan_reading(cmd, _depth):
             if _heredoc_feeds_runner(opener_line) or _extra_heredoc_runner(opener_line):
                 scanned.extend(_scan_commands(heredoc_body, _depth + 1))
         for body in substitutions:
+            body = _case_body_reading(body)
             scanned.extend(_nested_copy(argv)
                            for argv in _scan_commands(body, _depth + 1))
     if _FED_TEXT_RE.search(cmd):
@@ -3169,11 +3676,17 @@ def _statement_letters_uncached(raw, tail):
     strict_paths = []
     full_paths = []
     command_seen = print_only = False
-    for word in words:
+    find_patterns = (words[:1] == ["find"] and
+                     not any(word in _FIND_EXEC for word in _split_words(raw)))
+    for index, word in enumerate(words):
         word_opaque, quoted_blank, letters, has_glob = _word_facts(word)
         if has_glob:
             letters = _glob_word_letters(word, tail, letters)
         is_path = letters and _is_path_word(word)
+        if (find_patterns and index and words[index - 1] in ("-name", "-path")
+                and _is_path_word(word[1:-1])
+                and re.fullmatch(r"'[A-Za-z0-9_./*?-]+'", word)):
+            is_path = True
         if is_path:
             full_paths.append(len(full))
         full.append(letters)
@@ -4122,14 +4635,204 @@ def _code_has_run(text, language):
             "`" in text or "%x" in text)
 
 
+# A quoted-delimiter heredoc read by Python is data when the program uses
+# only listed builtins and attributes and defines no classes (#320). Every
+# list below is an allowlist: a denylist cannot name what Python reaches
+# through an object (`type(lambda: 0)(code, {})` runs a code object;
+# `gen.gi_frame.f_builtins` hands back `exec`). The body is inert only when:
+#   - no line among the first two holds `coding` after a `#` (PEP 263:
+#     Python decodes stdin with that cookie, `ast.parse` of a str does
+#     not; lines split only on CR or LF, as Python does, never on a form
+#     feed; `encoding=` with no `#` before it is an ordinary keyword);
+#   - it parses, and holds no class, match, global, nonlocal or async node;
+#   - it imports only the modules in _INERT_PY_MODULES, uses a module name
+#     only as `module.attr` with attr listed for that module (allowed
+#     modules re-export others: `pathlib.os`, `copy.types`);
+#   - every attribute, on any object, is in _INERT_PY_ATTRIBUTES;
+#   - it binds no builtin name, and reads only names it binds or names in
+#     _INERT_PY_BUILTINS (so a bare `compile` or `type` is not inert, while
+#     `re.compile` is);
+#   - no identifier is in the denied layer below.
+_INERT_PY_MODULES = {
+    "json": frozenset(("load", "loads", "dump", "dumps", "JSONDecodeError")),
+    "re": frozenset((
+        "compile", "match", "fullmatch", "search", "sub", "subn", "split",
+        "findall", "finditer", "escape", "error", "IGNORECASE", "MULTILINE",
+        "DOTALL", "VERBOSE", "ASCII", "I", "M", "S", "X", "A")),
+    "sys": frozenset((
+        "argv", "exit", "stdin", "stdout", "stderr", "version_info", "platform")),
+    "pathlib": frozenset(("Path", "PurePath", "PurePosixPath")),
+    "datetime": frozenset(("datetime", "date", "time", "timedelta", "timezone")),
+}
+_INERT_PY_BUILTINS = frozenset((
+    "abs all any bin bool bytes chr dict divmod enumerate filter float format "
+    "frozenset hash hex int isinstance iter len list map max min next oct "
+    "open ord print range repr reversed round set slice sorted str sum tuple "
+    "zip Exception ValueError KeyError TypeError IndexError RuntimeError "
+    "OSError FileNotFoundError StopIteration AssertionError "
+    "NotImplementedError SystemExit UnicodeDecodeError").split())
+# Left out on purpose: encode, decode, strptime, home, expanduser (each can
+# import a module found in the cwd at call time).
+_INERT_PY_ATTRIBUTES = frozenset(
+    attr for attrs in _INERT_PY_MODULES.values() for attr in attrs
+) | frozenset((
+    "split rsplit splitlines strip lstrip rstrip join replace startswith "
+    "endswith lower upper casefold title capitalize format find rfind index "
+    "rindex count partition rpartition ljust rjust center zfill isdigit "
+    "isalpha isalnum isspace isupper islower removeprefix removesuffix "
+    "expandtabs hex append extend insert pop remove sort reverse copy clear "
+    "get items keys values update setdefault popitem add discard union "
+    "intersection difference issubset issuperset read readline readlines "
+    "write writelines close flush read_text write_text read_bytes "
+    "write_bytes exists is_file is_dir iterdir glob rglob mkdir unlink "
+    "rename parent parents name stem suffix suffixes with_suffix with_name "
+    "resolve absolute relative_to joinpath open cwd touch as_posix parts "
+    "group groups groupdict span start end pattern flags now utcnow today "
+    "fromisoformat isoformat strftime timestamp fromtimestamp year month "
+    "day hour minute second microsecond days seconds total_seconds tzinfo "
+    "utc astimezone weekday").split())
+_INERT_PY_BUILTIN_NAMES_ALL = frozenset(dir(_builtins))
+_INERT_PY_DENIED = frozenset((
+    "os", "posix", "nt", "subprocess", "ctypes", "shutil", "system", "popen",
+    "startfile", "eval", "getattr", "setattr", "delattr", "globals",
+    "locals", "vars", "breakpoint", "breakpointhook", "input", "help",
+    "modules", "builtins", "importlib", "operator", "attrgetter",
+    "methodcaller", "get_field", "types", "pickle", "marshal", "code"))
+_INERT_PY_DENIED_PREFIXES = ("spawn", "exec", "fork", "_")
+# The ast fields that hold identifiers (`names` is a list on Global and
+# Nonlocal; `module` and alias `name` may be dotted).
+_INERT_PY_IDENT_FIELDS = frozenset((
+    "id", "attr", "name", "asname", "arg", "names", "module", "rest",
+    "kwd_attrs"))
+_INERT_PY_BANNED_NODES = tuple(
+    getattr(_ast, name) for name in (
+        "ClassDef", "Match", "MatchClass", "MatchAs", "MatchStar",
+        "MatchMapping", "MatchValue", "MatchSequence", "MatchSingleton",
+        "MatchOr", "Global", "Nonlocal", "AsyncFunctionDef", "Await",
+        "AsyncFor", "AsyncWith")
+    if getattr(_ast, name, None) is not None)
+
+
+def _inert_py_imports(tree):
+    """Module bindings of the imports in *tree*, or None if one is unlisted."""
+    bindings = {}
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.Import):
+            for alias in node.names:
+                if alias.name not in _INERT_PY_MODULES:
+                    return None
+                bindings[alias.asname or alias.name] = alias.name
+        elif isinstance(node, _ast.ImportFrom):
+            allowed = _INERT_PY_MODULES.get(node.module)
+            if node.level or allowed is None:
+                return None
+            if any(alias.name not in allowed for alias in node.names):
+                return None
+    return bindings
+
+
+def _inert_py_denied_identifier(tree):
+    """Whether any identifier in *tree* is denied (second layer)."""
+    for node in _ast.walk(tree):
+        for field, value in _ast.iter_fields(node):
+            if field not in _INERT_PY_IDENT_FIELDS:
+                continue
+            words = value if isinstance(value, list) else [value]
+            for word in words:
+                if not isinstance(word, str):
+                    continue
+                for part in word.split("."):
+                    if (part in _INERT_PY_DENIED or
+                            part.startswith(_INERT_PY_DENIED_PREFIXES)):
+                        return True
+    return False
+
+
+def _inert_py_bound_names(tree):
+    """Every name the program binds, from any binding form."""
+    bound = set()
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.Name) and not isinstance(node.ctx, _ast.Load):
+            bound.add(node.id)
+        elif isinstance(node, _ast.arg):
+            bound.add(node.arg)
+        elif isinstance(node, _ast.FunctionDef):
+            bound.add(node.name)
+        elif isinstance(node, _ast.ExceptHandler) and node.name:
+            bound.add(node.name)
+        elif isinstance(node, (_ast.Import, _ast.ImportFrom)):
+            for alias in node.names:
+                bound.add(alias.asname or alias.name.split(".")[0])
+    return bound
+
+
+def _inert_py_names_ok(tree):
+    """Whether no builtin is shadowed and every read name is known."""
+    bound = _inert_py_bound_names(tree)
+    if bound & _INERT_PY_BUILTIN_NAMES_ALL:
+        return False
+    for node in _ast.walk(tree):
+        if (isinstance(node, _ast.Name) and isinstance(node.ctx, _ast.Load)
+                and node.id not in bound
+                and node.id not in _INERT_PY_BUILTINS):
+            return False
+    return True
+
+
+def _inert_py_attributes_ok(tree, bindings):
+    """Whether attributes are listed and modules are used as module.attr."""
+    parents = {}
+    for node in _ast.walk(tree):
+        for child in _ast.iter_child_nodes(node):
+            parents[child] = node
+        if (isinstance(node, _ast.Attribute)
+                and node.attr not in _INERT_PY_ATTRIBUTES):
+            return False
+    for node in _ast.walk(tree):
+        if not isinstance(node, _ast.Name) or node.id not in bindings:
+            continue
+        parent = parents.get(node)
+        if not (isinstance(parent, _ast.Attribute) and parent.value is node
+                and isinstance(node.ctx, _ast.Load)
+                and parent.attr in _INERT_PY_MODULES[bindings[node.id]]):
+            return False
+    return True
+
+
+def _inert_python(body):
+    """Whether Python *body* can run nothing: see _INERT_PY_MODULES.
+
+    The body is inert only when every allowlist rule in the comment above
+    holds. Any parse failure or other exception is not inert.
+    """
+    try:
+        # Linear on purpose: a regex such as `#.*coding` backtracks
+        # quadratically on a long run of `#`.
+        if any("#" in line and "coding" in line[line.index("#"):]
+               for line in re.split(r"\r\n|\r|\n", body)[:2]):
+            return False
+        tree = _ast.parse(body)
+        if any(isinstance(node, _INERT_PY_BANNED_NODES)
+               for node in _ast.walk(tree)):
+            return False
+        bindings = _inert_py_imports(tree)
+        return (bindings is not None
+                and _inert_py_attributes_ok(tree, bindings)
+                and _inert_py_names_ok(tree)
+                and not _inert_py_denied_identifier(tree))
+    except Exception:
+        return False
+
+
 _INTERPRETER_CONTEXT_MEMO = {}
 
 
 def _interpreter_contexts(cmd):
     """Return (stripped text, heredoc bodies, statement contexts, closes).
 
-    Bodies hold (opener offset, text). Contexts map each raw statement to
-    (pipeline start, statement start, statement end, incoming pipe) rows.
+    Bodies hold (opener offset, text, quoted delimiter). Contexts map each
+    raw statement to (pipeline start, statement start, statement end,
+    incoming pipe) rows.
     Closes map opening parentheses to their closing offsets.
     """
     cached = _INTERPRETER_CONTEXT_MEMO.get(cmd)
@@ -4148,7 +4851,8 @@ def _interpreter_contexts(cmd):
                          if match.start() < len(line_mask) and not line_mask[match.start()])
         offset += len(line)
     openers = iter(positions)
-    bodies = [(next(openers, -1), body) for _line, _quoted, body, _done in heredocs]
+    bodies = [(next(openers, -1), body, quoted)
+              for _line, quoted, body, _done in heredocs]
     stack, closes = [], {}
     for i, ch in enumerate(stripped):
         if mask[i]:
@@ -4251,12 +4955,17 @@ def _fed_program_runs_verb(cmd, words):
         return False
     stripped, bodies, contexts, closes = _interpreter_contexts(cmd)
     # Prefix counts make repeated stdin readers share the heredoc checks.
+    # A Python reader counts only bodies that are not inert data (#320).
     body_hits = [0] * (len(stripped) + 1)
-    for at, body in bodies:
+    python_hits = [0] * (len(stripped) + 1)
+    for at, body, quoted in bodies:
         if at >= 0 and _verb_in_code(body, words):
             body_hits[at + 1] += 1
+            if not (quoted and _inert_python(body)):
+                python_hits[at + 1] += 1
     for i in range(len(stripped)):
         body_hits[i + 1] += body_hits[i]
+        python_hits[i + 1] += python_hits[i]
     visible = [0] * (len(stripped) + 1)
     for raw, rows in contexts.items():
         argv = _Argv(_split_words(raw))
@@ -4273,7 +4982,14 @@ def _fed_program_runs_verb(cmd, words):
                     visible[at] -= 1
                 if _verb_in_code("\n".join(_stdin_herestrings(argv, i)), words):
                     return True
-                if body_hits[end] > body_hits[pipeline if incoming else at]:
+                start = pipeline if incoming else at
+                if language.startswith(("python", "pypy")):
+                    # Only the reader's own heredocs may be inert; an
+                    # upstream one can be transformed by a producer.
+                    if (body_hits[at] > body_hits[start]
+                            or python_hits[end] > python_hits[at]):
+                        return True
+                elif body_hits[end] > body_hits[start]:
                     return True
                 if raw.endswith("<") and stripped[end:end + 1] == "(":
                     close = closes.get(end)
@@ -4557,6 +5273,48 @@ def _sets_git_alias_only(cmd):
     return False
 
 
+# These patterns describe only data grammars. The scanner still visits nested
+# shell evaluation before deciding whether a statement matches one of them.
+# Match only a literal range. Quotes and expansion syntax can change the AWK program.
+_AWK_RANGE = re.compile(r"""'/(?:\\/|[A-Za-z0-9_. ^-])+/,/(?:\\/|[A-Za-z0-9_. ^-])+/'""")
+_SED_LINE_PRINT = re.compile(r"[0-9]+(?:,[0-9]+)?p")
+_PLAIN_DATA_PATH = re.compile(r"(?:\$[A-Za-z_][A-Za-z0-9_]*(?:/[./A-Za-z0-9_-]+)?|[./A-Za-z0-9_][./A-Za-z0-9_-]*)")
+_CLAUDE_PROMPT = re.compile(r"""(?:'[^'\r\n]*'|"[^"$`\\\r\n]*")""")
+
+
+def _literal_data_operands(argv):
+    """Recognize parsed statements whose remaining words are data."""
+    if not any(name in argv for name in ("set", "awk", "sed", "perl")):
+        return False
+    raw = _aligned_raw_words(argv)
+    if not raw:
+        return False
+    positions = _execution_positions(argv)
+    if not positions:
+        return False
+    i = positions[0]
+    if any(word not in _HEAD_LEAD_WORDS for word in raw[:i]):
+        return False
+    words = raw[i:]
+    if words[:2] == ["set", "--"]:
+        return True
+    if len(words) == 3 and words[0] == "awk":
+        return bool(_AWK_RANGE.fullmatch(words[1]) and
+                    _PLAIN_DATA_PATH.fullmatch(words[2]))
+    if len(words) == 4 and words[:2] == ["sed", "-n"]:
+        return bool(_SED_LINE_PRINT.fullmatch(words[2]) and
+                    _PLAIN_DATA_PATH.fullmatch(words[3]))
+    if len(words) < 6 or words[:2] != ["perl", "-e"]:
+        return False
+    if words[3:5] != ["claude", "-p"] or not _CLAUDE_PROMPT.fullmatch(words[5]):
+        return False
+    tail = words[6:]
+    if len(tail) >= 2 and tail[0] == "--model" and re.fullmatch(r"[a-z0-9][a-z0-9.-]*", tail[1]):
+        tail = tail[2:]
+    return bool(re.fullmatch(r"'alarm [0-9]+; exec @ARGV'", words[2]) and
+                tail in ([], ["<", "/dev/null"]))
+
+
 def _may_hide_verb(argv, words, spelled=(False, False, False, False)):
     """Whether an expansion could turn this statement into the verb run *words*.
 
@@ -4660,6 +5418,8 @@ def _may_hide_verb(argv, words, spelled=(False, False, False, False)):
     # counts.
     if _stdin_shell_fed(argv):
         return True
+    if _literal_data_operands(argv):
+        return False
     if _inline_code_runs_verb(argv, words, getattr(argv, "code", "")):
         return True
     if _raw_print_only(argv) or (not spelled[3] and _read_only_run(argv)):
@@ -5804,7 +6564,7 @@ def _zsh_code_word(raw):
     if not _ZSH_PAREN_RE.search(raw):
         return False  # fast path: no `(` glued to a word character
     raw = _strip_heredocs(raw)
-    mask, _quote = _quote_mask(raw)
+    mask, _quote = _quote_mask(raw, substitution_quotes=True)
     plain = "".join(" " if masked else ch for ch, masked in zip(raw, mask))
     in_test = [False] * len(raw)
     for match in re.finditer(r"\[\[.*?\]\]", plain, re.S):
