@@ -785,7 +785,7 @@ staged_secret_hits() (
   local path env_pattern='\.env(\..+)?$'
   local key_pattern='(credentials\.json|serviceAccount\.json|\.pem$|\.key$|\.p12$|\.pfx$)'
   export SECRET_PATTERN
-  SECRET_PATTERN="(sk-[a-zA-Z0-9_-]{20,}|AKIA[0-9A-Z]{16}|private[_]key|-----BEGIN.*PRIVATE[ ]KEY-----|ghp_[a-zA-Z0-9]{36}|gho_[a-zA-Z0-9]{36}|github_pat_[a-zA-Z0-9_]{82}|xox[bsapr]-[a-zA-Z0-9-]+|password\s*[:=]\s*['\"][^'\"]{8,})"
+  SECRET_PATTERN="(sk-[a-zA-Z0-9_-]{20,}|AKIA[0-9A-Z]{16}|private[_]key|-----BEGIN.*PRIVATE[ ]KEY-----|ghp_[a-zA-Z0-9]{36}|gho_[a-zA-Z0-9]{36}|github_pat_[a-zA-Z0-9_]{82}|xox[bsapr]-[a-zA-Z0-9-]+|password[[:space:]]*[:=][[:space:]]*['\"][^'\"]{8,})"
 
   git diff --cached --no-renames --diff-filter=d --name-only -z -- |
     while IFS= read -r -d '' path; do

@@ -10,9 +10,9 @@
   "files": [
     {
       "path": ".claude/hooks/prevent-direct-push.py",
-      "sha256": "f073830fa07476af74fcf6f0d02ad9d56d7939b613af69724fc4027323368232",
+      "sha256": "2fe007e164a0dc0843d1aef5bf25082eb856ea15025178d6fe8b0d1acc55f719",
       "source": "repo-hardener",
-      "version": "1.5.0",
+      "version": "1.6.1",
       "template": "templates/hooks/prevent-direct-push.py"
     },
     {
@@ -24,23 +24,23 @@
     },
     {
       "path": ".claude/hooks/update-changelog-before-pr.py",
-      "sha256": "358aedb88689b4b3c326703d099b40428cd6f40000f98fd4548327acebc35b95",
+      "sha256": "d74b0f7044d9867b83ef506c6cf3419a35c732ff98824d8f754e258c3b45cf5c",
       "source": "repo-hardener",
-      "version": "1.5.0",
+      "version": "1.6.1",
       "template": "templates/hooks/update-changelog-before-pr.py"
     },
     {
       "path": ".claude/hooks/validate-branch-name.py",
-      "sha256": "903b28bce0bd876158af456a741da47478fa54e1dda2c102c43bc5b6f4a3a8e2",
+      "sha256": "2491852a980adbafd4a9105a4bab6acc22152635dd3456443e11ace7c963893d",
       "source": "repo-hardener",
-      "version": "1.5.0",
+      "version": "1.6.1",
       "template": "templates/hooks/validate-branch-name.py"
     },
     {
       "path": "scripts/pre-commit.sh",
-      "sha256": "ef219ff2bc690882e7a44fab7962b6be0830b0b8e4f5ffbf124ee85f365b07c7",
+      "sha256": "7725fa3932c81069f6b70383850139b7df69bc1e0ea80dc81167f2e5e8e615d8",
       "source": "repo-hardener",
-      "version": "1.5.0",
+      "version": "1.6.1",
       "template": "templates/scripts/pre-commit.sh"
     },
     {
